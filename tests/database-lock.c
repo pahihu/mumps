@@ -31,6 +31,7 @@ static void remove_sem(void)
 int main(void)
 {
     int ready[2], release[2], status, i;
+    const int backup_vols[] = {0, 1};
     char token = 'x';
     pid_t child;
     FILE *disk = tmpfile();
@@ -51,6 +52,7 @@ int main(void)
     systab->jobtab = &job;
     partab.jobtab = &job;
     systab->vol[0] = &vol;
+    systab->vol[1] = &vol;
     vol.vollab = &label;
     vol.map = &map;
     vol.last_blk_used = &last_used;
@@ -62,12 +64,17 @@ int main(void)
     partab.vol_fds[0] = fileno(disk);
 #ifdef MV1_SHSEM
     RWLockInit(&systab->glorw[0], systab->maxjob);
+    LatchInit(&systab->shsem[SEM_SYS]);
+    LatchInit(&systab->shsem[SEM_WD]);
 #else
     test_sem = semget(IPC_PRIVATE, SEM_MAX, IPC_CREAT | 0600);
     assert(test_sem >= 0);
     atexit(remove_sem);
     systab->sem_id = test_sem;
     assert(semctl(test_sem, SEM_GLOBAL, SETVAL, systab->maxjob) == 0);
+    assert(semctl(test_sem, SEM_GLOBAL + 1, SETVAL, systab->maxjob) == 0);
+    assert(semctl(test_sem, SEM_SYS, SETVAL, systab->maxjob) == 0);
+    assert(semctl(test_sem, SEM_WD, SETVAL, systab->maxjob) == 0);
 #endif
     assert(SemOp(SEM_GLOBAL, WRITE) == 0);
     for (i = 0; i < NBUF; i++)
@@ -85,6 +92,13 @@ int main(void)
     if (!child)
     {
         close(ready[0]); close(release[1]);
+    assert(SemTryBackupLocks(backup_vols, 2));
+    assert(curr_locks[1] == WRITE && curr_locks[2] == WRITE);
+    assert(SemOp(SEM_WD, -WRITE) == 0);
+    assert(SemOp(SEM_SYS, -WRITE) == 0);
+    SemReleaseBackupVolumes(backup_vols, 2);
+    assert(!curr_locks[1] && !curr_locks[2]);
+    puts("ATOMIC MULTIVOLUME BACKUP LOCK GROUP PASS");
         assert(SemOp(SEM_GLOBAL, READ) == 0);
         assert(write(ready[1], &token, 1) == 1);
         assert(read(release[0], &token, 1) == 1);
@@ -93,6 +107,8 @@ int main(void)
     }
     close(ready[1]); close(release[0]);
     assert(read(ready[0], &token, 1) == 1);
+    assert(!SemTryBackupLocks(backup_vols, 2));
+    assert(!curr_locks[1] && !curr_locks[2]);
     /* A second reader can traverse a warm cache with the first still held. */
     assert(SemOp(SEM_GLOBAL, READ) == 0);
     assert(Get_block(1) == 0 && curr_lock == READ);
@@ -112,6 +128,13 @@ int main(void)
     assert(SemOp(SEM_GLOBAL, -curr_lock) == 0);
     assert(waitpid(child, &status, 0) == child && status == 0);
     close(ready[0]); close(release[1]);
+    assert(SemTryBackupLocks(backup_vols, 2));
+    assert(curr_locks[1] == WRITE && curr_locks[2] == WRITE);
+    assert(SemOp(SEM_WD, -WRITE) == 0);
+    assert(SemOp(SEM_SYS, -WRITE) == 0);
+    SemReleaseBackupVolumes(backup_vols, 2);
+    assert(!curr_locks[1] && !curr_locks[2]);
+    puts("ATOMIC MULTIVOLUME BACKUP LOCK GROUP PASS");
     puts("CONTENDED RESTART DISCARDS PATH PASS");
 
 #if !defined(MV1_SHSEM) || !defined(MV1_CKIT)

@@ -520,6 +520,9 @@ read_error:
   if (upgraded) SemOp(SEM_GLOBAL, WR_TO_R);
   return s;
 exit:
+  // Already queued buffers can be modified without another Queit().
+  if (writing && curr_lock == WRITE && systab->vol[volnum-1]->bkprunning)
+    Mark_changes(volnum-1, blknum);
   if (LB_FILL == gbd_local_state)			// local buffer fill?
   { LB_AddBlock(blk[level]);				//   add to local buffer
   }

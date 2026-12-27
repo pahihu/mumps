@@ -559,7 +559,7 @@ void ic_map(int flag, int vol, int dbfd)		// check the map
 							// base block number
     while (SemOp(SEM_GLOBAL, lock));
     if (flag != -1 && flag != -3)
-    { short s = DB_WriteGuard();
+    { short s = systab->vol[vol]->bkprunning ? -ERRM38 : DB_WriteGuard();
       if (s < 0) { icerr = s; SemOp(SEM_GLOBAL, -curr_lock); return; }
     }
 

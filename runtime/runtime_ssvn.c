@@ -1060,6 +1060,8 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
 	volnum = i + 1;
         while (SemOp( SEM_GLOBAL, -systab->maxjob))
                 ;
+        if (systab->vol[i]->bkprunning || !systab->vol[i]->vollab)
+        { SemOp(SEM_GLOBAL, -curr_lock); volnum = old_volnum; return -ERRM38; }
 	if (j)
 	{ bzero(systab->vol[i]->chgmap, 
 		systab->vol[i]->vollab->header_bytes - SIZEOF_LABEL_BLOCK);

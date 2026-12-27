@@ -336,6 +336,7 @@ void Allign_record();					// allign record (int)
 void Copy_data(gbd *fptr, int fidx);			// copy records
 void DoJournal(jrnrec *jj, cstring *data); 		// Write journal
 void Free_block(int vol, int blknum);			// free blk in map
+void Mark_changes(int vol, int blknum);
 void Mark_map_dirty(int vol, int blknum);		// mark map dirty
 void GarbitEx(int blknum,char *path,int lno);		// que a blk for garb
 #define Garbit(blknum) GarbitEx(blknum,__FILE__,__LINE__)

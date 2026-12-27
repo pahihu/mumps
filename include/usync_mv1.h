@@ -23,6 +23,7 @@ AO_t inter_add(volatile AO_t *ptr, AO_t incr);
 
 // --- latch
 void MV1LatchInit(MV1LATCH_T *latch);
+int  MV1LatchTryLock(MV1LATCH_T *latch);
 int  MV1LatchLock(MV1LATCH_T *latch);
 void MV1LatchUnlock(MV1LATCH_T *latch);
 
@@ -87,6 +88,7 @@ void SRWUnlockExclusiveToShared(SRWLOCK_T *lok);
 #define LATCH_T         MV1LATCH_T
 
 #define LatchInit(x)    MV1LatchInit(x)
+#define LatchTryLock(x) MV1LatchTryLock(x)
 #define LatchLock(x)    MV1LatchLock(x)
 #define LatchUnlock(x)  MV1LatchUnlock(x)
 

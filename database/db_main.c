@@ -1324,6 +1324,7 @@ short DB_Expand(int vol, u_int vsiz)
   }
   s = DB_WriteGuard();
   if (s < 0) goto done;
+  if (systab->vol[vol]->bkprunning) { s = -ERRM38; goto done; }
   label = systab->vol[vol]->vollab;
   // Block zero occupies a bitmap bit too. Never grow beyond the
   // existing allocation bitmap, including the final partial byte.

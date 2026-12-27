@@ -169,6 +169,62 @@ int SemTryUpgrade(void)
   return 1;
 }
 
+// Backup must not wait for one lock while holding another: a writer may
+// need SYS (e.g. replication), and the shared-memory backend has ONE
+// physical global lock for all volumes. Acquire the group all-or-nothing.
+int SemTryBackupLocks(const int *vols, int n)
+{ int j;
+#ifndef MV1_SHSEM
+  struct sembuf ops[MAX_VOL + 2];
+  ops[0] = (struct sembuf){SEM_SYS, WRITE, SEM_UNDO | IPC_NOWAIT};
+  ops[1] = (struct sembuf){SEM_WD, WRITE, SEM_UNDO | IPC_NOWAIT};
+#endif
+  ASSERT(!curr_sem_init && curr_sem[SEM_SYS][volnum] == 0 &&
+         curr_sem[SEM_WD][volnum] == 0);
+  for (j = 0; j < n; j++)
+  { ASSERT(curr_locks[vols[j]+1] == 0);
+    ASSERT(curr_sem[SEM_GLOBAL][vols[j]+1] == 0);
+#ifndef MV1_SHSEM
+    ops[j+2] = (struct sembuf){SEM_GLOBAL + vols[j], WRITE, SEM_UNDO | IPC_NOWAIT};
+#endif
+  }
+#ifdef MV1_SHSEM
+  if (!LatchTryLock(&systab->shsem[SEM_SYS])) return 0;
+  if (!LatchTryLock(&systab->shsem[SEM_WD]))
+  { LatchUnlock(&systab->shsem[SEM_SYS]); return 0; }
+  if (!TryLockWriter(&systab->glorw[0]))
+  { LatchUnlock(&systab->shsem[SEM_WD]);
+    LatchUnlock(&systab->shsem[SEM_SYS]); return 0; }
+#else
+  if (semop(systab->sem_id, ops, n+2) < 0) return 0;
+#endif
+  LB_Clear();
+  curr_sem[SEM_SYS][volnum] = WRITE;
+  curr_sem[SEM_WD][volnum] = WRITE;
+  for (j = 0; j < n; j++)
+  { curr_locks[vols[j]+1] = WRITE;
+    curr_sem[SEM_GLOBAL][vols[j]+1] = WRITE;
+  }
+  return 1;
+}
+
+// Release only the physical lock once on the shared-lock backend.
+void SemReleaseBackupVolumes(const int *vols, int n)
+{ int j, saved = volnum;
+  for (j = n-1; j >= 0; j--)
+  { volnum = vols[j]+1;
+#ifdef MV1_SHSEM
+    if (j)
+    { ASSERT(curr_lock == WRITE && curr_sem[SEM_GLOBAL][volnum] == WRITE);
+      curr_lock = curr_sem[SEM_GLOBAL][volnum] = 0;
+      continue;
+    }
+#endif
+    SemOp(SEM_GLOBAL, -WRITE);
+  }
+  volnum = saved;
+}
+
 short SemOpEx(int sem_num, int numb,
               const char *file, int line)       // Add/Remove semaphore
 { short s;                                      // for returns

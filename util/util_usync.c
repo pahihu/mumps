@@ -58,7 +58,6 @@ void MV1LatchInit(MV1LATCH_T *latch)
 }
 
 
-static
 int MV1LatchTryLock(MV1LATCH_T *latch)
 {
 #ifdef USE_LIBATOMIC_OPS

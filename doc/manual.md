@@ -384,17 +384,29 @@ Issue the settings in the same job. They are job-local (defaults: volume 1
 and FULL). Setting BACKUP_FILE starts the operation synchronously.
 The read-only status `^$S("VOL",n,"BACKUP_RUNNING")` is 1 during backup.
 
-Backup briefly delays writers while draining the shared write and garbage
-queues, then keeps writers to the selected volumes waiting until the archive
-is complete. Readers can continue and unrelated volumes can accept new writes
-after the drain. Existing administrator write locks and other flags are
-preserved. The snapshot is consistent at the database block level, not a
-transaction spanning multiple independent writes; coordinate applications
-that require a transaction-consistent snapshot.
+Backup uses a private copy of the allocation bitmap and tracks block changes
+while scanning it. It copies current buffers (including queued dirty buffers)
+rather than waiting for disk writeback. Subsequent passes copy blocks changed,
+allocated or freed during earlier passes. Readers and writers remain enabled;
+there is no backup-wide write lock, global write delay or forced queue drain.
+When the remaining changed blocks fit in a small bounded tail (256 KiB of
+block data), and queued garbage collection has caught up, backup takes the
+ordinary selected-volume locks to copy that tail, save the final allocation
+maps, publish the archive and advance the revisions. Disk synchronization
+during this final step can briefly delay access. There is no pass limit
+that forces writers to stop: if changes outpace scanning, convergence can
+take longer or fail to occur until the job is cancelled. Existing administrator
+write locks and flags are preserved. Manual TRACK_CHANGES must be disabled
+before backup; administrative changes to tracking, volume expansion and map
+repair are not permitted during backup. The snapshot is consistent at the
+database block level, not a transaction spanning multiple independent writes;
+coordinate applications that require a transaction-consistent snapshot.
 
 Output is staged in a temporary file in the same directory and replaces the
 destination only after the archive has been completely written and synced.
-New archives use a distinct format magic and end-of-archive marker. The database
+Multipass archives use a distinct format magic and end-of-archive marker.
+The last record for each block wins; the final allocation map excludes freed
+blocks. Earlier single-pass archives and legacy archives remain readable. The database
 disk format is unchanged. Older versions cannot restore new archives; the
 archive remains native-format (byte order, database version and time
 representation). There is no payload checksum. If the job or machine is

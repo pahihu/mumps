@@ -455,6 +455,8 @@ u_int SleepEx(u_int seconds, const char *file, int line);
 int MSleep(u_int mseconds);
 // short SemOp(int sem_num, int numb);             // Add/Remove semaphore
 #define SemOp(x,y) SemOpEx(x,y,__FILE__,__LINE__)
+int SemTryBackupLocks(const int *vols, int n);   // SYS, WD and selected volumes
+void SemReleaseBackupVolumes(const int *vols, int n);
 int SemTryUpgrade(void);                       // nonblocking READ -> WRITE
 short SemOpEx(int sem_num, int numb, const char *file, int line);             // Add/Remove semaphore
 short LCK_Order(cstring *ent, u_char *buf, int dir);

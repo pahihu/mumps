@@ -513,6 +513,7 @@ void Mark_map_dirty(int vol, int blknum)                // mark map dirty
   ASSERT((off >> 5) < MAX_MAP_CHUNKS);                  // offset should fit
   systab->vol[vol]->map_chunks[off >> 5] |= (1U << (off & 31)); // mark chunk
   systab->vol[vol]->map_dirty_flag++;                   // mark map dirty
+  if (blknum && systab->vol[vol]->track_changes) Mark_changes(vol, blknum);
   return;                                               // and exit
 }
 
@@ -1362,7 +1363,7 @@ short DB_WriteGuard(void)
   { if (!v->vollab) return -(ERRZ90 + ERRMLAST);
     if (v->flags & VOL_PROTECT) return -(ERRZ92 + ERRMLAST);
     if (v->flags & VOL_RDONLY) return -(ERRZ93 + ERRMLAST);
-    if (!v->writelock && !v->bkprunning) return 0;
+    if (!v->writelock) return 0;
     SemOp(SEM_GLOBAL, -curr_lock);
     Sleep(5);
     while (SemOp(SEM_GLOBAL, WRITE));
@@ -1373,6 +1374,8 @@ short DB_WriteGuard(void)
 // Legacy archives ended at EOF, making truncation at a record boundary
 // undetectable. Require an explicit terminal record in new archives.
 #define BKP_MAGIC_V2 ((u_int)~MUMPS_MAGIC ^ 1U)
+#define BKP_MAGIC_V3 ((u_int)~MUMPS_MAGIC ^ 2U)
+#define BKP_TAIL_BYTES (256 * 1024U)
 #define BKP_INVALID (-(ERRZ74 + ERRMLAST))
 typedef struct __attribute__((__packed__)) __BKPHDR__
 { u_int magic;
@@ -1456,22 +1459,72 @@ static int bkp_publish(int *fd, const char *tmp, const char *path)
   return rc;
 }
 
-// Selected volume gates freeze the snapshot, independently of manual locks.
+// Copy the actual current block, not just the possibly stale disk image.
+// The volume WRITE lock excludes both mutations and daemon writeback.
+static int bkp_read_block(vol_def *v, int src, u_int block, u_char *buf,
+                          int force)
+{ gbd *ptr;
+  u_char mask = 1U << (block % 8);
+  int changed = !!(v->chgmap[block / 8] & mask);
+  if (changed)
+  { v->chgmap[block / 8] &= ~mask;
+    v->blkchanged--;
+  }
+  if (!(((u_char *)v->map)[block / 8] & mask)) return 0;
+  for (ptr = v->gbd_hash[GBD_BUCKET(block)]; ptr; ptr = ptr->next)
+    if (ptr->block == block && GBD_ACCESSED(ptr) > 0) break;
+  if (ptr)
+  { memcpy(buf, ptr->mem, v->vollab->block_size);
+    if (ptr->dirty) changed = 1;
+  }
+  else if (lseek(src, bkp_offset(v->vollab, block), SEEK_SET) < 0 ||
+           DB_ReadFull(src, buf, v->vollab->block_size) < 0) return -1;
+  if (force || changed) ((DB_Block *)buf)->bkprevno = v->vollab->bkprevno;
+  return force || changed || ((DB_Block *)buf)->bkprevno == v->vollab->bkprevno;
+}
+
+static int bkp_record(int fd, int j, u_int block, const u_char *buf, int size)
+{ u_int rec = VOLBLK(j, block);
+  return DB_WriteFull(fd, &rec, sizeof(rec)) < 0 ||
+         DB_WriteFull(fd, buf, size) < 0 ? -1 : 0;
+}
+
+// A removed subtree can still have allocated blocks until garbage collection
+// finishes. Never cut the allocation map in the middle of that operation.
+static int bkp_garbage_pending(void)
+{ int i, pending;
+  vol_def *v = systab->vol[0];
+  // Caller holds SEM_WD as part of the atomic lock group.
+#ifdef MV1_CKIT
+  pending = ck_ring_size(&v->garbQ) != 0;
+#else
+  pending = v->garbQ[v->garbQr] != 0;
+#endif
+  for (i = 0; i < v->num_of_daemons; i++)
+    if (v->wd_tab[i].doing == DOING_GARB) pending = 1;
+  return pending;
+}
+
+// Multipass backup. Each pass owns a private bitmap; new changes accumulate
+// in the shared bitmap. No backup write gate or global queue drain is needed.
 short DB_Backup(const char *path, u_int volmask, int typ)
 { bkphdr_t h;
-  int vols[MAX_VOL], n = 0, owned = 0, j, k, fd = -1, src = -1;
-  int oldvol = volnum, delayed = 0;
+  int vols[MAX_VOL], src[MAX_VOL], n = 0, owned = 0, locked = 0;
+  int j, k, fd = -1, oldvol = volnum, first = 1, syslocked = 0;
   char *tmp = NULL;
   label_block *labels[MAX_VOL] = {NULL};
-  u_char *buf = NULL;
-  u_int block, rec;
+  u_char *pending[MAX_VOL] = {NULL}, *buf = NULL;
+  u_int block, rec = 0;
+  size_t tail, mapsize;
+  unsigned pass = 0;
   short s = BKP_INVALID;
 
+  for (j = 0; j < MAX_VOL; j++) src[j] = -1;
   if (!volmask || (volmask >> MAX_VOL) || typ < BKP_FULL || typ > BKPLAST)
     return s;
   if (!bkp_destination_ok(path)) return bkp_error();
   memset(&h, 0, sizeof(h));
-  h.magic = BKP_MAGIC_V2;
+  h.magic = BKP_MAGIC_V3;
   h.type = typ;
   for (j = 0; j < MAX_VOL; j++)
     if (volmask & (1U << j)) vols[n++] = j;
@@ -1481,7 +1534,6 @@ short DB_Backup(const char *path, u_int volmask, int typ)
   buf = malloc(256 * 1024);
   if (!buf) { s = bkp_error(); goto done; }
 
-  // Acquire gates first, then drain queues with no volume lock held.
   for (j = 0; j < n; j++)
   { vol_def *v = systab->vol[vols[j]];
     volnum = vols[j] + 1;
@@ -1489,69 +1541,133 @@ short DB_Backup(const char *path, u_int volmask, int typ)
     if (v->local_name[0]) { s = -(ERRZ91 + ERRMLAST); goto done; }
     while (SemOp(SEM_GLOBAL, WRITE));
     if (!v->vollab || v->dismount_flag || v->bkprunning || v->upto ||
-        systab->start_user == -1 || !bkp_valid_label(v->vollab))
+        v->track_changes || systab->start_user == -1 || !bkp_valid_label(v->vollab))
     { SemOp(SEM_GLOBAL, -curr_lock); goto done; }
-    // A held VIEW buffer can be edited outside the database lock.
     for (k = 0; k < systab->maxjob + systab->vol[0]->num_of_net_daemons; k++)
       if (systab->jobtab[k].view[vols[j]]) break;
     if (k != systab->maxjob + systab->vol[0]->num_of_net_daemons)
     { SemOp(SEM_GLOBAL, -curr_lock); goto done; }
+    mapsize = v->vollab->header_bytes - SIZEOF_LABEL_BLOCK;
+    labels[j] = malloc(v->vollab->header_bytes);
+    pending[j] = malloc(mapsize);
+    if (!labels[j] || !pending[j])
+    { s = bkp_error(); SemOp(SEM_GLOBAL, -curr_lock); goto done; }
+    memcpy(labels[j], v->vollab, v->vollab->header_bytes);
+    memcpy(pending[j], v->map, mapsize);
+    memset(v->chgmap, 0, mapsize);
+    v->blkchanged = 0;
+    v->track_changes = 1;
     v->bkprunning = getpid();
     owned++;
     SemOp(SEM_GLOBAL, -curr_lock);
-  }
-  inter_add(&systab->delaywt, 1);
-  delayed = 1;
-  do_queueflush(0);
-  inter_add(&systab->delaywt, -1);
-  delayed = 0;
-  h.time = time(NULL);
-  for (j = 0; j < n; j++)
-  { vol_def *v = systab->vol[vols[j]];
-    volnum = vols[j] + 1;
-    while (SemOp(SEM_GLOBAL, WRITE));
-    labels[j] = malloc(v->vollab->header_bytes);
-    if (labels[j]) memcpy(labels[j], v->vollab, v->vollab->header_bytes);
-    SemOp(SEM_GLOBAL, -curr_lock);
-    if (!labels[j]) { s = bkp_error(); goto done; }
     memcpy(&h.volnams[j], (const void *)&labels[j]->volnam, sizeof(var_u));
+    src[j] = open(v->file_name, O_RDONLY);
+    if (src[j] < 0) { s = bkp_error(); goto done; }
   }
   if (DB_WriteFull(fd, &h, sizeof(h)) < 0) { s = bkp_error(); goto done; }
   for (j = 0; j < n; j++)
     if (DB_WriteFull(fd, labels[j], labels[j]->header_bytes) < 0)
     { s = bkp_error(); goto done; }
+
+  for (;;)
+  { pass++;
+    for (j = 0; j < n; j++)
+    { vol_def *v = systab->vol[vols[j]];
+      label_block *l = labels[j];
+      volnum = vols[j] + 1;
+      for (block = 1; block <= l->max_block; block++)
+      { if (partab.jobtab->attention) { s = -(ERRZ51 + ERRMLAST); goto done; }
+        if (!pending[j][block / 8]) { block |= 7; continue; }
+        if (!(pending[j][block / 8] & (1U << (block % 8)))) continue;
+        while (SemOp(SEM_GLOBAL, WRITE));
+        k = bkp_read_block(v, src[j], block, buf, !first || typ == BKP_FULL);
+        SemOp(SEM_GLOBAL, -curr_lock);
+        if (k < 0 || (k && bkp_record(fd, j, block, buf, l->block_size) < 0))
+        { s = bkp_error(); goto done; }
+      }
+    }
+    first = 0;
+    // Flush the large body without holding database locks. Only a small
+    // residual set is eligible for the atomic snapshot/publication below.
+    if (SyncFD(fd) < 0) { s = bkp_error(); goto done; }
+    volnum = oldvol;
+    syslocked = SemTryBackupLocks(vols, n);
+    locked = syslocked ? n : 0;
+    tail = 0;
+    if (locked)
+    { int garbage = bkp_garbage_pending();
+      SemOp(SEM_WD, -WRITE);
+      for (j = 0; j < n; j++)
+      { vol_def *v = systab->vol[vols[j]];
+        if (v->upto || v->dismount_flag) goto done;
+        if (v->blkchanged > BKP_TAIL_BYTES / v->vollab->block_size)
+          tail = BKP_TAIL_BYTES + 1;
+        else tail += (size_t)v->blkchanged * v->vollab->block_size;
+      }
+      if (partab.jobtab->attention) { s = -(ERRZ51 + ERRMLAST); goto done; }
+      if (tail <= BKP_TAIL_BYTES && !garbage) break;
+      SemReleaseBackupVolumes(vols, n);
+      locked = 0;
+      SemOp(SEM_SYS, systab->maxjob);
+      syslocked = 0;
+    }
+    // Not converged (or locks contended): take individual snapshots of
+    // change maps, so no writer has to wait on a lock held by another volume.
+    tail = 0;
+    for (j = 0; j < n; j++)
+    { vol_def *v = systab->vol[vols[j]];
+      volnum = vols[j] + 1;
+      while (SemOp(SEM_GLOBAL, WRITE));
+      mapsize = v->vollab->header_bytes - SIZEOF_LABEL_BLOCK;
+      memcpy(pending[j], v->chgmap, mapsize);
+      memset(v->chgmap, 0, mapsize);
+      tail += v->blkchanged;
+      v->blkchanged = 0;
+      SemOp(SEM_GLOBAL, -curr_lock);
+    }
+    if (!tail) MSleep(10);
+  }
+
+  // The final ordinary lock acquisition defines the snapshot. Append only
+  // the bounded residual set; the final allocation maps supersede earlier
+  // records for any blocks freed or reused during the scan.
+  h.time = time(NULL);
   for (j = 0; j < n; j++)
-  { label_block *l = labels[j];
-    src = open(systab->vol[vols[j]]->file_name, O_RDONLY);
-    if (src < 0) { s = bkp_error(); goto done; }
-    for (block = 1; block <= l->max_block; block++)
-    { if (partab.jobtab->attention) { s = -(ERRZ51 + ERRMLAST); goto done; }
-      if (!bkp_allocated(l, block)) continue;
-      if (lseek(src, bkp_offset(l, block), SEEK_SET) < 0 ||
-          DB_ReadFull(src, buf, l->block_size) < 0)
-      { s = bkp_error(); goto done; }
-      if (typ != BKP_FULL && ((DB_Block *)buf)->bkprevno != l->bkprevno)
-        continue;
-      rec = VOLBLK(j, block);
-      if (DB_WriteFull(fd, &rec, sizeof(rec)) < 0 ||
-          DB_WriteFull(fd, buf, l->block_size) < 0)
+  { vol_def *v = systab->vol[vols[j]];
+    volnum = vols[j] + 1;
+    for (block = 1; block <= v->vollab->max_block && v->blkchanged; block++)
+    { if (!v->chgmap[block / 8]) { block |= 7; continue; }
+      if (!(v->chgmap[block / 8] & (1U << (block % 8)))) continue;
+      k = bkp_read_block(v, src[j], block, buf, 1);
+      if (k < 0 || (k && bkp_record(fd, j, block, buf, v->vollab->block_size) < 0))
       { s = bkp_error(); goto done; }
     }
-    close(src);
-    src = -1;
+    memcpy(labels[j], v->vollab, v->vollab->header_bytes);
   }
-  rec = 0;
   if (DB_WriteFull(fd, &rec, sizeof(rec)) < 0 ||
-      bkp_publish(&fd, tmp, path) < 0)
+      lseek(fd, 0, SEEK_SET) < 0 || DB_WriteFull(fd, &h, sizeof(h)) < 0)
+  { s = bkp_error(); goto done; }
+  for (j = 0; j < n; j++)
+    if (DB_WriteFull(fd, labels[j], labels[j]->header_bytes) < 0)
+    { s = bkp_error(); goto done; }
+  if (SyncFD(fd) < 0) { s = bkp_error(); goto done; }
+  k = close(fd); fd = -1;
+  if (k < 0 || !bkp_destination_ok(path) || rename(tmp, path) < 0)
   { s = bkp_error(); goto done; }
   s = 0;
+  fprintf(stderr, "-I-BACKUP: %u scan pass(es), %zu residual bytes\n", pass, tail);
 
 done:
-  // Advance revisions only after publication and before releasing writers.
+  // Release SYS before journaling, but retain the volume locks through
+  // revision advancement so no post-snapshot write can use the old revision.
+  if (syslocked)
+  { volnum = oldvol;
+    SemOp(SEM_SYS, systab->maxjob);
+  }
   for (j = 0; j < owned; j++)
   { vol_def *v = systab->vol[vols[j]];
     volnum = vols[j] + 1;
-    while (SemOp(SEM_GLOBAL, WRITE));
+    if (!locked) while (SemOp(SEM_GLOBAL, WRITE));
     if (!s && typ != BKP_CUMULATIVE)
     { v->vollab->bkprevno++;
       v->map_dirty_flag |= VOLLAB_DIRTY;
@@ -1568,14 +1684,19 @@ done:
         SyncFD(jfd);
       }
     }
+    v->track_changes = 0;
     v->bkprunning = 0;
-    SemOp(SEM_GLOBAL, -curr_lock);
+    memset(v->chgmap, 0, v->vollab->header_bytes - SIZEOF_LABEL_BLOCK);
+    v->blkchanged = 0;
+    if (!locked) SemOp(SEM_GLOBAL, -curr_lock);
   }
-  if (delayed) inter_add(&systab->delaywt, -1);
-  if (src >= 0) close(src);
+  if (locked) SemReleaseBackupVolumes(vols, n);
   if (fd >= 0) close(fd);
   if (tmp) { if (s) unlink(tmp); free(tmp); }
-  for (j = 0; j < n; j++) free(labels[j]);
+  for (j = 0; j < n; j++)
+  { if (src[j] >= 0) close(src[j]);
+    free(labels[j]); free(pending[j]);
+  }
   free(buf);
   volnum = oldvol;
   fprintf(stderr, s ? "-E-BACKUP: failed (%d)\n" : "-I-BACKUP: completed\n", s);
@@ -1602,7 +1723,7 @@ short DB_Restore(const char *bkp_path, int bkp_vol, const char *vol_path)
   if (!S_ISREG(st.st_mode) || bkp_same_file(&st, vol_path)) goto done;
   if (DB_ReadFull(src, &h, sizeof(h)) < 0) goto io;
   legacy = h.magic == (u_int)~MUMPS_MAGIC;
-  if ((!legacy && h.magic != BKP_MAGIC_V2) ||
+  if ((!legacy && h.magic != BKP_MAGIC_V2 && h.magic != BKP_MAGIC_V3) ||
       h.type < BKP_FULL || h.type > BKPLAST ||
       !h.nvols || h.nvols > MAX_VOL || bkp_vol < 1 ||
       (u_int)bkp_vol > h.nvols) goto done;
@@ -1668,7 +1789,7 @@ short DB_Restore(const char *bkp_path, int bkp_vol, const char *vol_path)
     if (v < 0 || (u_int)v >= h.nvols || !block ||
         block > labels[v]->max_block) goto done;
     if (DB_ReadFull(src, buf, labels[v]->block_size) < 0) goto io;
-    if (!legacy && (!bkp_allocated(labels[v], block) ||
+    if (h.magic == BKP_MAGIC_V2 && (!bkp_allocated(labels[v], block) ||
         (seen[v][block / 8] & (1U << (block % 8))))) goto done;
     seen[v][block / 8] |= 1U << (block % 8);
     if (v == bkp_vol && bkp_allocated(l, block) &&

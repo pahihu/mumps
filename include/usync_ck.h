@@ -16,6 +16,7 @@ typedef uint32_t AO_t;
 #define LATCH_T         ck_spinlock_ticket_t
 
 #define LatchInit(x)    ck_spinlock_ticket_init(x)
+#define LatchTryLock(x) ck_spinlock_ticket_trylock(x)
 #define LatchLock(x)    ck_spinlock_ticket_lock_pb(x, 1)
 #define LatchUnlock(x)  ck_spinlock_ticket_unlock(x)
 
