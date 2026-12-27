@@ -84,7 +84,6 @@ int do_mount2(int vol,int dopanic);                     // mount db file, panic
 void ic_map(int flag, int vol, int dbfd);		// check the map
 void daemon_check();					// ensure all running
 static time_t last_daemon_check;                        // last daemon_check()
-static time_t last_write_garb;                          // last WRITE/GARB
 static time_t last_map_write[MAX_VOL];                  // last map write
 static int jnl_fds[MAX_VOL];                            // jrn file desc.
 static u_char jnl_seq[MAX_VOL];				// jrn file sequence
@@ -135,13 +134,6 @@ u_int MSLEEP(u_int mseconds)
 {
   systab->Mtime = time(0);
   return usleep(1000 * mseconds);                       // sleep
-}
-
-static
-u_int MILLITIME()
-{
-  time_t now = MTIME(0);
-  return 1000 * (now % 86400);
 }
 
 #ifdef MV1_MAXDBOPS
@@ -694,7 +686,6 @@ int DB_Daemon(int slot, int vol)			// start a daemon
   bzero(semtab, sizeof(semtab));
   curr_sem_init = 1;
   last_daemon_check = (time_t) 0;                       // last daemon check
-  last_write_garb = (time_t) 0;                         // last WRITE/GARB
   for (i = 0; i < MAX_VOL; i++)
   { last_map_write[i] = (time_t) 0;                     // clear last map write
     dbfds[i] = 0;                                       // db file desc.
@@ -782,14 +773,8 @@ void do_daemon()					// do something
 #endif
   int vol;                                              // vol[] index
   int dirtyQr, garbQr;                                  // queue read indices
-  int start_cnt;                                        // passes thru start
-
-  start_cnt = 0;
 start:
   systab->Mtime = time(0);
-  start_cnt++;
-  if (last_write_garb > MILLITIME())                    // check wrap-around
-    last_write_garb = 0;                                // reset last WRITE/GARB
   if (!myslot)                                          // update RESTTIME
   { do_rest();
   }
@@ -826,8 +811,10 @@ start:
       { do_volsync(vol);                                // do volume sync
       }
     }                                                   // end foreach vol
-    if ((1 < start_cnt)                                 // 2nd loop thru start
-        || (last_write_garb + systab->ZRestTime < MILLITIME())) // lapsed
+    // DB_Daemon already waited the adaptive ZRestTime before entering here.
+    // Once awake, check the queues even if the previous batch finished
+    // within the same wall-clock second. The old MILLITIME gate used
+    // second-resolution Mtime and could suppress work for nearly a second.
     {
 #ifdef MV1_CKIT
     if (ck_ring_dequeue_spmc(                           // any writes?
@@ -888,12 +875,10 @@ start:
   if (systab->vol[0]->wd_tab[myslot].doing == DOING_WRITE)
   { ASSERT(systab->vol[0]->wd_tab[myslot].currmsg.gbddata != NULL);
     do_write();						// do it 
-    last_write_garb = MILLITIME();
     goto start;						// try again
   }
   if (systab->vol[0]->wd_tab[myslot].doing == DOING_GARB)
   { do_garb();						// or this 
-    last_write_garb = MILLITIME();
     goto start;						// try again
   }
   return;						// can't get here
