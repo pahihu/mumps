@@ -185,8 +185,6 @@ short ST_NewAll(int count, var_u *list)
 void ST_Restore(ST_newtab *newtab)
 {
   ST_newtab *ptr, *savnewtab;                           // ptr-> current newtab
-  ST_depend *dd;					// depend data ptr
-  ST_depend *ddf;					// depend data ptr
   int i;						// generic counter
   int t;						// generic counter
   int chk;						// symtab index
@@ -227,12 +225,7 @@ Loop:
   { if (symtab[ptr->locdata[i].stindex].data != NULL)	// if we have data blk
     { symtab[ptr->locdata[i].stindex].data->attach--;	// decrement attach
       if (symtab[ptr->locdata[i].stindex].data->attach < 1) // all gone?
-      { dd = symtab[ptr->locdata[i].stindex].data->deplnk; // get dependants
-        while (dd != NULL)
-        { ddf = dd;					// save a copy
-          dd = dd->deplnk;				// get next
-          mv1free(ddf);					// free this one
-        }
+      { ST_ClearDeps(symtab[ptr->locdata[i].stindex].data);
         mv1free(symtab[ptr->locdata[i].stindex].data);	// free data
 	symtab[ptr->locdata[i].stindex].data = NULL;	// and remember
       }
@@ -241,7 +234,7 @@ Loop:
     symtab[ptr->locdata[i].stindex].data = ptr->locdata[i].data; // old data
     --symtab[ptr->locdata[i].stindex].usage;		// decrement usage
     if (symtab[ptr->locdata[i].stindex].data != NULL)	// any data?
-      if ((symtab[ptr->locdata[i].stindex].data->deplnk == NULL) &&
+      if ((symtab[ptr->locdata[i].stindex].data->dep_root == NULL) &&
 	  (symtab[ptr->locdata[i].stindex].data->attach < 2) &&
 	  (symtab[ptr->locdata[i].stindex].data->dbc == VAR_UNDEFINED))
       { mv1free(symtab[ptr->locdata[i].stindex].data);	// free data memory

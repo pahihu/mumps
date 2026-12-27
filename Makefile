@@ -123,7 +123,7 @@ api_test: api_test.o libmv1api.a
 clean:
 	rm -f ${OBJS} ${PROG} ${PROG}.core
 	rm -f ${LIBOBJS} libmv1api.a api_test.o api_test
-	rm -f tests/database-io tests/database-lock tests/database-ring
+	rm -f tests/database-io tests/database-lock tests/database-ring tests/symbol-tree tests/symbol-benchmark
 
 # Database regression uses disposable databases (including concurrent jobs).
 .PHONY: test-database
@@ -138,3 +138,15 @@ test-database: ${PROG} libmv1api.a
 	./tests/database-ring scan
 	python3 tests/database-scan.py
 	python3 tests/database-regression.py
+
+# Process-local symbol table regression; no database required for the C test.
+.PHONY: test-symbol
+test-symbol: ${PROG} libmv1api.a
+	${CC} ${EXTRA} -o tests/symbol-tree tests/symbol-tree.c libmv1api.a ${LIBS}
+	./tests/symbol-tree
+	python3 tests/symbol-regression.py
+
+.PHONY: benchmark-symbol
+benchmark-symbol: libmv1api.a
+	${CC} ${EXTRA} -o tests/symbol-benchmark tests/symbol-benchmark.c libmv1api.a ${LIBS}
+	./tests/symbol-benchmark

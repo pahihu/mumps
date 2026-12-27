@@ -36,11 +36,11 @@
 #ifndef _MUMPS_SYMBOL_H_                        // only do this once
 #define _MUMPS_SYMBOL_H_
 
+#include <stddef.h>
+
 #define DTBLKSIZE sizeof(ST_depend*)+(sizeof(short)*2)+sizeof(char)
 #define DTMINSIZ 32				// leaves 21 for data
-#define DPBLKSIZE \
-  (sizeof(u_char)+sizeof(ST_depend *)+sizeof(short)+sizeof(char)+ \
-   sizeof(u_char)+(MAX_SUBSCRIPTS+1)*sizeof(u_char))
+#define DPBLKSIZE (offsetof(ST_depend, bytes) + sizeof(short) + 1)
 #define NTBLKSIZE sizeof(ST_newtab *)+2*sizeof(short)+sizeof(short *)+sizeof(ST_locdata *)
 
 struct ST_DATA;                                 // defined below
@@ -61,20 +61,16 @@ typedef struct __attribute__ ((__packed__)) NEW_STACK // define new stack
 
 // structures for symbol table data
 
-#define SIZ_KEY_DATA    (32768+256+3)           // for the following
-
-typedef struct __attribute__ ((__packed__)) ST_DEPEND // symbol dependant block
-{ struct ST_DEPEND *deplnk;                     // dependants link
-#ifdef MV1_SUBSPOS
-  u_char nsubs;                                 // no. of subscripts
-  u_char subspos[MAX_SUBSCRIPTS+1];             // len. of upOneLevel key
-#endif
-  u_char keylen;                                // length of key (bytes)
-  u_char bytes[SIZ_KEY_DATA];                   // key bytes then data bytes
+typedef struct ST_DEPEND // red-black node, ordered by encoded subscript key
+{ struct ST_DEPEND *child[2];                   // left and right
+  struct ST_DEPEND *parent;
+  u_char red;                                  // NULL children are black
+  u_char keylen;                                // length of encoded key
+  u_char bytes[] __attribute__((aligned(2)));   // padded key then counted value
 } ST_depend;                                    // end ST_depend structure
 
 typedef struct __attribute__ ((__packed__)) ST_DATA // symbol data block
-{ ST_depend *deplnk;                            // dependants link
+{ ST_depend *dep_root;                          // root of dependent tree
   short attach;                                 // variable attach count
   short dbc;                                    // data byte count
   u_char data[MAX_STR_LEN+1];                   // data bytes
@@ -118,8 +114,7 @@ short ST_LocateIdx(int idx);			// locate in symtab by index
 //short ST_Create(chr_q var);                   // create and/or locate a var
 short ST_Create(chr_x *var);                    // create and/or locate a var
 
-void ST_RemDp(ST_data *dblk, ST_depend *prev, ST_depend *dp,
-                             mvar *mvardr, int what);
+void ST_ClearDeps(ST_data *data);
 
 void ST_Restore(ST_newtab *newtab);
 

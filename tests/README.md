@@ -60,3 +60,28 @@ and verifies the normal allocator remains available when the ring is blocked.
 The scan-mode variant repeats reads on each admitted leaf. The interpreter
 scan test reads several records per leaf and checks that the actual
 last-used-block fast path preserves the hot working set.
+
+## Local symbol-table red-black tree
+
+Run `make test-symbol` (or `make OSTYPE=darwin test-symbol` on macOS).
+The C test checks ordering, parent links, red/black colors, equal black
+height and the exact node count after sorted and randomized mutations;
+it also tests prefix KILL, NEW/restore and shared variable data. The
+interpreter test checks M collation, sparse multidimensional arrays,
+forward/reverse ORDER and QUERY, target values, KVALUE/KSUBSCRIPTS and
+symbol dumps using a disposable database.
+
+Run `make benchmark-symbol` for CPU seconds spent on ascending SET,
+descending GET, forward QUERY and descending KILL at 1,000, 10,000 and
+30,000 subscripted values. The benchmark source also builds against the
+old list-based implementation for a direct comparison. To test another
+size, run `./tests/symbol-benchmark 50000`.
+
+Only subscripted local nodes use the tree; the symbol-name hash table,
+compiled symbol indices, NEW records, root scalar data and persistent
+database layout retain their existing representations. The dependent
+node no longer caches its own decoded subscript positions (not needed
+for tree comparisons); encoded keys remain the collation authority.
+Lookup, insertion/replacement and ORDER/QUERY seeks are O(log n);
+prefix deletion of k values is O(log n + k log n), and whole-array
+destruction is O(n) with logarithmic recursion depth.

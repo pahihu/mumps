@@ -203,6 +203,235 @@ short ST_Create(chr_x *var)                     // var name in a quad
   return (fwd);                                 // return the pointer
 }                                               // end of ST_Create()
 //****************************************************************************
+// Dependent trees contain only defined subscripted values. Encoded keys
+// have the same ordering as UTIL_Key_KeyCmp (including numeric collation).
+static int dep_cmp(ST_depend *node, u_char *key, int len)
+{
+  return UTIL_Key_KeyCmp(node->bytes, key, node->keylen, len);
+}
+
+static int dep_prefix(const ST_depend *node, const u_char *key, int len)
+{
+  return node && node->keylen >= len && !memcmp(node->bytes, key, len);
+}
+
+// Lower bound, or first key strictly beyond the entire prefix range.
+// Optionally return the greatest key below the bound.
+static ST_depend *dep_bound(ST_depend *node, u_char *key, int len,
+                            int after_prefix, ST_depend **prev)
+{
+  ST_depend *result = NULL;
+  if (prev) *prev = NULL;
+  while (node)
+  {
+    if (dep_cmp(node, key, len) < 0 ||
+        (after_prefix && dep_prefix(node, key, len)))
+    {
+      if (prev) *prev = node;
+      node = node->child[1];
+    }
+    else
+    {
+      result = node;
+      node = node->child[0];
+    }
+  }
+  return result;
+}
+
+static ST_depend *dep_first(ST_depend *node)
+{
+  if (node)
+    while (node->child[0]) node = node->child[0];
+  return node;
+}
+
+static ST_depend *dep_next(ST_depend *node)
+{
+  ST_depend *parent;
+  if (node->child[1]) return dep_first(node->child[1]);
+  while ((parent = node->parent) && node == parent->child[1])
+    node = parent;
+  return parent;
+}
+
+static int dep_red(ST_depend *node)
+{
+  return node && node->red;
+}
+
+static void dep_transplant(ST_data *data, ST_depend *old, ST_depend *node)
+{
+  if (old->parent)
+    old->parent->child[old == old->parent->child[1]] = node;
+  else
+    data->dep_root = node;
+  if (node) node->parent = old->parent;
+}
+
+// Rotate toward side (0 = left, 1 = right).
+static void dep_rotate(ST_data *data, ST_depend *node, int side)
+{
+  ST_depend *pivot = node->child[!side];
+  node->child[!side] = pivot->child[side];
+  if (node->child[!side]) node->child[!side]->parent = node;
+  dep_transplant(data, node, pivot);
+  pivot->child[side] = node;
+  node->parent = pivot;
+}
+
+// Replace an existing node without changing tree shape or colors; otherwise
+// insert a red leaf and restore red-black invariants.
+static void dep_set(ST_data *data, ST_depend *node)
+{
+  ST_depend *p = NULL, *cur = data->dep_root;
+  int side = 0;
+  while (cur)
+  {
+    int cmp = dep_cmp(cur, node->bytes, node->keylen);
+    if (!cmp)
+    {
+      node->child[0] = cur->child[0];
+      node->child[1] = cur->child[1];
+      node->red = cur->red;
+      dep_transplant(data, cur, node);
+      for (side = 0; side < 2; side++)
+        if (node->child[side]) node->child[side]->parent = node;
+      mv1free(cur);
+      return;
+    }
+    p = cur;
+    side = cmp < 0;
+    cur = cur->child[side];
+  }
+  node->parent = p;
+  node->child[0] = node->child[1] = NULL;
+  node->red = 1;
+  if (p) p->child[side] = node;
+  else data->dep_root = node;
+
+  while (dep_red(p = node->parent))
+  {
+    ST_depend *g = p->parent;
+    side = p == g->child[1];
+    ST_depend *uncle = g->child[!side];
+    if (dep_red(uncle))
+    {
+      uncle->red = p->red = 0;
+      g->red = 1;
+      node = g;
+    }
+    else
+    {
+      if (node == p->child[!side])
+      {
+        dep_rotate(data, p, side);
+        node = p;
+        p = node->parent;
+      }
+      p->red = 0;
+      g->red = 1;
+      dep_rotate(data, g, !side);
+    }
+  }
+  data->dep_root->red = 0;
+}
+
+// Erase by moving the successor node, not its payload. Other node pointers
+// remain valid, including the saved successor during prefix KILL.
+static void dep_erase(ST_data *data, ST_depend *node)
+{
+  ST_depend *y = node, *x, *parent;
+  int red = y->red;
+  if (!node->child[0] || !node->child[1])
+  {
+    x = node->child[node->child[0] == NULL];
+    parent = node->parent;
+    dep_transplant(data, node, x);
+  }
+  else
+  {
+    y = dep_first(node->child[1]);
+    red = y->red;
+    x = y->child[1];
+    if (y->parent == node)
+      parent = y;
+    else
+    {
+      parent = y->parent;
+      dep_transplant(data, y, x);
+      y->child[1] = node->child[1];
+      y->child[1]->parent = y;
+    }
+    dep_transplant(data, node, y);
+    y->child[0] = node->child[0];
+    y->child[0]->parent = y;
+    y->red = node->red;
+  }
+
+  // x may be NULL; carry its parent separately in that case.
+  if (!red)
+  {
+    while (x != data->dep_root && !dep_red(x))
+    {
+      int side = x == parent->child[1];
+      ST_depend *w = parent->child[!side];
+      if (dep_red(w))
+      {
+        w->red = 0;
+        parent->red = 1;
+        dep_rotate(data, parent, side);
+        w = parent->child[!side];
+      }
+      // A black-height deficit implies a non-NULL sibling.
+      if (!dep_red(w->child[0]) && !dep_red(w->child[1]))
+      {
+        w->red = 1;
+        x = parent;
+        parent = x->parent;
+      }
+      else
+      {
+        if (!dep_red(w->child[!side]))
+        {
+          w->child[side]->red = 0;
+          w->red = 1;
+          dep_rotate(data, w, !side);
+          w = parent->child[!side];
+        }
+        w->red = parent->red;
+        parent->red = 0;
+        w->child[!side]->red = 0;
+        dep_rotate(data, parent, side);
+        x = data->dep_root;
+      }
+    }
+    if (x) x->red = 0;
+  }
+  mv1free(node);
+}
+
+// Postorder destruction is O(n), with O(log n) stack depth.
+static void dep_destroy(ST_depend *node)
+{
+  if (!node) return;
+  dep_destroy(node->child[0]);
+  dep_destroy(node->child[1]);
+  mv1free(node);
+}
+
+void ST_ClearDeps(ST_data *data)
+{
+  dep_destroy(data->dep_root);
+  data->dep_root = NULL;
+}
+
+static cstring *dep_value(ST_depend *node)
+{
+  return (cstring *)&node->bytes[(node->keylen + 1) & ~1];
+}
+
+//****************************************************************************
 //**  Function: ST_Kill - KILL a variable                        ***
 //**  returns nothing                                            ***
 short ST_Kill(mvar *var)                        // var name in a quad
@@ -213,8 +442,6 @@ short ST_KillEx(mvar *var, int what)            // var name in a quad
 { short ptr;                                    // for the pointer
   ST_data *data;                                // and ptr to data block
   ST_depend *check;				// working dependent pointer
-  ST_depend *checkprev = ST_DEPEND_NULL;	// previous dependent pointer
-  int doremove;                                 // flag to remove
 
   if (var->volset)				// if by index
   { ptr = ST_LocateIdx(var->volset - 1);	// get it this way
@@ -228,49 +455,28 @@ short ST_KillEx(mvar *var, int what)            // var name in a quad
   if (data != ST_DATA_NULL)			// data block exists
   { if (var->slen == 0)                         // killing a data block
     { if (KILL_SUBS & what)                     //   kill subscripts ?
-      { check = data->deplnk;			// point at 1st dp block
-        while (check != NULL)			// for all dp blocks
-        { checkprev = check;			// save a copy
-          check = check->deplnk;		// get next
-          mv1free(checkprev);			// free this one
+        ST_ClearDeps(data);
+      if (KILL_VAL & what) data->dbc = VAR_UNDEFINED;
+    }
+    else
+    {
+      check = dep_bound(data->dep_root, var->key, var->slen, 0, NULL);
+      while (dep_prefix(check, var->key, var->slen))
+      {
+        ST_depend *next = dep_next(check);
+        if (check->keylen == var->slen)
+        {
+          if (KILL_VAL & what) dep_erase(data, check);
         }
-        data->deplnk = NULL;			// clear pointer
+        else
+        {
+          if (!(KILL_SUBS & what)) break;
+          dep_erase(data, check);
+        }
+        check = next;
       }
-      if (KILL_VAL & what)
-        data->dbc = VAR_UNDEFINED;		// dong it
-    }						// end if killing a data block
-    else					// killing a dep block
-    { check = data->deplnk;			// get first dep if any
-      if (check != ST_DEPEND_NULL)		// if deps exist
-      { while ((check != ST_DEPEND_NULL) &&	// check key less than supplied
-        (UTIL_Key_KeyCmp(check->bytes, var->key, check->keylen, var->slen) < 0))
-        { checkprev = check;			// save current to previous
-          check = check->deplnk;		// go to next
-        }					// end if we go past it, or end
-        if (check != ST_DEPEND_NULL)            // if check not NULL
-        { doremove = 0;                         // assume we remove
-          if ((check->keylen == var->slen) &&   // if subscript matches
-              (0 == bcmp(check->bytes, var->key, var->slen))) // exactly
-          { doremove = KILL_VAL & what;
-            if (!doremove)                      // if we don't remove
-            { checkprev = check;                // save current to prev
-              check = check->deplnk;            // go to next
-            }
-          }
-          if ((!doremove) &&                    // if we don't remove
-              (check != ST_DEPEND_NULL) &&      // and check not NULL
-              (check->keylen > var->slen) &&    // and subscript matches
-              (0 == bcmp(check->bytes, var->key, var->slen))) // partially
-          { doremove = KILL_SUBS & what;
-          }
-          if (doremove)                         // if we remove
-          // (bcmp(check->bytes, var->key, var->slen) == 0)) // and valid
-          { ST_RemDp(data, checkprev, check, var, what); // get rid of it
-          }					// end if valid remove found
-        }                                       // end if check not NULL
-      }						// end if dep exists
-    }						// end else killing a dep blk
-    if ((data->deplnk == ST_DEPEND_NULL) && (data->attach < 2) &&
+    }
+    if ((data->dep_root == ST_DEPEND_NULL) && (data->attach < 2) &&
         (data->dbc == VAR_UNDEFINED))		// none attached
     { mv1free(data);				// free data block space
       symtab[ptr].data = ST_DATA_NULL;		// and clear the pointer
@@ -283,57 +489,6 @@ short ST_KillEx(mvar *var, int what)            // var name in a quad
   }
   return 0;					// all done
 }                                               // end of ST_Kill()
-//****************************************************************************
-//**  Function: ST_RemDp - Free a dependent block, if appropriate
-//**  returns nothing
-void ST_RemDp(ST_data *dblk, ST_depend *prev, ST_depend *dp,
-                             mvar *mvardr, int what)
-{ int doremove;                                 // flag to do remove
-
-  if (dp == ST_DEPEND_NULL) return;		// no dependents to check
-  if ((dp->deplnk != ST_DEPEND_NULL) &&         // kill DT more dep
-      (mvardr->slen == 0) &&                    // mvar has no subscripts
-      (KILL_SUBS & what))                       // and kill subscripts
-  { ST_RemDp(dblk, dp, dp->deplnk, mvardr, what);// try to remove next one
-  }						// end if more to do
-  else						// kill DP or run out of deps
-  { if ((dp->deplnk != ST_DEPEND_NULL) &&	// next dep, has part match key
-        (KILL_SUBS & what) &&                   // and kill subscripts
-        (bcmp(dp->bytes, mvardr->key, mvardr->slen) == 0))
-    { ST_RemDp(dblk, dp, dp->deplnk, mvardr, what);// try to remove next one
-    }						// end if keys part match
-  }						// end if more to do
-  if ((mvardr->slen == 0) &&			// killing a data block
-      (KILL_VAL & what))
-  { if (prev != ST_DEPEND_NULL)			// prev is defined
-    { prev->deplnk = ST_DEPEND_NULL;		// unlink all deps regardless
-      mv1free(dp);				// get rid of dep
-    }						// end if prev defined
-    else					// prev not defined
-    { dblk->deplnk = ST_DEPEND_NULL;		// unlink one and only dep
-      mv1free(dp);				// get rid of that dep
-    }						// end if prev not defined
-  }						// end if killing a data block
-  else						// killing a dep tree
-  { doremove = 0;                               // assume we don't remove
-    if ((KILL_VAL & what) &&                    // kill value and exact match
-        (dp->keylen == mvardr->slen))
-      doremove = 1;
-    else if ((KILL_SUBS & what) &&              // kill subscripts and
-             (dp->keylen > mvardr->slen))       // partial match
-      doremove = 1;
-    if ((doremove) &&                           // we remove and
-        (bcmp(dp->bytes, mvardr->key, mvardr->slen) == 0))// keys match to slen
-    { if (prev != ST_DEPEND_NULL)		// if not removing first dep
-      { prev->deplnk = dp->deplnk;		// bypass a dep killee
-      }						// end if !removing first dep
-      else					// removing first dep
-      { dblk->deplnk = dp->deplnk;		// bypass a first dep killee
-      }						// end else removing first dep
-      mv1free(dp);				// get rid of this dep
-    }						// end if keys match up to slen
-  }						// end else killing a dep
-}						// end function ST_RemDp
 //****************************************************************************
 //**  Function: ST_Get - Retrieve data				 ***
 //**  returns short ptr to length of data			 ***
@@ -397,135 +552,65 @@ void FixData(ST_data *old, ST_data *new, int count)
 //** returns 0 on success, negative otherwise				***
 short ST_SetEx(int fwd,mvar *var,cstring *data) // set var to be data
 {
-  ST_depend *ptr1;				// a dependent pointer
-  ST_depend *newPtrDp = ST_DEPEND_NULL;		// a dependent pointer
-  ST_data *newPtrDt = ST_DATA_NULL;		// a data pointer
-  ST_depend *prevPtr = ST_DEPEND_NULL;		// pointer to previous element
-  int n;					// key length
-  int i;					// loops
-  int pad = 0;					// extra space padding
-  short *ptr2short;				// needed for short into char
+  ST_data *dt;
+  ST_depend *node = NULL;
+  int n = (var->slen + 1) & ~1;
+  int size = DTBLKSIZE + data->len;
 
-  if ((var->slen & 1) != 0) pad = 1;		// set up for any extra space
-  if (symtab[fwd].data == ST_DATA_NULL)		// if not already exists
-  { i = DTBLKSIZE + data->len;			// reqd memory
-    if ((var->slen != 0) || (i < DTMINSIZ))	// not reqd or too small
-      i = DTMINSIZ;				// make it min size
-    newPtrDt = mv1malloc(i);			// allocate necessary space
-    if (newPtrDt == NULL) return -(ERRZ56+ERRMLAST); // no memory avlb
-    if (var->slen == 0)				// no subscript key
-    { newPtrDt->deplnk = ST_DEPEND_NULL;	// no dependents
-      newPtrDt->attach = 1;			// initialize attach count
-      newPtrDt->dbc = data->len;		// initialize data bytes count
-      bcopy(&data->buf[0], &newPtrDt->data, data->len+1); // copy data in
-    }						// end if - slen is zero
-    else					// subscript defined
-    { newPtrDp = mv1malloc(DPBLKSIZE + data->len + var->slen + pad);//new dep blk
-      if (newPtrDp == NULL) return -(ERRZ56+ERRMLAST); // no memory avlb
-      newPtrDt->dbc = VAR_UNDEFINED;		// initialize data byte count
-      newPtrDt->deplnk = newPtrDp;		// initialize link to dependent
-      newPtrDt->attach = 1;			// initialize attach count
-      newPtrDp->deplnk = ST_DEPEND_NULL;	// no more dependents
-      newPtrDp->keylen = var->slen;		// copy sub keylength
-#ifdef MV1_SUBSPOS
-      newPtrDp->nsubs = 255;
-      // UTIL_Key_Subs((char *)var->key, (int)var->slen,
-      //      &newPtrDp->nsubs, (u_char *)&newPtrDp->subspos[0]);
-#endif
-      n = var->slen;				// get the key size
-      bcopy(&var->key[0], &newPtrDp->bytes[0], n); // copy the key
-      if (n & 1) n++;				// ensure n is even
-      ptr2short = (short *) &newPtrDp->bytes[n]; // get an (short *) to here
-      *ptr2short = data->len;			// save the data length
-      n += 2;					// point past the DBC
-      bcopy(&data->buf[0], &newPtrDp->bytes[n], data->len+1); // data & term 0
-    }						// end else-has subs
-    symtab[fwd].data = newPtrDt;		// link it in
-  }						// end if-no data block
-// **************************************************************************
-// The following ELSE segment uses the logic that data is unlinked and a new
-// block DT or DP takes it's place.
-// POSSIBLE ALTERNATIVE *** Implement the replacement of existing data by
-// utilising the same block and replacing its elements
-// **************************************************************************
-  else						// data block already exists
-  { if (var->slen == 0)				// not dependent setting
-    { newPtrDt = mv1realloc(symtab[fwd].data,
-			 DTBLKSIZE + data->len); // allocate data block
-      if (newPtrDt == NULL) return -(ERRZ56+ERRMLAST); // no memory avlb
-      if ((newPtrDt != symtab[fwd].data) &&	// did it move?
-	  (newPtrDt->attach > 1))		// and many attached
-      { FixData(symtab[fwd].data, newPtrDt, newPtrDt->attach); // fix it
-      }
-      else
-      { symtab[fwd].data = newPtrDt;		// or just do this one
-      }
-      newPtrDt->dbc = data->len;		// set data byte count
-      bcopy(&data->buf[0], &newPtrDt->data, data->len+1); // copy the data in
-    }						// end if-not dependent setting
-    else					// setting dependent
-    { newPtrDp = mv1malloc(DPBLKSIZE + data->len + var->slen + pad);//allo DP blk
-      if (newPtrDp == NULL) return -(ERRZ56+ERRMLAST); // no memory avlb
-      newPtrDp->deplnk = ST_DEPEND_NULL;	// init dependent pointer
-      newPtrDp->keylen = var->slen;		// copy sub keylength
-#ifdef MV1_SUBSPOS
-      newPtrDp->nsubs = 255;
-      // UTIL_Key_Subs((char *)var->key, (int)var->slen,
-      //      &newPtrDp->nsubs, (u_char *)&newPtrDp->subspos[0]);
-#endif
-      n = var->slen;				// get the key size
-      bcopy(&var->key[0], &newPtrDp->bytes[0], n); // copy the key
-      if (n & 1) n++;				// ensure n is even
-      ptr2short = (short *) &newPtrDp->bytes[n]; // get an (short *) to here
-      *ptr2short = data->len;			// save the data length
-      n += 2;					// point past the DBC
-      bcopy(&data->buf[0], &newPtrDp->bytes[n], data->len+1);
-						// copy data and trailing 0
-      ptr1 = symtab[fwd].data->deplnk;		// go into dependents
-      if (ptr1 != ST_DEPEND_NULL)		// dep's currently exist
-      { while ((ptr1 != ST_DEPEND_NULL) &&	// compare keys
-          (UTIL_Key_KeyCmp(var->key, ptr1->bytes, var->slen, ptr1->keylen) > 0))
-        { prevPtr = ptr1;			// save previous
-          ptr1 = ptr1->deplnk;			// get next
-          if (ptr1 == ST_DEPEND_NULL) break;	// gone beyond last
-        }  					// end while-compare keys
-        if ((ptr1 != ST_DEPEND_NULL) &&		// replace data
-           (UTIL_Key_KeyEqu(ptr1->bytes, var->key, // if var keys equal it means
-                      ptr1->keylen, var->slen) == 0)) // replace data
-        { if (prevPtr == ST_DEPEND_NULL)	// if no prev pointer
-          { newPtrDp->deplnk = ptr1->deplnk;	// link to previous first dep
-            symtab[fwd].data->deplnk = newPtrDp; // link in as first dep
-            mv1free(ptr1);			// remove previous dep link
-          }					// end if no prev ptr
-          else					// if prev pointer is defined
-          { newPtrDp->deplnk = ptr1->deplnk;	// set new dependent link
-            prevPtr->deplnk = newPtrDp;		// alter previous to link in
-            mv1free(ptr1);			// remove previous dep link
-          }					// end else bypassing mid list
-        }					// end if-replace data
-        else if ((ptr1 != ST_DEPEND_NULL) && 	// if we have a dependent
-          (UTIL_Key_KeyCmp(var->key, ptr1->bytes, var->slen, ptr1->keylen) < 0))
-        { if (ptr1 != ST_DEPEND_NULL)		// create more data
-          { if (prevPtr == ST_DEPEND_NULL)	// new first element
-            { newPtrDp->deplnk = ptr1;		// link in
-              symtab[fwd].data->deplnk = newPtrDp; // link in
-            }					// end add new first element
-            else				// insert new element, mid list
-            { newPtrDp->deplnk = ptr1;		// link in
-              prevPtr->deplnk = newPtrDp;	// link in
-            }					// end insert mid list
-          }					// end if-create more data
-        }					// end dep's currently exist
-        else if ((ptr1 == ST_DEPEND_NULL) && (prevPtr != ST_DEPEND_NULL))
-        { newPtrDp->deplnk = ST_DEPEND_NULL;	// link in
-          prevPtr->deplnk = newPtrDp;		// link in
-        }					// end add to end of list
-      }						// end if elements exist
-      else					// no elements currently exist
-      { symtab[fwd].data->deplnk = newPtrDp;	// add as first element ever
-      }						// end else no elements existed
-    }						// end else-slen not zero
-  }						// end else-data block not null
+  if (fwd < 0) return fwd;
+  if (var->slen)
+  {
+    node = mv1malloc(DPBLKSIZE + n + data->len);
+    if (!node) return -(ERRZ56+ERRMLAST);
+    node->keylen = var->slen;
+    memcpy(node->bytes, var->key, var->slen);
+    dep_value(node)->len = data->len;
+    memcpy(dep_value(node)->buf, data->buf, data->len + 1);
+  }
+
+  dt = symtab[fwd].data;
+  if (!dt)
+  {
+    if (var->slen || size < DTMINSIZ) size = DTMINSIZ;
+    dt = mv1malloc(size);
+    if (!dt)
+    {
+      mv1free(node);
+      return -(ERRZ56+ERRMLAST);
+    }
+    dt->dep_root = NULL;
+    dt->attach = 1;
+    dt->dbc = VAR_UNDEFINED;
+    symtab[fwd].data = dt;
+  }
+  else if (!var->slen && dt->dbc < data->len)
+  {
+    if (dt->attach > 1)
+    {
+      ST_data *old = dt;
+      // Relink aliases while the old allocation is still live.
+      dt = mv1malloc(size);
+      if (!dt) return -(ERRZ56+ERRMLAST);
+      dt->dep_root = old->dep_root;
+      dt->attach = old->attach;
+      dt->dbc = data->len;
+      memcpy(dt->data, data->buf, data->len + 1);
+      FixData(old, dt, dt->attach);
+      mv1free(old);
+      return dt->dbc;
+    }
+    dt = mv1realloc(dt, size);
+    if (!dt) return -(ERRZ56+ERRMLAST);
+    symtab[fwd].data = dt;
+  }
+
+  if (node)
+    dep_set(dt, node);
+  else
+  {
+    dt->dbc = data->len;
+    memcpy(dt->data, data->buf, data->len + 1);
+  }
   return data->len;				// return length of data
 }						// end ST_Set
 
@@ -557,10 +642,8 @@ short ST_DataEx(mvar *var, u_char *buf, cstring *dat)// put var type in buf
 //               11 = The variable has data and has descendants.
 {
   int ptr1;					// position in symtab
-  int i;
-  ST_depend *depPtr;				// active pointer
-  ST_depend *prevPtr;				// pointer to previous element
-  cstring *addr;                                // pointer to data
+  ST_depend *depPtr;
+  cstring *addr;
 
   if (var->volset)				// if by index
   { ptr1 = ST_LocateIdx(var->volset - 1);	// get it this way
@@ -569,7 +652,7 @@ short ST_DataEx(mvar *var, u_char *buf, cstring *dat)// put var type in buf
   //{ ptr1 = ST_Locate(var->name.var_qu);       // locate the variable by name
   { ptr1 = ST_Locate(&var->name.var_xu);        // locate the variable by name
   }
-  if (ptr1 == -1)				// not found
+  if (ptr1 < 0)				// not found
   { bcopy("0\0", buf, 2);
     return 1;  					// end if-no data&no descendants
   }						// end if not found
@@ -578,83 +661,30 @@ short ST_DataEx(mvar *var, u_char *buf, cstring *dat)// put var type in buf
     return 1;					// return length of buf
   }						// end if not found
   if (var->slen > 0)				// going into dependents
-  { depPtr = symtab[ptr1].data->deplnk;		// get first dependent
-    i = var->slen;				// get the length
-    if (depPtr != ST_DEPEND_NULL)		// only if we should go on
-    { if (depPtr->keylen < i) i = depPtr->keylen; // adjust length if needed
-    }						// end if
-    while ((depPtr != ST_DEPEND_NULL) &&	// while not yet found or past
-           (memcmp(depPtr->bytes, var->key, i) < 0))
-    { prevPtr = depPtr;				// save this pos
-      depPtr = depPtr->deplnk;			// go to next
-      if (depPtr == ST_DEPEND_NULL) break;	// have we run out
-      i = var->slen;				// get the length again
-      if (depPtr->keylen < i) i = depPtr->keylen; // adjust length if needed
-    }						// end while
-    if (depPtr == ST_DEPEND_NULL)		// if we ran out of dep's
-    { bcopy("0\0", buf, 2);
-      return 1;					// return same
-    }						// end if
-    i = var->slen;				// get the length again
-    if (depPtr->keylen < i)
-    { i = depPtr->keylen; 			// adjust length if needed
-    }
-    while ((depPtr != ST_DEPEND_NULL) &&	// while more deps and
-           (memcmp(depPtr->bytes, var->key, i) == 0) && // matches ok for i
-           (depPtr->keylen < var->slen)	||      // and var slen still longer
-           ((depPtr != ST_DEPEND_NULL) &&	// while more deps and
-           (memcmp(depPtr->bytes, var->key, i) < 0))) // an exact match
-    { prevPtr = depPtr;				// save this pos
-      depPtr = depPtr->deplnk;			// go to next
-      if (depPtr == ST_DEPEND_NULL)
-      { break;					// have we run out
+  {
+    int has_value, has_children;
+    depPtr = dep_bound(symtab[ptr1].data->dep_root, var->key, var->slen, 0, NULL);
+    has_value = depPtr && depPtr->keylen == var->slen &&
+                dep_prefix(depPtr, var->key, var->slen);
+    if (has_value)
+    {
+      if (dat)
+      {
+        addr = dep_value(depPtr);
+        memcpy(dat->buf, addr->buf, addr->len);
+        dat->len = addr->len;
       }
-      i = var->slen;				// get the length again
-      if (depPtr->keylen < i) i = depPtr->keylen; // adjust length if needed
-    }						// end while
-    if (depPtr == ST_DEPEND_NULL)		// if we ran out
-    { bcopy("0\0", buf, 2);
-      return 1;					// return same
-    }						// end if
-    if ((depPtr != ST_DEPEND_NULL) &&
-        (memcmp(depPtr->bytes, var->key, i) == 0)) // if matches ok for i
-    { if (depPtr->keylen == var->slen)		// exact match
-      { prevPtr = depPtr;			// save this pos
-        if (dat)                                // dat given ?
-        { i = (int) prevPtr->keylen;		// get key length
-          if (i&1) i++;				// ensure even
-          addr = (cstring *) &(prevPtr->bytes[i]);// send data addr as cstring
-          bcopy(&addr->buf[0], &dat->buf[0], addr->len);
-          dat->len = addr->len;
-        }
-        depPtr = depPtr->deplnk;		// go to next
-        if (depPtr == ST_DEPEND_NULL)		// have we run out
-        { bcopy("1\0", buf, 2);
-          return 1;				// return same
-        }					// end if
-        i = var->slen;				// get the length
-        if (depPtr->keylen < i)
-        { i = depPtr->keylen; // adjust len if needed
-	}
-        if (memcmp(depPtr->bytes, var->key, i) == 0) // if match ok for i
-        { bcopy("11\0", buf, 3);
-          return 2;				// return same
-        }					// end if
-        else
-        { bcopy("1\0", buf, 2);
-          return 1;				// return same
-        }
-      }						// end if exact match
-      else					// beyond exact match
-      { bcopy("10\0", buf, 3);
-        return 2;				// return same
-      }						// end else beyond exact match
-    }						// end if match to i
-    else					// no longer matches for i
-    { bcopy("0\0", buf, 2);
-      return 1;					// return same
+      depPtr = dep_next(depPtr);
     }
-  }  						// end if-going to dependents
+    has_children = dep_prefix(depPtr, var->key, var->slen);
+    if (has_children)
+    {
+      memcpy(buf, has_value ? "11" : "10", 3);
+      return 2;
+    }
+    memcpy(buf, has_value ? "1" : "0", 2);
+    return 1;
+  }
   else						// operate on data block
   { if (dat && (symtab[ptr1].data->dbc != VAR_UNDEFINED))// dat given and has
     { addr = (cstring *) &symtab[ptr1].data->dbc;     // a value, copy it
@@ -662,16 +692,16 @@ short ST_DataEx(mvar *var, u_char *buf, cstring *dat)// put var type in buf
       dat->len = addr->len;
     }
     if ((symtab[ptr1].data->dbc != VAR_UNDEFINED) &&	// dbc defined
-        (symtab[ptr1].data->deplnk == ST_DEPEND_NULL))	// data&no descendants
+        (symtab[ptr1].data->dep_root == ST_DEPEND_NULL))	// data&no descendants
     { bcopy("1\0", buf, 2);
       return 1;
     }  						// end if-data&no descendants
     if ((symtab[ptr1].data->dbc == VAR_UNDEFINED) &&	// dbc not defined
-        (symtab[ptr1].data->deplnk != ST_DEPEND_NULL))	// no data&descendants
+        (symtab[ptr1].data->dep_root != ST_DEPEND_NULL))	// no data&descendants
     { bcopy("10\0", buf, 3);
       return 2; }  				// end if-no data&descendants
     if ((symtab[ptr1].data->dbc != VAR_UNDEFINED) &&	// dbc not defined
-        (symtab[ptr1].data->deplnk != ST_DEPEND_NULL))	// data&descendants
+        (symtab[ptr1].data->dep_root != ST_DEPEND_NULL))	// data&descendants
     { bcopy("11\0", buf, 3);
       return 2; }  				// end if-data&descendants
   }						// end else-ops on data block
@@ -700,7 +730,6 @@ short ST_OrderEx(mvar *var, u_char *buf, int dir, cstring *dat)
   int i = 0;                                    // generic counter
   char keysub[256];                             // current key subscript
   u_char upOneLev[256];
-  u_char crud[256];
   int index = 0;                                // where up to in key extract
   int upto = 0;                                 // max number of subs
   short ret = 0;                                // current position in key
@@ -743,73 +772,12 @@ short ST_OrderEx(mvar *var, u_char *buf, int dir, cstring *dat)
   if (symtab[ptr1].data == ST_DATA_NULL)        // no data
   { return 0;
   }
-  current = symtab[ptr1].data->deplnk;          // go to first dependent
-  while ((current != ST_DEPEND_NULL) &&         // compare keys
-          ( UTIL_Key_KeyCmp(var->key, current->bytes, // while we have dependent
-                      var->slen, current->keylen ) > 0 )) // & key match fails
-  { prev = current;                             // set prev pointer
-    current = current->deplnk;                  // go to next dependant pointer
-  }                                             // end while-compare keys
-  if (current == ST_DEPEND_NULL)                // nothing past our key
-  { if (dir == 1)
-    { return 0;
-    }
-  }                                             // output same, return length
-
-  if (dir == -1)                                // reverse order
-  { current = prev;                             // save current
-    if (current == ST_DEPEND_NULL)              // if current pointing nowhere
-    { return 0;                                 // return length of zero
-    }                                           // end if current points->NULL
-#ifdef MV1_SUBSPOS
-    crud[0]=UTIL_Key_Chars_In_SubsEx(
-            (char *)current->bytes, (int)current->keylen,
-            &current->nsubs, &current->subspos[0],
-            pieces-1, &subs, (char *)&crud[1]);
-#else
-    crud[0]=UTIL_Key_Chars_In_Subs((char *)current->bytes, (int)current->keylen,
-            pieces-1, &subs, (char *)&crud[1]);
-#endif
-    if ((crud[0] != 0) && (upOneLev[0] != 0))
-    { if (crud[0] != upOneLev[0]) return(0);
-      if (bcmp(&crud[1], &upOneLev[1], upOneLev[0]) != 0) return(0);
-            // Ensure higher level subscripts (if any) are equal
-    }
-        
-  }                                             // end if reverse order
- 
-  else                                          // forward order
-  { while ((current != ST_DEPEND_NULL) &&       // while we have dependents
-             (bcmp(var->key, current->bytes, var->slen) == 0)) // key cmp fails
-    { current = current->deplnk;                // go to next dependent
-    }                                           // end while
-    if (current == ST_DEPEND_NULL)              // if current no points nowhere
-    { return 0;                                 // return length of zero
-    }                                           // end if current is now NULL
-
-    if (UTIL_Key_KeyEqu(var->key, current->bytes, // compare keys. If compare
-                    var->slen, current->keylen) != 0) // fails to match exact
-    { 
-#ifdef MV1_SUBSPOS
-      crud[0]=UTIL_Key_Chars_In_SubsEx(
-              (char *)current->bytes, (int)current->keylen,
-              &current->nsubs, &current->subspos[0],
-              pieces-1, &subs, (char *)&crud[1]);
-#else
-      crud[0]=UTIL_Key_Chars_In_Subs((char *)current->bytes, (int)current->keylen,
-                                       pieces-1, &subs, (char *)&crud[1]);
-#endif
-
-      if ((crud[0] != 0) && (upOneLev[0] != 0)) // if lengths aren't 0
-      { if (bcmp(&crud[1], &upOneLev[1], upOneLev[0]) != 0) // & cmp fails
-	    { return 0;                             // return a length of zero
-	    }                                       // end if higher key levels !=
-      }                                         // end if slen's non zero
-    }                                           // end if keys dont equal
-  }                                             // end else-forward order
-  if (current == ST_DEPEND_NULL)                // nothing past our key
-  { return 0;                                   // return length
-  }                                             // end if nothing past our key
+  current = dep_bound(symtab[ptr1].data->dep_root, var->key, var->slen,
+                      dir != -1, &prev);
+  if (dir == -1) current = prev;
+  if (!current || !dep_prefix(current, &upOneLev[1], upOneLev[0]) ||
+      current->keylen <= upOneLev[0])
+    return 0;
   ret = 0;
   for (i=1; i<=pieces; i++)                     // number of keys
   { upto = 0;                                   // clear flag
@@ -874,46 +842,28 @@ short ST_QueryEx(mvar *var, u_char *buf, int dir, cstring *dat)
   if (symtab[ptr1].data == ST_DATA_NULL)	// no data block, err
   { return 0;
   }						// output same, return length
-  current = symtab[ptr1].data->deplnk;          // first dependant pointed at
-  if (current == ST_DEPEND_NULL)		// not found
-  { return 0;
-  }						// output same, return length
-  while ((current != ST_DEPEND_NULL) &&		// while more exist
-         (UTIL_Key_KeyCmp(var->key, current->bytes, // with keys that are larger
-          var->slen, current->keylen) > 0))	// get next dep
-  { prev = current;				// save prev pointer
-    current = current->deplnk;			// go to next dependant pointer
-  }						// end while-compare keys
-  if (var->slen > 0)				// looking in dependents
-  { if (dir == -1)				// reverse order
-    { if (prev != ST_DEPEND_NULL)		// only if previous ptr defined
-      { current = prev;				// go back one
-      }						// end if prev ptr defined
-    }						// end if reverse order
-    else					// forward order
-    { if ((current != ST_DEPEND_NULL) &&	// not going past non exist last
-          (UTIL_Key_KeyEqu(var->key, current->bytes,  // and keys are
-           var->slen, current->keylen) == 0))	// equal
-      { current = current->deplnk;		// go to next
-      }						// end if exact match
-    }						// end else-forward
-  }						// finished looking
-
-  if (current == ST_DEPEND_NULL)		// if we have gone past the end
-  { return 0;					// return length of zero
-  }						// end if gone past end
-  if ((dir == -1) && (var->slen == 0))		// reverse dir and data block
-  { return 0;					// return length of zero
-  }						// past front going backwards
-  outputVar.slen = current->keylen;		// key and length of set
-  bcopy(current->bytes, outputVar.key, (int) current->keylen); // setup mvar
-  if ((current == symtab[ptr1].data->deplnk) && (prev != current) &&
-      (dir == -1) && (var->slen > 0))		// previous is a data block
-  { if (symtab[ptr1].data->dbc == VAR_UNDEFINED)
-      return 0;
-    outputVar.slen = 0;				// flag is as such
-    isdbc = 1;
-  }						// end if back to a data block
+  if (!symtab[ptr1].data->dep_root) return 0;
+  current = dep_bound(symtab[ptr1].data->dep_root, var->key, var->slen,
+                      0, &prev);
+  if (dir == -1)
+  {
+    current = prev;
+    if (!current)
+    {
+      if (symtab[ptr1].data->dbc == VAR_UNDEFINED) return 0;
+      outputVar.slen = 0;
+      isdbc = 1;
+    }
+  }
+  else if (current && current->keylen == var->slen &&
+           dep_prefix(current, var->key, var->slen))
+    current = dep_next(current);
+  if (!isdbc)
+  {
+    if (!current) return 0;
+    outputVar.slen = current->keylen;
+    memcpy(outputVar.key, current->bytes, current->keylen);
+  }
   if (dat)                                      // dat given
   { if (isdbc)
     { addr = (cstring *) &symtab[ptr1].data->dbc;
@@ -934,7 +884,6 @@ short ST_QueryEx(mvar *var, u_char *buf, int dir, cstring *dat)
 short ST_GetAddEx(mvar *var,cstring **add,int *p_fwd)// get local data address
 { int ptr1;					// position in symtab
   ST_depend *depPtr = ST_DEPEND_NULL;		// active pointer
-  ST_depend *prevPtr = ST_DEPEND_NULL;		// pointer to previous element
   int i;					// generic counter
 
   if (var->volset)				// if by index
@@ -953,24 +902,12 @@ short ST_GetAddEx(mvar *var,cstring **add,int *p_fwd)// get local data address
     { return -(ERRM6); 				// not found
     }
     if (var->slen > 0)				// go to dependents
-    { depPtr = symtab[ptr1].data->deplnk;	// get first dependent
-      while (depPtr != ST_DEPEND_NULL)		// while dep ok, compare keys
-      { i = UTIL_Key_KeyCmp(var->key, depPtr->bytes, var->slen, depPtr->keylen);
-	if (i == K2_GREATER)
-	{ return -(ERRM6);			// error if we passed it
-	}
-	if (i == KEQUAL)
-	{ break;				// found it
-	}
-        prevPtr = depPtr;			// compare keys
-        depPtr = depPtr->deplnk;		// save previous, get next
-      }						// end while - compare keys
-      if (depPtr == ST_DEPEND_NULL)		// if no exist
-      { return -(ERRM6);			// return same
-      }						// end if no exist
-      i = (int) depPtr->keylen;			// get key length
-      if (i&1) i++;				// ensure even
-      *add = (cstring *) &(depPtr->bytes[i]);	// send data addr as cstring
+    {
+      depPtr = dep_bound(symtab[ptr1].data->dep_root, var->key, var->slen,
+                         0, NULL);
+      if (!depPtr || depPtr->keylen != var->slen ||
+          !dep_prefix(depPtr, var->key, var->slen)) return -ERRM6;
+      *add = dep_value(depPtr);
       return (*add)->len;			// and return the length
     }						// end if-had to go dependent
     else					// data block
@@ -1021,7 +958,7 @@ short ST_Dump()                                 // dump entire ST to $I
       if (s < 0) return s;			// die on error
     }						// end if valid dbc
     cdata = NULL;				// nullify the cstring
-    depPtr = symtab[i].data->deplnk;		// get first dependent
+    depPtr = dep_first(symtab[i].data->dep_root);		// get first dependent
     while (depPtr != ST_DEPEND_NULL)		// while dependents exist
     //{ partab.src_var.name.var_qu = symtab[i].varnam.var_qu; // init var name
     { partab.src_var.name.var_xu = symtab[i].varnam.var_xu; // init var name
@@ -1041,7 +978,7 @@ short ST_Dump()                                 // dump entire ST to $I
       if (s < 0) return s;			// return if error occured
       s = SQ_WriteFormat(SQ_LF);		// write a line feed
       if (s < 0) return s;			// die on error
-      depPtr = depPtr->deplnk;			// get next if any
+      depPtr = dep_next(depPtr);			// get next if any
     }						// end while dependents exist
   }						// end for all symtab entries
   return 0;					// finished successfully
@@ -1054,7 +991,6 @@ short ST_QueryD(mvar *var, u_char *buf)		// get next key and data
   int ptr1;					// position in symtab
   cstring *cdata;				// temporary data access
   ST_depend *current = ST_DEPEND_NULL;		// active pointer
-  ST_depend *prev = ST_DEPEND_NULL;		// pointer to previous element
   int i;					// generic counter
  
   if (var->volset)				// if by index
@@ -1071,23 +1007,11 @@ short ST_QueryD(mvar *var, u_char *buf)		// get next key and data
   if (symtab[ptr1].data == ST_DATA_NULL)
   { return -(ERRM6); 				// no data, err
   }
-  current = symtab[ptr1].data->deplnk;          // first dependant pointed at
-  if (current == ST_DEPEND_NULL)		// not found
-  { return -(ERRZ55+ERRMLAST);			// no data below
-  }						// end if not found
-  while ((current != ST_DEPEND_NULL) &&		// more deps exist
-         (UTIL_Key_KeyCmp(var->key, current->bytes,	// and key compare fails
-          var->slen, current->keylen) > 0 ))	// compare keys
-  { prev = current;				// set prev pointer
-    current = current->deplnk;			// to next dependant pointer
-  }						// end while-compare keys
-
-  if ((current != ST_DEPEND_NULL) &&		// while more deps exist
-      (UTIL_Key_KeyEqu(var->key, current->bytes, // and keys match exactly
-       var->slen, current->keylen) == 0))	// equal
-  { current = current->deplnk;			// go to next
-  }						// end if keys equal
-
+  current = dep_bound(symtab[ptr1].data->dep_root, var->key, var->slen,
+                      0, NULL);
+  if (current && current->keylen == var->slen &&
+      dep_prefix(current, var->key, var->slen))
+    current = dep_next(current);
   if (current == ST_DEPEND_NULL)		// if no more deps
   { return -(ERRZ55+ERRMLAST);			// out of data, err
   }						// end if no more deps
@@ -1144,7 +1068,7 @@ short ST_DumpV(mvar *global)
 	symtab[i].data->dbc = j;		// restore this
       }
     }						// end if data exists
-    depPtr = symtab[i].data->deplnk;		// get first dependent
+    depPtr = dep_first(symtab[i].data->dep_root);		// get first dependent
     while (depPtr != ST_DEPEND_NULL)		// while dependents exist
     { partab.src_var.slen = depPtr->keylen;	// init subscript length
       bcopy(depPtr->bytes, partab.src_var.key, depPtr->keylen); // init key
@@ -1162,7 +1086,7 @@ short ST_DumpV(mvar *global)
       s = DB_Set(global, (cstring *) &depPtr->bytes[j]); // try to set it
       if (s < 0) return s;
 
-      depPtr = depPtr->deplnk;			// get next if any
+      depPtr = dep_next(depPtr);			// get next if any
     }						// end while dependents exist
   }						// end for all symtab entries
   return 0;					// finished successfully
@@ -1227,7 +1151,7 @@ void ST_SymDet(int count, short *list)
       { if (symtab[list[i]].data->dbc != VAR_UNDEFINED)
 	{ continue;
 	}
-	if (symtab[list[i]].data->deplnk != NULL)
+	if (symtab[list[i]].data->dep_root != NULL)
 	{ continue;
 	}
 	mv1free(symtab[list[i]].data);		// free the data block
@@ -1267,7 +1191,7 @@ short ST_SymSet(short pos, cstring *data)
   if (symtab[pos].data == ST_DATA_NULL)		// if no data block
   { symtab[pos].data = mv1malloc(i);		// get some memory
     if (symtab[pos].data == ST_DATA_NULL) return -(ERRZ56+ERRMLAST); // no mem
-    symtab[pos].data->deplnk = ST_DEPEND_NULL;	// init dep link
+    symtab[pos].data->dep_root = ST_DEPEND_NULL;	// init dep link
     symtab[pos].data->attach = 1;		// init attach count
   }						// end if no data block defined
   else if (symtab[pos].data->dbc < data->len)	// enough space?
@@ -1291,17 +1215,10 @@ short ST_SymSet(short pos, cstring *data)
 //***************************************************************************
 short ST_SymKill(short pos)
 // kill a local var - symtab entry number provided
-{ ST_depend *dptr;				// dependant ptr
-  ST_depend *fptr;				// dependant ptr
-
-  if (symtab[pos].data != ST_DATA_NULL)		// there is data
-  { dptr = symtab[pos].data->deplnk;		// get dependant ptr
-    symtab[pos].data->deplnk = ST_DEPEND_NULL;	// clear it
-    while (dptr != ST_DEPEND_NULL)		// for each dependant
-    { fptr = dptr;				// save this one
-      dptr = fptr->deplnk;			// get next
-      mv1free(fptr);				// free this
-    }
+{
+  if (symtab[pos].data != ST_DATA_NULL)
+  {
+    ST_ClearDeps(symtab[pos].data);
     if (symtab[pos].data->attach < 2)		// if no more attached
     { mv1free(symtab[pos].data);		// free data block
       symtab[pos].data = ST_DATA_NULL;		// clear the pointer
