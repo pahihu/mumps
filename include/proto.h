@@ -325,7 +325,7 @@ short Dlistget3(u_char *ret, cstring *lst, int pos, cstring *def);
 short Dlistlength(cstring *lst);
 
 short DSetlist(u_char *tmp, cstring *cptr, mvar *var,
-		  int from, int to);		// Set $LIST()
+		  int from, int to, int single);		// Set $LIST()
 
 
 

@@ -135,6 +135,7 @@ void parse_dox(int runtime, u_char *zzcmd)	// DO / ZZcmd
   while (TRUE)					// loop thru the arguments
   { ptr = comp_ptr;				// save compile pointer
     sav_source_ptr = source_ptr;                // save position
+    if (zzcmd) goto CompileRoutine;             // arguments are expressions
     if (*source_ptr == '$')                     // $ZSEND in DO command
     { source_ptr++;
       if ((source_ptr[3] == '(') &&             // check 'ZSE('
@@ -176,6 +177,7 @@ CheckChaining:
       comp_ptr    = sav_comp_ptr;               //   source/comp ptrs
       disp_errors = sav_disp_errors;
     }
+CompileRoutine:
     i = 0;
     if (zzcmd)
     { *comp_ptr++ = CMDORT;                     // ZZcmd^%ZZCMD
@@ -212,7 +214,7 @@ CompileArgs:
             break;				// and exit
           }
           if ((zzcmd) &&                        // ZZcmd eol ?
-              (*source_ptr == '\0'))
+              ((*source_ptr == '\0') || (*source_ptr == ' ')))
             break;                              // exit
 	  if ((*source_ptr == argsep /*','*/) ||
 	      (*source_ptr == argsend /*')'*/))		// if empty argument
@@ -246,7 +248,7 @@ CompileArgs:
           { eval();				// leave the value on the stack
           }
           if ((zzcmd) &&                        // ZZcmd eol ?
-              (*source_ptr == '\0'))
+              ((*source_ptr == '\0') || (*source_ptr == ' ')))
             continue;                           // do it above
           if (*source_ptr == argsend /*')'*/)	// trailing bracket ?
 	    continue;				// do it above
@@ -1170,9 +1172,10 @@ void parse_set()				// SET
 	{ if (*source_ptr != ',') SYNTX		// need a comma
 	  source_ptr++;				// skip comma
 	  eval();				// eval the second numeric arg
+          if (setli) setli = 2;
 	}
 	if (*source_ptr++ != ')') SYNTX		// ensure there is a )
-	*comp_ptr++ = args ? CMSETP : setli ? CMSETLI : CMSETE;// set the opcode
+	*comp_ptr++ = args ? CMSETP : setli == 2 ? CMSETLIR : setli ? CMSETLI : CMSETE;// set the opcode
       }						// end SET $E/$P
       else if (*source_ptr == '@')		// indirection ?
       { source_ptr++;				// skip the @
@@ -1618,6 +1621,7 @@ void parse()                                    // MAIN PARSE LOOP
 	break;					// end of job
 
       case 'K':                                 // KILL
+        opc = CMKILL;                          // reset for each command
         if (isalpha(*source_ptr) !=0)           // if the next is alpha
         { switch (toupper(*source_ptr))
           { case 'V':                           // check KVALUE
@@ -1902,10 +1906,13 @@ void parse()                                    // MAIN PARSE LOOP
       case 'Z':					// ZZcmd
         if (strncasecmp((char *)source_ptr, "z", 1) != 0) SYNTX
         zzcmd[0] = 'Z';                         // save first char
-        for (i = 0; isalpha(source_ptr[i]) != 0; i++) // scan string
+        for (i = 0; isalnum(source_ptr[i]) != 0; i++) // scan string
+        { if (i+1 >= MAX_NAME_BYTES) SYNTX
           zzcmd[i+1] = toupper(source_ptr[i]);  // copy alphas
+        }
         source_ptr = source_ptr + i;		// move source along
         i++;					// add in first character
+        if (i <= 2) SYNTX
         zzcmd[i] = '\0';			// null terminate zzcmd
         // fprintf(stderr,"\r\nzzcmd=%s",zzcmd);
         c = *source_ptr++;                      // get next char

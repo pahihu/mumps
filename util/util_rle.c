@@ -1,7 +1,7 @@
 typedef unsigned char u_char;
 #include "rle.h"
 
-short RLE_Pack(u_char *src, short srclen, u_char *dst)
+int RLE_Pack(u_char *src, short srclen, u_char *dst)
 { int flag, counter, i, j;
   u_char ch;
   
@@ -114,6 +114,7 @@ InitCounter:
 int RLE_Init(RLE *rle, u_char *src, short srclen)
 {
   rle->i = 0;
+  rle->j = rle->counter = 0;
   rle->src = src;
   rle->srclen = srclen;
   return RLE_NextSegment(rle);

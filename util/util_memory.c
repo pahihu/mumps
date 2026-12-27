@@ -103,6 +103,7 @@ short ncopy(u_char **src, u_char *dst)          // copy as number
     if (c == '.')                               // check for a dot
     { if (dp != 0) break;                       // quit if already have one
       dp = 1;                                   // indicate 'got one'
+      if (i >= MAX_NUM_BYTES) return -ERRM92;
       dst[i++] = c;                             // copy the character
       continue;
     }
@@ -121,12 +122,14 @@ short ncopy(u_char **src, u_char *dst)          // copy as number
       while (TRUE)				// scan exponent
       { c = *p++;				// get next
         if (isdigit(c) == 0) break;		// if not a digit break
+	if (exp > MAX_NUM_BYTES) return -ERRM92;
 	exp = (exp * 10) + (c - '0');		// add to exponent
       }
       break;					// done
     }
 
     if (isdigit(c) == 0) break;			// if not a digit break
+    if (i >= MAX_NUM_BYTES) return -ERRM92;
     dst[i++] = c;                               // copy the character
   }                                             // string now copied
   if (dp)                                       // if there was a dot

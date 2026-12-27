@@ -1,7 +1,7 @@
 #ifndef _RLE_H_
 #define _RLE_H_
 
-short RLE_Pack(u_char *src, short srclen, u_char *dst);
+int RLE_Pack(u_char *src, short srclen, u_char *dst);
 short RLE_Unpack(u_char *src, short srclen, u_char *dst);
 short RLE_Length(u_char *src, short srclen);
 

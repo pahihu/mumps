@@ -106,6 +106,9 @@ short Ddata2(u_char *ret_buffer, mvar *var, mvar *target)
 { cstring cstr, *dat = 0;
   short s, ret;
 
+  if (target && target->name.var_cu[0] == '$')
+    return target->uci == UCI_IS_LOCALVAR ? -ERRM8 : -ERRM29;
+
   if (target)
   { cstr.len = VAR_UNDEFINED;                   // setup dat ptr
     dat = &cstr;
@@ -210,10 +213,9 @@ short CheckVisitedClasses(char *cls)
 
 short ResolveEntry(int depth,char *cls, cstring *entry, cstring *tgt)
 { char *classes[MAX_PARENTS]; 
-  u_char tmp1[2 + 3*MAX_NAME_BYTES];
-  u_char tmp2[2 + 3*MAX_NAME_BYTES];
-  cstring *cptr, *parent;
-  cstring parents, line;
+  u_char tmp1[2 + 3*MAX_NAME_BYTES + 1];
+  cstring *cptr;
+  cstring parents;
   int i, found;
   int sav_nsubs, sav_slen;
   mvar var;
@@ -232,8 +234,7 @@ short ResolveEntry(int depth,char *cls, cstring *entry, cstring *tgt)
   if (s < 0) return s;
   VisitedClasses[nVisitedClasses++] = cls;
 
-  cptr   = (cstring *)&tmp1; cptr->len = 0;     // setup pointers
-  parent = (cstring *)&tmp2; parent->len = 0;
+  cptr = (cstring *)&tmp1; cptr->len = 0;
 
   ////////////////////////////////////////////////
   // 1) check %ZSEND cache for (cls,entry)
@@ -256,7 +257,7 @@ short ResolveEntry(int depth,char *cls, cstring *entry, cstring *tgt)
   { tgt->len = s;
     nVisitedClasses--;
     LOG(mv1log(depth,"found in %%ZSEND, tgt=%s", CSBUFP(tgt)));
-    return tgt->len;
+    return !strcmp((char *)tgt->buf, "%Unknown") ? 0 : tgt->len;
   }
   if (s == -(ERRM6)) s = 0;                     // not found, OK
   if (s < 0) return s;                          // complain
@@ -269,7 +270,7 @@ short ResolveEntry(int depth,char *cls, cstring *entry, cstring *tgt)
   cstringset(cptr, entry);                      // construct entryref
   cstringcat(cptr, "^");                        //   entry^cls
   cstringcat(cptr, cls);
-  s = Dtext(CSBUF(line), cptr);                 // check $TEXT(entry^cls)
+  s = Dtext(CSBUF(parents), cptr);                 // check $TEXT(entry^cls)
   if (s > 0)                                    // if found,
   { found = 1;
     cstringcpy(tgt, cls);                       //   set target to cls
@@ -327,7 +328,7 @@ NoParents:
   while ((i < parents.len) &&                   // skip space
          (parents.buf[i] < 33)) i++;
   if (i == parents.len) goto NoParents;         // empty line, no %Parents
-  memcpy(CSBUF(parents), &parents.buf[i], parents.len - i); // shift contents
+  memmove(CSBUF(parents), &parents.buf[i], parents.len - i); // shift contents
   parents.len -= i;                             // adjust length
   parents.buf[parents.len] = '\0';              // null terminate
   LOG(mv1log(depth,"parsed parents=%s", CSBUF(parents)));
@@ -355,7 +356,7 @@ SearchParents:                                  // check the parents
     ptr = strtok(NULL, ",");
   }
   LOG(mv1log(depth,"parents has %d classes",i));
-  if (i == MAX_PARENTS)                         // too many parents
+  if (ptr)                                      // too many parents
     return -(ERRMLAST+ERRZ80);
   LOG(mv1log(depth,"--- B E G I N  R E C U R S I V E  R E S O L V E"));
   for (; i; i--)
@@ -392,11 +393,11 @@ Set_ZSEND_cls_entry:                            // SET %ZSEND(cls,entry)=tgt
 }
 
 short Ddispatch(cstring *oref, cstring *entry, chr_x *rou, chr_x *tag)
-{ u_char tmp1[2 +   MAX_NAME_BYTES];            // cls buffer
-  u_char tmp2[2 + 3*MAX_NAME_BYTES];
+{ u_char tmp1[2 + MAX_NAME_BYTES + 1];
+  u_char msgbuf[2 + MAX_NAME_BYTES + 1];
+  cstring tmp2, *message = (cstring *)msgbuf;
   cstring *cls, *tgt;
   int i, j;
-  int sav_entlen;
   short s;
 
   LOG(mv1log(0,">>> D I S P A T C H"));
@@ -407,8 +408,10 @@ short Ddispatch(cstring *oref, cstring *entry, chr_x *rou, chr_x *tag)
   if ((0 >= oref->len) || (0 >= entry->len))    // OREF/entry empty/UNDEF
     return -(ERRMLAST+ERRZ74);                  // complain
 
-  sav_entlen = entry->len;                      // truncate to MAX_NAME_BYTES 
-  if (sav_entlen > MAX_NAME_BYTES) entry->len = MAX_NAME_BYTES;
+  message->len = entry->len > MAX_NAME_BYTES ? MAX_NAME_BYTES : entry->len;
+  memcpy(message->buf, entry->buf, message->len);
+  message->buf[message->len] = 0;
+  entry = message;
   X_set(CSBUFP(entry), tag, entry->len);        //   set tag
 
   cls  = (cstring *)&tmp1; cls->len  = 0;       // setup pointers
@@ -421,8 +424,8 @@ short Ddispatch(cstring *oref, cstring *entry, chr_x *rou, chr_x *tag)
     if (i >= oref->len)                         // reached end of OREF
       break;
     j = oref->len - i;                          // truncate class name
-    if (j > MAX_NAME_BYTES - 1)                 //   to MAX_NAME_BYTES
-      j = MAX_NAME_BYTES - 1;
+    if (j > MAX_NAME_BYTES)                 //   to MAX_NAME_BYTES
+      j = MAX_NAME_BYTES;
     bcopy(&oref->buf[i], CSBUFP(cls), j);       //   copy to class name
     cls->len = j;                               // set length
     cls->buf[cls->len] = '\0';                  // null terminate JIC
@@ -435,9 +438,8 @@ short Ddispatch(cstring *oref, cstring *entry, chr_x *rou, chr_x *tag)
 
   s = ResolveEntry(1, (char *) CSBUFP(cls), entry, tgt);// resolve the entry
   if (s < 0)                                    // complain if error
-  { entry->len = sav_entlen;                    // restore entry len
     return s;
-  }
+  if (tgt->len > MAX_NAME_BYTES) return -(ERRMLAST+ERRZ74);
 
   X_set(CSBUFP(tgt), rou, tgt->len);
 
@@ -1015,8 +1017,11 @@ short Dorder3(u_char *ret_buffer, mvar *var, int dir, mvar *target)
   int realdir;
   cstring cstr, *dat = 0;
 
+  if (target && target->name.var_cu[0] == '$')
+    return target->uci == UCI_IS_LOCALVAR ? -ERRM8 : -ERRM29;
+
   if ((dir != 1) && (dir != -1)			// validate direction
-    && ((dir != 2) && (systab->historic & HISTORIC_DNOK))) // for $NEXT
+    && ((dir != 2) || !(systab->historic & HISTORIC_DNOK))) // for $NEXT
     return -(ERRMLAST+ERRZ12);			// complain on error
   if (0 == var->slen)                           // no subscripts
     return -(ERRMLAST+ERRZ74);
@@ -1048,6 +1053,7 @@ short Dorder3(u_char *ret_buffer, mvar *var, int dir, mvar *target)
     if (i != -1) partab.jobtab->last_ref.key[i] = '\0'; // unfix from above
     ret = LDB_OrderEx(var, ret_buffer, realdir, dat);// else it's global
   }
+  if (ret < 0) return ret;
   if (target && (VAR_UNDEFINED != dat->len))    // target given and has data
   { if (target->uci == UCI_IS_LOCALVAR)
       s = ST_Set(target, dat);                  // set target as local
@@ -1150,6 +1156,9 @@ short Dquery3(u_char *ret_buffer, mvar *var, int dir, mvar *target)
   short s, ret;
   cstring cstr, *dat = 0;                       // cstring to store value
 
+  if (target && target->name.var_cu[0] == '$')
+    return target->uci == UCI_IS_LOCALVAR ? -ERRM8 : -ERRM29;
+
   if ((dir != 1) && (dir != -1))		// validate direction
     return -(ERRMLAST+ERRZ12);			// complain on error
 
@@ -1175,6 +1184,7 @@ short Dquery3(u_char *ret_buffer, mvar *var, int dir, mvar *target)
     if (i != -1) partab.jobtab->last_ref.key[i] = '\0'; // unfix from above
     ret = LDB_QueryEx(var, ret_buffer, dir, GLO_DOCVT, dat);// else it's global
   }
+  if (ret < 0) return ret;
   if (target && (VAR_UNDEFINED != dat->len))    // target given and has data
   { if (target->uci == UCI_IS_LOCALVAR)
       s = ST_Set(target, dat);                  // set as local
@@ -1727,76 +1737,72 @@ short DSetextract(u_char *tmp, cstring *cptr, mvar *var,
 // BitPack/BitUnpack
 //
 short BitPack(u_char *src, short len)
-{ short elen;
-  u_char buf[32767];
+{ int elen;
+  // RLE may expand incompressible input. Check before copying back.
+  u_char buf[2 * MAX_STR_LEN + 1];
 
+  if (len == 1) return 1;
   elen = RLE_Pack(src + 1, len - 1, buf);
+  if (elen < 0 || elen >= MAX_STR_LEN) return -ERRM75;
   memcpy(src + 1, buf, elen);
   return elen + 1;
 }
 
-//***********************************************************************
+#define MAX_BIT_LEN ((MAX_STR_LEN - 1) * 8)
+
 // $ZBITSTR(len[,ff])
-//
 short Dzbitstr2(u_char *ret, int len, int ff)
-{ if (len < 0)                                  // invalid arg
-    return -(ERRMLAST+ERRZ74);
-  if (0 == len)                                 // special case
-  { ret[0] = 0;                                 //   single zero byte
-    return 1;
-  }
-  ret[0] = len & 7;                             // trailing bit count
-  len = (len + 7) >> 3;                         // round up to byte boundary
-  if (1 + len > MAX_STR_LEN)                    // bitstr does not fit
-    return -ERRM75;                             //   error
-  memset(&ret[1], ff ? 255 : 0, len);           // set/clear contents
-  ret[len] &= BitMask[ret[0]];          	// mask trailing byte
-  return BitPack(ret, (short)(1 + len));        // return length
+{ if (len < 0) return -(ERRMLAST+ERRZ74);
+  if (len > MAX_BIT_LEN) return -ERRM75;
+  ret[0] = len & 7;
+  if (len == 0) return 1;
+  len = (len + 7) >> 3;
+  memset(ret + 1, ff ? 255 : 0, len);
+  ret[len] &= BitMask[ret[0]];
+  return BitPack(ret, 1 + len);
 }
 
 short Dzbitstr(u_char *ret, int len)
-{ return Dzbitstr2(ret, len, 0);                // no flag, assume 0
+{ return Dzbitstr2(ret, len, 0);
 }
 
-#define ISBITSTR0(x)    ((1 == (x)->len) && (0 == (x)->buf[0]))
-
-//***********************************************************************
-// $ZBITLEN(bstr)
-//
-int DzbitlenP(cstring *zbstr, cstring *bstr)
-{ int len;
-
-  if ((0 == zbstr->len) || (7 < zbstr->buf[0])) // empty string, or invalid
-    return -(ERRMLAST+ERRZ75);                  //   trailing bit count
-
-  if (ISBITSTR0(zbstr))                         // special case of all zeros
-  { bstr->len = 1;
-    bstr->buf[0] = 0;
-    return 0;
-  }
-
-  bstr->len = RLE_Unpack(&zbstr->buf[1], zbstr->len - 1, &bstr->buf[1]);
-  bstr->buf[0] = zbstr->buf[0];                 // copy trailing bit count
-  bstr->len++;
-  len = bstr->len - 1;
-  if (bstr->buf[0])
-    len--;
-  return (len << 3) + bstr->buf[0];
-}
-
+// Validate encoded size, every RLE segment and the unused tail bits before
+// any decoder touches the output. A cstring can hold at most MAX_STR_LEN bytes.
 int Dzbitlen(cstring *bstr)
-{ int len;
-
-  if ((0 == bstr->len) || (7 < bstr->buf[0]))   // empty string, or invalid
-    return -(ERRMLAST+ERRZ75);                  //   trailing bit count
-
-  if (ISBITSTR0(bstr))                          // special case of all zeros
-    return 0;
-
-  len = RLE_Length(&bstr->buf[1], bstr->len - 1);
+{ int i = 1, n = 0, count, last = 0;
+  if (bstr->len < 1 || bstr->buf[0] > 7)
+    return -(ERRMLAST+ERRZ75);
+  while (i < bstr->len)
+  { count = bstr->buf[i++];
+    if (count == 128) continue;
+    if (count < 128)
+    { count++;
+      if (count > bstr->len - i) return -(ERRMLAST+ERRZ75);
+      i += count;
+      last = bstr->buf[i-1];
+    }
+    else
+    { count = 257 - count;
+      if (i == bstr->len) return -(ERRMLAST+ERRZ75);
+      last = bstr->buf[i++];
+    }
+    n += count;
+    if (n >= MAX_STR_LEN) return -(ERRMLAST+ERRZ75);
+  }
   if (bstr->buf[0])
-    len--;
-  return (len << 3) + bstr->buf[0];
+  { if (!n || (last & ~BitMask[bstr->buf[0]]))
+      return -(ERRMLAST+ERRZ75);
+    return (n-1)*8 + bstr->buf[0];
+  }
+  return n*8;
+}
+
+int DzbitlenP(cstring *zbstr, cstring *bstr)
+{ int len = Dzbitlen(zbstr);
+  if (len < 0) return len;
+  bstr->buf[0] = zbstr->buf[0];
+  bstr->len = 1 + RLE_Unpack(zbstr->buf + 1, zbstr->len - 1, bstr->buf + 1);
+  return len;
 }
 
 //***********************************************************************
@@ -1804,7 +1810,7 @@ int Dzbitlen(cstring *bstr)
 //
 int Dzbitcount(cstring *bstr)
 { int len, count;
-  int byt, lastbyt;
+  int byt, lastbyt = 0;
   RLE rle;
 
   len = Dzbitlen(bstr);                         // check bit string
@@ -1866,6 +1872,7 @@ short Dzbitset(u_char *ret, cstring *zbstr, int pos, int ff)
     return len;
   if (1 > pos)
     return -(ERRMLAST+ERRZ74);                  // invalid arg
+  if (pos > MAX_BIT_LEN) return -ERRM75;
   bcopy(&bstr->buf[0], &ret[0], bstr->len);     // copy old to new
   retlen = bstr->len;
   if (pos > len)                                // enlarge bitstr
@@ -1889,62 +1896,20 @@ short Dzbitset(u_char *ret, cstring *zbstr, int pos, int ff)
 // $BZITFIND(bstr,ff[,pos])
 //
 int Dzbitfind3(cstring *zbstr, int ff, int pos)
-{ int i;
-  int len;
-  u_char byt, bit1pos, bit0pos;
-  cstring tmp, *bstr;
-
-  bstr = &tmp;
-  len = DzbitlenP(zbstr, bstr);                 // check bit string
-  if (0 > len)
-    return len;
-  if (pos > len)                                // at end ?
-    return 0;
-  if (pos-- < 1)                                // check pos
-    return -(ERRMLAST+ERRZ74); 
-  if (ff)                                       // search for 1
-  { if (pos & 7)                                // leading bits
-    { byt = bstr->buf[1 + (pos >> 3)] << (pos & 7); // shift byte left
-      bit1pos = Bits[byt].bit1pos;              // get leading '1's position
-      if (bit1pos)                              //   if has a '1'
-        return bit1pos + pos;                   // return pos after the '1'
-      pos += 8 - (pos & 7);                     // bump pos to nxt byte boundary
-    }
-    for (i = 1 + (pos >> 3); i < bstr->len - 1; i++) // check bytes
-    { byt = bstr->buf[i];
-      if (0 == byt)                             // all '0', so skip
-      { pos += 8;
-        continue;
-      }
-      return Bits[byt].bit1pos + pos;           // return leading '1's position
-    }
-    byt = bstr->buf[bstr->len - 1];             // trailing byte
-    bit1pos = Bits[byt].bit1pos;                // get leading '1's position
-    if (bit1pos)                                // if has a '1' return
-      return bit1pos + pos;                     //   pos after the '1'
+{ cstring bstr;
+  int i, byte, len = DzbitlenP(zbstr, &bstr);
+  if (len < 0) return len;
+  if (pos < 1) return -(ERRMLAST+ERRZ74);
+  if (pos > len) return 0;
+  // Search bytewise, masking both the skipped prefix and unused tail.
+  for (i = (pos-1) >> 3; i < (len+7)/8; i++)
+  { byte = bstr.buf[1+i];
+    if (!ff) byte ^= 255;
+    if (i == (pos-1)/8) byte &= 255 >> ((pos-1)&7);
+    if (i == (len-1)/8) byte &= BitMask[len&7];
+    if (byte) return i*8 + Bits[byte].bit1pos;
   }
-  else                                          // search for 0
-  { if (pos & 7)                                // handle leading bits
-    { byt = bstr->buf[1 + (pos >> 3)] << (pos & 7); // shift byte left
-      bit0pos = Bits[byt].bit0pos;              // get leading pos of '0'
-      if (bit0pos)                              // if it has a '0'
-        return bit0pos + pos;                   //   return next pos after '0'
-      pos += 8 - (pos & 7);                     // bump pos to byte boundary
-    }
-    for (i = 1 + (pos >> 3); i < bstr->len - 1; i++) // for each byte
-    { byt = bstr->buf[i];
-      if (255 == byt)                           // all '1's, skip
-      { pos += 8;
-        continue;
-      }
-      return Bits[byt].bit0pos + pos;           // return next pos after the '0'
-    }
-    byt = bstr->buf[bstr->len - 1];             // check trailing byte
-    bit0pos = Bits[byt].bit0pos;                // get leading pos of '0'
-    if (bit0pos)                                // if it has a '0'
-      return bit0pos + pos;                     //   return next pos after '0'
-  }
-  return 0;                                     // bit not found, return 0
+  return 0;
 }
 
 int Dzbitfind2(cstring *bstr, int ff)
@@ -1960,6 +1925,7 @@ short Dzbitnot(u_char *ret, cstring *zbstr)
 
   bstr = &tmp;
   len = DzbitlenP(zbstr, bstr);
+  if (len < 0) return len;
   if (0 == len)                                 // special case of length zero
   { ret[0] = 0;                                 //   single zero byte
     return 1;
@@ -1989,6 +1955,7 @@ short Dzbitand(u_char *ret, cstring *bstr1, cstring *bstr2)
   if (0 > bitlen2)
     return bitlen2;
 
+  if (!bitlen || !bitlen2) { ret[0] = 0; return 1; }
   RLE_Init(&rle1, &bstr1->buf[1], bstr1->len - 1);
   RLE_Init(&rle2, &bstr2->buf[1], bstr2->len - 1);
   if (bitlen2 < bitlen)                         // result length is smaller of
@@ -2028,14 +1995,13 @@ short Dzbitor(u_char *ret, cstring *zbstr1, cstring *zbstr2)
   bitlen = DzbitlenP(zbstr1, bstr1);            // check bit string 1
   if (0 > bitlen)
     return bitlen;
+  bitlen2 = DzbitlenP(zbstr2, bstr2);
+  if (bitlen2 < 0) return bitlen2;
   if (0 == bitlen)                              // zbstr1 is empty
   { memcpy(ret, &zbstr2->buf[0], zbstr2->len);
     return zbstr2->len;
   }
 
-  bitlen2 = DzbitlenP(zbstr2, bstr2);           // check bit string 2
-  if (0 > bitlen2)
-    return bitlen2;
   if (0 == bitlen2)                             // zbstr2 is empty
   { memcpy(ret, &zbstr1->buf[0], zbstr1->len);
     return zbstr1->len;
@@ -2078,14 +2044,13 @@ short Dzbitxor(u_char *ret, cstring *zbstr1, cstring *zbstr2)
   bitlen = DzbitlenP(zbstr1, bstr1);            // check bit string
   if (0 > bitlen)
     return bitlen;
+  bitlen2 = DzbitlenP(zbstr2, bstr2);
+  if (bitlen2 < 0) return bitlen2;
   if (0 == bitlen)                              // zbstr1 is empty
   { memcpy(ret, &zbstr2->buf[0], zbstr2->len);
     return zbstr2->len;
   }
 
-  bitlen2 = DzbitlenP(zbstr2, bstr2);           // check bit string
-  if (0 > bitlen2)
-    return bitlen2;
   if (0 == bitlen2)                             // zbstr2 is empty
   { memcpy(ret, &zbstr1->buf[0], zbstr1->len);
     return zbstr1->len;
@@ -2127,15 +2092,28 @@ short Dzbitxor(u_char *ret, cstring *zbstr1, cstring *zbstr2)
 
 short Copy2local(mvar *var, char *rtn);		// in db_main.c
 
+// A reservation is represented by a signed 64-bit integer cursor. Reject
+// an unrepresentable or fractional end before changing a local database.
+static int sequence_end(cstring *ret, int reserve, long long *end)
+{ char *p;
+  ret->buf[ret->len] = 0;
+  errno = 0;
+  *end = strtoll((char *)ret->buf, &p, 10);
+  return errno != ERANGE && p != (char *)ret->buf &&
+         p == (char *)ret->buf + ret->len && *end >= LLONG_MIN + reserve;
+}
+
 static
-short Dzincrement2P(cstring *ret, mvar *var, cstring *expr)
+short Dzincrement2P(cstring *ret, mvar *var, cstring *expr, int reserve)
 { short s;					// for return values 
   u_char num[128],temp[128];
   u_char *p;
   int fwd = -1;                                 // symtab position
+  long long seqend;
 
   if (var->uci == UCI_IS_LOCALVAR)		// for a local var
-  { s = ST_GetEx(var, ret->buf, &fwd);	        // attempt to get the data
+  { if (var->name.var_cu[0] == '$') return -ERRM8;
+    s = ST_GetEx(var, ret->buf, &fwd);	        // attempt to get the data
     if (s >= 0) goto gotit;			// if we got data, return it
     if (s == -(ERRM6)) s = 0;			// flag undefined local var
   }
@@ -2179,6 +2157,8 @@ gotit:
   bcopy(num, ret->buf, s);                      // copy back the result
   ret->buf[s] = '\0';                           // terminate with zero
   ret->len = s;                                 // set length
+  if (reserve && !sequence_end(ret, reserve, &seqend))
+  { s = -ERRM28; goto errout; }
   // fprintf(stderr, "Dincrement: len=%d buf=%s\r\n", ret->len, ret->buf);
   if (var->uci == UCI_IS_LOCALVAR)              // set as local
   { // fprintf(stderr, "Dincrement: set local\r\n");
@@ -2206,7 +2186,7 @@ short Dzincrement1(cstring *ret, mvar *var)
   cptr->len = 1;				// zero length
   cptr->buf[0] = '1';				// default one
   cptr->buf[1] = '\0';				// null terminated
-  return Dzincrement2P(ret, var, cptr); 	// do it below
+  return Dzincrement2P(ret, var, cptr, 0); 	// do it below
 }
 
 short Dzincrement2(cstring *ret, mvar *var, cstring *expr)
@@ -2217,28 +2197,41 @@ short Dzincrement2(cstring *ret, mvar *var, cstring *expr)
   short s;					// status flag
   u_long now;					// current time stamp
   simple_mvar ref;
+  long long seqend;
+  mvar resolved;
 
-  is_seq = 0 == strncasecmp((char *) &expr->buf[0], "seq\0", 4);
+  is_seq = expr->len == 3 && !strncasecmp((char *) expr->buf, "seq", 3);
   if ((var->uci != UCI_IS_LOCALVAR) && 		// not local
       (var->name.var_cu[0] != '$') &&		//   AND not ssvn
       is_seq)					//   AND SEQUENCE?
   { docopy = 1;					// assume no copy
-    UTIL_Mvar2Simple(var, &ref);		// save var
+    // Resolve the effective global for each request. An implicit UCI or
+    // translation change must not reuse a reservation for another global.
+    s = Copy2local(var, "SEQ");
+    if (s < 0) return s;
+    if (s > 0) return -ERRM38;
+    if (systab->vol[volnum-1]->flags & VOL_RDONLY)
+      return -(ERRZ93+ERRMLAST);
+    resolved = db_var;
+    UTIL_Mvar2Simple(&resolved, &ref);
     if ((0 == partab.lenseq) ||			// empty local SEQ?
 	(ref.slen != partab.seqref.slen) ||	// OR different subscript len
         bcmp(&ref, &partab.seqref, SIMPLE_MVAR_SIZE + ref.slen)) // OR diff. SEQ
     { now = UTIL_GetMicroSec();			// current time stamp
       lenseq = 2;				// get 2 IDs
-      if (partab.lastseq)			// got SEQ before?
+      if (partab.lastseq && now > partab.lastseq) // got SEQ before?
       { lenseq = 10000 / (now - partab.lastseq);
         if (lenseq < 2) lenseq = 2;
       }
       cstr.len = sprintf((char *) &cstr.buf[0], "%d", lenseq);
-      s = Dzincrement2P(ret, var, &cstr);	// increment counter
+      partab.lenseq = 0;
+      s = Dzincrement2P(ret, &resolved, &cstr, lenseq); // reserve atomically
+      bcopy(var, &partab.jobtab->last_ref, MVAR_SIZE + var->slen);
       if (s < 0) return s;			// failed?, return error
+      if (!sequence_end(ret, lenseq, &seqend)) return -ERRM28;
       partab.lenseq = lenseq;			// set SEQ length
 						// calc. current value
-      partab.curseq  = atoll((char *) &ret->buf[0]) - lenseq;
+      partab.curseq  = seqend - lenseq;
       partab.lastseq = now;			// save time stamp
       partab.seqref  = ref;			// save GVN ref
       docopy = 0;
@@ -2250,15 +2243,15 @@ short Dzincrement2(cstring *ret, mvar *var, cstring *expr)
 		   "%lld", 
 		   partab.curseq++);
   }
-  return Dzincrement2P(ret, var, expr);
+  return Dzincrement2P(ret, var, expr, 0);
 }
 
 //***********************************************************************
 // $LIST(lst)
 //
 short Dlist3(u_char *ret, cstring *lst, int from, int to)
-{ short s, i, len;
-  u_char *eltpos, *frompos, *topos;
+{ int s, i, len;
+  u_char *eltpos = NULL, *frompos, *topos;
 
   if (0 == from)                                // if from is zero, eff. is one
     from = 1;
@@ -2286,12 +2279,13 @@ short Dlist3(u_char *ret, cstring *lst, int from, int to)
       else
         return -(ERRMLAST+ERRZ76);
     }
+    if (len > lst->len - i) return -(ERRMLAST+ERRZ76);
     if (from == s)                              // got to pos, flag as found
       frompos = eltpos;
     i += len;
     if (to == s)
     { topos = &lst->buf[i];
-      goto done;
+      if (from != -1) goto done;
     }
   }
   if (i != lst->len)                            // check proper list
@@ -2321,17 +2315,17 @@ done:
 }
 
 short Dlist2(u_char *ret, cstring *lst, int pos)
-{ short s, i, len;
-  short eltlen;
-  u_char *eltpos;
-  int found, undf;
+{ int s, i, len;
+  short eltlen = 0;
+  u_char *eltpos = NULL;
+  int undf;
 
   if (0 == pos)
     return -(ERRMLAST+ERRZ77);
   if (-1 > pos)
     return -(ERRMLAST+ERRZ74);
 
-  i = 0; s = 0; found = 0;
+  i = 0; s = 0;
   while (i < lst->len)
   { s++; undf = 0;
     len = lst->buf[i++];
@@ -2347,11 +2341,11 @@ short Dlist2(u_char *ret, cstring *lst, int pos)
       else
         return -(ERRMLAST+ERRZ76);
     }
+    if (len > lst->len - i) return -(ERRMLAST+ERRZ76);
     eltlen = undf ? VAR_UNDEFINED : len;
     eltpos = &lst->buf[i];
     if (pos == s)                               // got to pos, flag as found
-    { found = 1;
-      goto found;
+    { goto found;
     }
     i += len;
   }
@@ -2359,8 +2353,7 @@ short Dlist2(u_char *ret, cstring *lst, int pos)
     return -(ERRMLAST+ERRZ76);
 
   if (s && (-1 == pos))                         // have elts and requested last
-  { found = 1;                                  // mark as found
-    goto found;
+  { goto found;
   }
 
   return -(ERRMLAST+ERRZ77);                    // not found, flag undefined err
@@ -2383,7 +2376,7 @@ short Dlist(u_char *ret, cstring *lst)
 short Dlistbuild(u_char *ret, cstring *arg)
 { short len;
 
-  // fprintf(stderr, "Dlistbuild(): len=%d\r\n", arg->len);
+  if (arg->len > MAX_STR_LEN - (arg->len < 128 ? 1 : 2)) return -ERRM75;
   if (VAR_UNDEFINED == arg->len)
   { *ret++ = 128;
     *ret++ = 0;
@@ -2406,8 +2399,8 @@ short Dlistbuild(u_char *ret, cstring *arg)
 // $LISTDATA(lst[,pos])
 //
 short Dlistdata2(cstring *lst, int pos)
-{ short s, i, len;
-  short eltlen;
+{ int s, i, len;
+  short eltlen = 0;
   int undf;
 
   if (0 == pos)                                 // pos is zero, return zero
@@ -2432,6 +2425,7 @@ short Dlistdata2(cstring *lst, int pos)
       else
         return -(ERRMLAST+ERRZ76);
     }
+    if (len > lst->len - i) return -(ERRMLAST+ERRZ76);
     eltlen = undf ? VAR_UNDEFINED : len;
     if (pos == s)
       goto found;
@@ -2459,9 +2453,9 @@ short Dlistdata(cstring *lst)
 // $LISTFIND(lst,val[,after])
 //
 short Dlistfind3(cstring *lst, cstring *val, int after)
-{ short s, i, len;
-  short eltlen;
-  u_char *eltpos;
+{ int s, i, len;
+  short eltlen = 0;
+  u_char *eltpos = NULL;
   int undf;
 
   if (-1 == after)
@@ -2485,10 +2479,11 @@ short Dlistfind3(cstring *lst, cstring *val, int after)
       else
         return -(ERRMLAST+ERRZ76);
     }
+    if (len > lst->len - i) return -(ERRMLAST+ERRZ76);
     eltlen = undf ? VAR_UNDEFINED : len;
     eltpos = &lst->buf[i];
     if (s > after)
-    { if ((eltlen == val->len) &&
+    { if ((eltlen >= 0) && (eltlen == val->len) &&
           (0 == bcmp(eltpos, &val->buf[0], eltlen)))
         return s;
     }
@@ -2508,9 +2503,9 @@ short Dlistfind2(cstring *lst, cstring *val)
 // $LISTGET(lst[,pos[,def])
 //
 short Dlistget3(u_char *ret, cstring *lst, int pos, cstring *def)
-{ short s, i, len;
-  short eltlen;
-  u_char *eltpos;
+{ int s, i, len;
+  short eltlen = 0;
+  u_char *eltpos = NULL;
   int found, undf;
 
   if ((-1 != pos) && (1 > pos))
@@ -2532,6 +2527,7 @@ short Dlistget3(u_char *ret, cstring *lst, int pos, cstring *def)
       else
         return -(ERRMLAST+ERRZ76);
     }
+    if (len > lst->len - i) return -(ERRMLAST+ERRZ76);
     eltlen = undf ? VAR_UNDEFINED : len;
     eltpos = &lst->buf[i];
     if (pos == s)                               // got to pos, flag as found
@@ -2573,7 +2569,8 @@ short Dlistget(u_char *ret, cstring *lst)
 // $LISTLENGTH(lst)
 //
 short Dlistlength(cstring *lst)
-{ short s, i, len;
+{ int s, i, len;
+  if (lst->len < 0) return -(ERRMLAST+ERRZ76);
 
   i = 0; s = 0;
   while (i < lst->len)
@@ -2589,6 +2586,7 @@ short Dlistlength(cstring *lst)
       else
         return -(ERRMLAST+ERRZ76);
     }
+    if (len > lst->len - i) return -(ERRMLAST+ERRZ76);
     i += len; s++;
   }
   return (i == lst->len) ? s : -(ERRMLAST+ERRZ76);
@@ -2597,115 +2595,49 @@ short Dlistlength(cstring *lst)
 //***********************************************************************
 // set $LIST
 //
-short DSetlist(u_char *tmp, cstring *cptr, mvar *var,
-		  int from, int to)		// Set $LIST()
-{ short s, i, len, eltcnt;
-  u_char *eltpos, *frompos, *topos;
-  cstring *vptr;
-  short var_undf = VAR_UNDEFINED;               // undefined var
-  int disp = 0;                                 // trailing bytes disp.
-  int trail = 0;                                // trail length
+short DSetlist(u_char *tmp, cstring *cptr, mvar *var, int from, int to, int single)
+{ int s, count, i = 0, n = 0, start = -1, end = -1, size, pad, trail;
+  cstring *vptr = (cstring *) tmp;
 
-  if (0 == from)                                // if from is zero, eff. is one
-    from = 1;
-  if ((-1 > from) || (-1 > to))                 // from/to is less than -1
-    return -(ERRMLAST+ERRZ74);                  //   flag error
-
-  vptr = (cstring *) tmp;			// where it goes
-  s = Dget1(vptr->buf, var);			// get current value
-  if (s < 0) return s;				// die on error
-  vptr->len = s;				// save the size
-
-  i = 0; eltcnt = 0; frompos = 0; topos = 0;
+  if (from == 0) from = 1;
+  if (from < -1 || to < -1) return -(ERRMLAST+ERRZ74);
+  s = Dget1(vptr->buf, var);
+  if (s < 0) return s;
+  vptr->len = s;
+  count = Dlistlength(vptr);
+  if (count < 0) return count;
+  if (from == -1) from = count ? count : 1;
+  if (single) to = from;
+  else if (to == -1) to = count > from ? count : from;
+  if (to < from) return 0;
   while (i < vptr->len)
-  { eltcnt++;
-    eltpos = &vptr->buf[i];                     // remember elt pos
+  { int len;
+    n++;
+    if (n == from) start = i;
     len = vptr->buf[i++];
-    if (127 < len)
-    { len -= 128;
-      len <<= 8;
-      if (i < vptr->len)
-      { len += vptr->buf[i++];
-        if ((0 != len) && (len < 128))
-          return -(ERRMLAST+ERRZ76);
-      }
-      else
-        return -(ERRMLAST+ERRZ76);
-    }
-    if (from == eltcnt)                         // got to pos, flag as found
-      frompos = eltpos;
+    if (len >= 128) { len = (len - 128)*256 + vptr->buf[i++]; }
     i += len;
-    if (to == eltcnt)
-    { topos = &vptr->buf[i];
-      goto done;
-    }
+    if (n == to) end = i;
   }
-  if (i != vptr->len)                           // check proper list
-    return -(ERRMLAST+ERRZ76);
-
-done:
-  if (-1 == from)				// change only last elt.
-  { from  = eltcnt;
-    frompos = eltpos;
-    topos   = &vptr->buf[vptr->len];
+  if (start < 0) start = vptr->len;
+  if (end < 0) end = vptr->len;
+  trail = vptr->len - end;
+  pad = from > count+1 ? 2*(from-count-1) : 0;
+  // The range form splices a valid encoded list; otherwise store one value.
+  single = single || Dlistlength(cptr) < 0;
+  size = cptr->len + (single ? (cptr->len < 128 ? 1 : 2) : 0);
+  if (start + pad + size + trail > MAX_STR_LEN) return -ERRM75;
+  memmove(vptr->buf + start + pad + size, vptr->buf + end, trail);
+  for (i = start; i < start + pad; i += 2)
+  { vptr->buf[i] = 128; vptr->buf[i+1] = 0; }
+  if (single)
+  { s = Dlistbuild(vptr->buf + start + pad, cptr);
+    if (s < 0) return s;
   }
-  if (!frompos)					// append by default
-  { frompos = &vptr->buf[vptr->len];
-  }
-  if ((-1 == to) && !topos)			// 2 argument form
-  { topos = frompos;				//   change single elt.
-  }
-  if (!topos)					// append by default
-  { topos = &vptr->buf[vptr->len];
-  }
-  trail = 0;                                    // assume empty trail
-  len = Dlistlength(cptr);                      // assume cptr is a list
-  if (topos < &vptr->buf[vptr->len])            // we have trailing bytes
-  { if ((len < 0) ||				// value is not a list
-	(-1 == to))                		//   OR 2 argument form
-    { disp = cptr->len;                         // calc. displacement
-      if (VAR_UNDEFINED == cptr->len) disp += 2;
-      else if (128 > cptr->len)       disp += 1;
-      else                            disp += 2;
-    }
-    else
-      disp += cptr->len;                        // else use the list length
-    if (eltcnt < from - 1)                      // check if padding necessary
-      disp += 2 * (from - eltcnt - 1);
-    if ((frompos - &vptr->buf[0]) + disp +      // check string length
-        (&vptr->buf[vptr->len] - topos) > MAX_STR_LEN)
-      return -ERRM75;
-    trail = &vptr->buf[vptr->len] - topos;      // calc. trail length
-    bcopy(topos, frompos + disp, trail);        // shift trailing bytes up
-  }
-  if (eltcnt < from - 1)                        // padding is necessary ?
-  { for ( ; eltcnt < from - 1; eltcnt++)        //   append UNDFs
-    { s = Dlistbuild(&vptr->buf[vptr->len], (cstring *)&var_undf);
-      if ((s < 0) || (vptr->len + s > MAX_STR_LEN)) // check string length
-        return -ERRM75;                         // if doesn't fit, error
-      vptr->len += s;                           // update result length
-    }
-  }
-  else
-    vptr->len = frompos - &vptr->buf[0];        // adjust result length
-  if ((len < 0) ||				// value is not a list
-      (-1 == to))                  		//   OR 2 argument form
-  { s = Dlistbuild(&vptr->buf[vptr->len], cptr);// form a list from
-    if ((s < 0) || (s + vptr->len > MAX_STR_LEN)) // check string length
-      return -ERRM75;                           // if doesn't fit, error
-    vptr->len += s;                             // update result length
-  }
-  else                                          // value is a list, append as is
-  { bcopy(&cptr->buf[0], &vptr->buf[vptr->len], cptr->len);
-    vptr->len += cptr->len;                     // update result length
-  }
-  if (trail)                                    // trail present ?
-  { if (vptr->len + trail > MAX_STR_LEN)        // check string length
-      return -ERRM75;                           // if doesn't fit, error
-    vptr->len += trail;                         // adjust result length
-  }
-
-  if (var->uci == UCI_IS_LOCALVAR)              // write back result
-    return ST_Set(var, vptr);			// set it back and return
-  return DB_Set(var, vptr);			// set it back and return
+  else memcpy(vptr->buf + start + pad, cptr->buf, size);
+  vptr->len = start + pad + size + trail;
+  vptr->buf[vptr->len] = 0;
+  if (var->uci == UCI_IS_LOCALVAR) return ST_Set(var, vptr);
+  bcopy(var, &partab.jobtab->last_ref, MVAR_SIZE + var->slen);
+  return DB_Set(var, vptr);
 }

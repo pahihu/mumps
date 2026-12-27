@@ -446,7 +446,8 @@ Calls `ZZfn^%ZZFN(a1,a2...)`.
 
 `H[ANG] expr`
 
-Supports fractional seconds.
+Supports fractional seconds, with millisecond sleep resolution.
+Positive delays that cannot be represented in milliseconds generate an error.
 
 ---
 
@@ -488,7 +489,11 @@ Returns the last time when the file status changed for *path* in horolog format.
 
 `$&%E(expr,"H")`
 
-Returns the numeric expression as hexadecimal string.
+Returns the integer part of the numeric expression as an uppercase
+hexadecimal string. The supported range is -2147483648 through 4294967295;
+negative integers use their 32-bit unsigned representation. Values outside
+that range generate an error. The original spelling `$&E(expr,"H")` is
+also supported.
 
 ---
 
@@ -507,21 +512,25 @@ is not.
 `$D[ATA](glvn[,target])`
 
 Works like `$D[ATA]`, except when a *target* is given it is
-set to the value of *glvn*.
+set to the value of *glvn* when it has a value. If the node is
+undefined or has only descendants, the target is left unchanged.
 
 ---
 
 `$O[RDER](glvn[,dir[,target]])`
 
 Works like `$O[RDER]`, but it sets *target* to the value of
-*glvn* if given.
+the returned node (not the input node), if it has a value. At the end
+of traversal or for a node without a value, the target is unchanged.
 
 ---
 
 `$Q[UERY](glvn[,dir[,target]])`
 
 Works like `$Q[UERY]`, but it sets *target* to the value of
-*glvn* if given.
+the returned node, if any. At the end of traversal the target is unchanged.
+For all three functions, the target must be an ordinary local or global
+variable, not a special variable or SSVN.
 
 ---
 
@@ -530,7 +539,11 @@ Works like `$Q[UERY]`, but it sets *target* to the value of
 Atomically increments *glvn* by 1, or with the value of
 *expr*. If *glvn* is a global and *expr* is `SEQ`, then 
 allocates a sequence of numbers to the MUMPS process and
-gives back one at a time.
+gives back one at a time. An undefined sequence starts at zero. The
+local sequence counter must be an integer representable as a signed
+64-bit number. Reservations are disjoint between jobs, including forked
+jobs, but unused reservations may create gaps. Do not reset or manually
+modify a sequence counter while jobs can still hold reserved IDs.
 
 ### Object support
 
@@ -604,7 +617,8 @@ should use another separator and so on.
 Returns list element in the range [*from*,*to*]. *From* defaults to 1
 and *to* defaults to *from*. If *from* is -1 returns the last element of
 list *lst*. If both *from* and *to* is given it returns a list.
-If the element at position *from* is empty, it generates an error.
+If the element at position *from* is undefined, the single-element form
+generates an error. An explicitly stored empty string is a defined value.
 
 ---
 
@@ -659,12 +673,15 @@ Returns the number of elements in list *lst*.
 `SET $LI(lst[,from[,to]])=expr`
 
 It is similar to `SET $PIECE(...)`. Set the list *lst* to the value
-given. *From* defaults to 1, *to* defaults to -1. If the 2 argument form
-is used it insert the single element at *from* with the value of
-*expr*. If the value of *expr* is a list, it is stored as a single
-element. If the 3 argument form is used, it replaces the sublist from
+given. *From* defaults to 1. In the 1 or 2 argument form, it replaces
+the single element at *from* with the value of *expr*, appending undefined
+padding if necessary. If the value of *expr* is a list, it is stored as a
+single element. If the 3 argument form is used, it replaces the sublist from
 position *from* to position *to* with the value of *expr*. If the
 value of *expr* is a list, it replaces the sublist [*from*,*to*].
+An explicit *to* of -1 extends the range through the last element.
+Recompile routines that used an explicit -1 endpoint under older compilers,
+which encoded it the same way as the omitted endpoint.
 
 ---
 
@@ -673,7 +690,9 @@ value of *expr* is a list, it replaces the sublist [*from*,*to*].
 A bit string contains an arbitrary number of bits. For the bitwise 
 operators the bit string arguments are not required to be equal in length. 
 The *missing* tail parts are assumed to be zero. The bit string is stored
-in RLE encoded format.
+in RLE encoded format. Both the encoded and decoded representation (including
+its one-byte header) must fit in the implementation string limit. Malformed
+bit strings generate an error; unused bits in the last byte are not searchable.
 
 
 `$ZBITAND(bstr1,bstr2)`
@@ -779,7 +798,7 @@ Returns the number of free slots in the local symbol table.
 `$ZH[OROLOG]`
 
 Similar to `$H[OROLOG]`, but returns fractional seconds with
-microsecond resolution.
+microsecond resolution (six fractional decimal digits).
 
 
 ## SSVNs

@@ -117,7 +117,8 @@
 #define OPBRK0	70				// argless break
 #define OPBRKN	71				// break with arguments
 #define OPDUPASP 72				// duplicate top of astk
-//spare		73 -> 79
+#define CMSETLIR 73                             // explicit SET $LIST range
+//spare		74 -> 79
 
 #define VARD	80				// $D[EVICE]
 #define VAREC	81				// $EC[ODE]

@@ -115,3 +115,20 @@ stdin to verify actual stale snapshot hits, expiry, config changes,
 read-after-write, increment, HANG/LOCK boundaries, cross-leaf traversal
 with value targets, concurrent tree rebuilds, separate volumes, larger
 blocks and integrity.
+
+## Documented language extensions
+
+Run `make test-extensions` (or `make OSTYPE=darwin test-extensions` on macOS).
+The C boundary test exercises list parsing, RLE expansion limits, randomized
+bit searches and the complete symbol-name free list. The interpreter test
+uses a disposable volume, compiles small routines through MERGE, and checks
+HANG, KVALUE/KSUBSCRIPTS (including exclusive and indirect forms), value
+targets, increments and concurrent/forked SEQ, object dispatch, user-defined
+ZZ commands/functions, file times, hexadecimal conversion, client hostname,
+list and bit-string functions, STORAGE and ZHOROLOG.
+
+No database or binary list/bit-string format changes are needed. The compiler
+now uses a previously spare bytecode opcode for explicit SET $LIST ranges;
+the new runtime can run old routines, but do not use an older executable with
+newly compiled routines using that opcode. Recompile routines using an
+explicit -1 endpoint to get the corrected range semantics.

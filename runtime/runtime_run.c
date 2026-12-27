@@ -41,6 +41,7 @@
 #include <ctype.h>
 #include <unistd.h>				// for sleep
 #include <errno.h>                              // error stuf
+#include <limits.h>
 #include <math.h>				// maths functions
 #include <time.h>                           	// for time()
 #include "mumps.h"                              // standard includes
@@ -624,7 +625,8 @@ short run(long savasp, long savssp)		// run compiled code
 	{ SchedYield();				// give up slice
 	  break;				// done
 	}
-	i = MSleep((u_int) 1000 * d);		// sleep for d millisecs
+	if (!isfinite(d) || d > UINT_MAX / 1000.0) ERROR(-ERRM28)
+	i = MSleep((u_int)(1000 * d));		// sleep for d millisecs
 	break;					// done
 
       case OPNEQL:				// not equals
@@ -792,6 +794,7 @@ short run(long savasp, long savssp)		// run compiled code
 
       case CMSETE:				// set $E() - 3 args
       case CMSETP:				// set $P() - 4 args
+      case CMSETLIR:
       case CMSETLI:                             // set $LI() - 3 args
 	partab.jobtab->commands++;		// count a command
 	p = &sstk[ssp];				// some workspace
@@ -805,9 +808,9 @@ short run(long savasp, long savssp)		// run compiled code
           if (((ptr1->len)*i > MAX_STR_LEN ) || ((ptr1->len)*j > MAX_STR_LEN))
             ERROR(-ERRM75)
 	}
-        else if (opc == CMSETLI)
-        { if ((2*i > MAX_STR_LEN) || (2*j > MAX_STR_LEN))
-            ERROR(-ERRM75);
+        else if (opc == CMSETLI || opc == CMSETLIR)
+        { if (i < -1 || j < -1)
+            ERROR(-(ERRMLAST+ERRZ74));
         }
 	var = (mvar *) astk[--asp];		// the variable
 	cptr = (cstring *) astk[asp-1];		// source - leave asp alone
@@ -818,7 +821,7 @@ short run(long savasp, long savssp)		// run compiled code
 	else if (opc == CMSETE)
 	  s = DSetextract(p, cptr, var,	i, j);	// do a SET $E
         else                                    // must be a SET $LI
-	  s = DSetlist(p, cptr, var, i, j);	// do a SET $LI
+	  s = DSetlist(p, cptr, var, i, j, opc == CMSETLI && j == -1);	// do a SET $LI
 	if (s < 0) ERROR(s)			// complain on error
 	break;
 
@@ -1520,16 +1523,18 @@ short run(long savasp, long savssp)		// run compiled code
 	i = cstringtoi((cstring *)astk[--asp]); // get arg
         s = Dzbitstr(cptr->buf, i);             // doit
         if (s < 0) ERROR(s)			// complain on error
+        cptr->buf[s] = 0;
         cptr->len = s;                          // convert to string
 	ssp = ssp + sizeof(short) + cptr->len + 1; // point past it
 	astk[asp++] = (u_char *) cptr;		// stack it
         break;
       case FUNZBSTR2:                           // $ZBITSTR 2 args form
 	cptr = (cstring *) &sstk[ssp];		// where we will put it
-	j = cstringtoi((cstring *)astk[--asp]); // get arg 2
+	j = cstringtob((cstring *)astk[--asp]); // get arg 2
 	i = cstringtoi((cstring *)astk[--asp]); // get arg
         s = Dzbitstr2(cptr->buf, i, j);         // doit
         if (s < 0) ERROR(s)			// complain on error
+        cptr->buf[s] = 0;
         cptr->len = s;                          // convert to string
 	ssp = ssp + sizeof(short) + cptr->len + 1; // point past it
 	astk[asp++] = (u_char *) cptr;		// stack it
@@ -1564,18 +1569,19 @@ short run(long savasp, long savssp)		// run compiled code
         break;
       case FUNZBSET:                            // $ZBITSET
 	cptr = (cstring *) &sstk[ssp];		// where we will put it
-	j = cstringtoi((cstring *)astk[--asp]); // get arg 3
+	j = cstringtob((cstring *)astk[--asp]); // get arg 3
 	i = cstringtoi((cstring *)astk[--asp]); // get arg 2
 	ptr1 = (cstring *)astk[--asp];
         s = Dzbitset(cptr->buf, ptr1, i, j);    // doit
         if (s < 0) ERROR(s)			// complain on error
-	cptr->len = s;				// the count
+	cptr->buf[s] = 0;
+        cptr->len = s;				// the count
 	ssp = ssp + sizeof(short) + cptr->len + 1; // point past it
 	astk[asp++] = (u_char *) cptr;		// stack it
         break;
       case FUNZBFND3:                           // $ZBITFIND 3 args form
 	j = cstringtoi((cstring *)astk[--asp]); // get arg 3
-	i = cstringtoi((cstring *)astk[--asp]); // get arg 2
+	i = cstringtob((cstring *)astk[--asp]); // get arg 2
 	ptr1 = (cstring *)astk[--asp];
 	i = Dzbitfind3(ptr1, i, j);             // doit
         if (i < 0) ERROR(i)			// complain on error
@@ -1585,7 +1591,7 @@ short run(long savasp, long savssp)		// run compiled code
 	astk[asp++] = (u_char *) cptr;		// stack it
         break;
       case FUNZBFND2:                           // $ZBITFIND 2 args form
-	i = cstringtoi((cstring *)astk[--asp]); // get arg 2
+	i = cstringtob((cstring *)astk[--asp]); // get arg 2
 	ptr1 = (cstring *)astk[--asp];
 	i = Dzbitfind2(ptr1, i);                // doit
         if (i < 0) ERROR(i)			// complain on error
@@ -1599,7 +1605,8 @@ short run(long savasp, long savssp)		// run compiled code
 	ptr1 = (cstring *)astk[--asp];
 	s = Dzbitnot(cptr->buf, ptr1);          // doit
         if (s < 0) ERROR(s)			// complain on error
-	cptr->len = s;				// the count
+	cptr->buf[s] = 0;
+        cptr->len = s;				// the count
 	ssp = ssp + sizeof(short) + cptr->len + 1; // point past it
 	astk[asp++] = (u_char *) cptr;		// stack it
         break;
@@ -1609,7 +1616,8 @@ short run(long savasp, long savssp)		// run compiled code
 	ptr1 = (cstring *)astk[--asp];
 	s = Dzbitand(cptr->buf, ptr1, ptr2);    // doit
         if (s < 0) ERROR(s)			// complain on error
-	cptr->len = s;				// the count
+	cptr->buf[s] = 0;
+        cptr->len = s;				// the count
 	ssp = ssp + sizeof(short) + cptr->len + 1; // point past it
 	astk[asp++] = (u_char *) cptr;		// stack it
         break;
@@ -1619,7 +1627,8 @@ short run(long savasp, long savssp)		// run compiled code
 	ptr1 = (cstring *)astk[--asp];
 	s = Dzbitor(cptr->buf, ptr1, ptr2);     // doit
         if (s < 0) ERROR(s)			// complain on error
-	cptr->len = s;				// the count
+	cptr->buf[s] = 0;
+        cptr->len = s;				// the count
 	ssp = ssp + sizeof(short) + cptr->len + 1; // point past it
 	astk[asp++] = (u_char *) cptr;		// stack it
         break;
@@ -1629,7 +1638,8 @@ short run(long savasp, long savssp)		// run compiled code
 	ptr1 = (cstring *)astk[--asp];
 	s = Dzbitxor(cptr->buf, ptr1, ptr2);    // doit
         if (s < 0) ERROR(s)			// complain on error
-	cptr->len = s;				// the count
+	cptr->buf[s] = 0;
+        cptr->len = s;				// the count
 	ssp = ssp + sizeof(short) + cptr->len + 1; // point past it
 	astk[asp++] = (u_char *) cptr;		// stack it
         break;
@@ -1638,7 +1648,8 @@ short run(long savasp, long savssp)		// run compiled code
 	cptr = (cstring *) &sstk[ssp];		// where we will put it
 	s = Dzincrement1(cptr, var);	        // doit
         if (s < 0) ERROR(s)			// complain on error
-	cptr->len = s;				// the count
+	cptr->buf[s] = 0;
+        cptr->len = s;				// the count
 	ssp = ssp + sizeof(short) + cptr->len + 1; // point past it
 	astk[asp++] = (u_char *) cptr;		// stack it
 	break;
@@ -1648,7 +1659,8 @@ short run(long savasp, long savssp)		// run compiled code
 	cptr = (cstring *) &sstk[ssp];		// where we will put it
 	s = Dzincrement2(cptr, var, ptr1);	// doit
         if (s < 0) ERROR(s)			// complain on error
-	cptr->len = s;				// the count
+	cptr->buf[s] = 0;
+        cptr->len = s;				// the count
 	ssp = ssp + sizeof(short) + cptr->len + 1; // point past it
 	astk[asp++] = (u_char *) cptr;		// stack it
 	break;
@@ -1657,6 +1669,7 @@ short run(long savasp, long savssp)		// run compiled code
 	ptr1 = (cstring *)astk[--asp];
         s = Dlist(cptr->buf, ptr1);             // doit
         if (s < 0) ERROR(s)			// complain on error
+        cptr->buf[s] = 0;
         cptr->len = s;                          // the count
 	ssp = ssp + sizeof(short) + cptr->len + 1; // point past it
 	astk[asp++] = (u_char *) cptr;		// stack it
@@ -1667,6 +1680,7 @@ short run(long savasp, long savssp)		// run compiled code
 	ptr1 = (cstring *)astk[--asp];
         s = Dlist2(cptr->buf, ptr1, i);         // doit
         if (s < 0) ERROR(s)			// complain on error
+        cptr->buf[s] = 0;
         cptr->len = s;                          // the count
 	ssp = ssp + sizeof(short) + cptr->len + 1; // point past it
 	astk[asp++] = (u_char *) cptr;		// stack it
@@ -1678,6 +1692,7 @@ short run(long savasp, long savssp)		// run compiled code
 	ptr1 = (cstring *)astk[--asp];
         s = Dlist3(cptr->buf, ptr1, i, j);      // doit
         if (s < 0) ERROR(s)			// complain on error
+        cptr->buf[s] = 0;
         cptr->len = s;                          // the count
 	ssp = ssp + sizeof(short) + cptr->len + 1; // point past it
 	astk[asp++] = (u_char *) cptr;		// stack it
@@ -1687,12 +1702,16 @@ short run(long savasp, long savssp)		// run compiled code
 	cptr->len = 0;				// clear the count
 	args = *mumpspc++;			// get arg count
 	for (i = 0; i < args; i++)
-	{ s = Dlistbuild(&cptr->buf[cptr->len],
+	{ ptr1 = (cstring *)astk[asp-args+i];
+          j = ptr1->len == VAR_UNDEFINED ? 2 : ptr1->len + (ptr1->len < 128 ? 1 : 2);
+          if (cptr->len + j > MAX_STR_LEN) ERROR(-ERRM75)
+          s = Dlistbuild(&cptr->buf[cptr->len],
 		    (cstring *)astk[asp-args+i]); // doit
           if ((0 > s) || (cptr->len + s > MAX_STR_LEN))
             ERROR(-ERRM75)
 	  cptr->len = cptr->len + s;		// add the count
 	}
+	cptr->buf[cptr->len] = 0;
 	asp = asp - args;			// remove the args
 	ssp = ssp + sizeof(short) + cptr->len + 1; // point past it
 	astk[asp++] = (u_char *) cptr;		// stack it
@@ -1702,6 +1721,7 @@ short run(long savasp, long savssp)		// run compiled code
 	ptr1 = (cstring *)astk[--asp];
         s = Dlistget(cptr->buf, ptr1);          // doit
         if (s < 0) ERROR(s)			// complain on error
+        cptr->buf[s] = 0;
         cptr->len = s;                          // the count
 	ssp = ssp + sizeof(short) + cptr->len + 1; // point past it
 	astk[asp++] = (u_char *) cptr;		// stack it
@@ -1712,6 +1732,7 @@ short run(long savasp, long savssp)		// run compiled code
 	ptr1 = (cstring *)astk[--asp];
         s = Dlistget2(cptr->buf, ptr1, i);      // doit
         if (s < 0) ERROR(s)			// complain on error
+        cptr->buf[s] = 0;
         cptr->len = s;                          // the count
 	ssp = ssp + sizeof(short) + cptr->len + 1; // point past it
 	astk[asp++] = (u_char *) cptr;		// stack it
@@ -1723,6 +1744,7 @@ short run(long savasp, long savssp)		// run compiled code
 	ptr1 = (cstring *)astk[--asp];
         s = Dlistget3(cptr->buf, ptr1, i, ptr2);// doit
         if (s < 0) ERROR(s)			// complain on error
+        cptr->buf[s] = 0;
         cptr->len = s;                          // the count
 	ssp = ssp + sizeof(short) + cptr->len + 1; // point past it
 	astk[asp++] = (u_char *) cptr;		// stack it
@@ -2254,6 +2276,7 @@ short run(long savasp, long savssp)		// run compiled code
         skip2ndarg = 0;                         // assume don't skip 2nd arg
         if (opc == FUNZSE)                      // $ZSEND
         { j = 0;
+          ptr1 = ptr2 = NULL;
           // fprintf(stderr,"args=%d\r\n",args & 127);
 	  for (i = (args & 127) - 2; i >=0; --i)// for each supplied arg
 	  { cptr = (cstring *) astk[asp - ++j];	// get data ptr
@@ -2267,6 +2290,7 @@ short run(long savasp, long savssp)		// run compiled code
             else if (0 == i) ptr1 = cptr;       // get OREF
 	  }
           // fprintf(stderr,"ptr1=%p ptr2=%p\r\n",ptr1,ptr2);
+          if (!ptr1 || !ptr2) ERROR(-(ERRMLAST+ERRZ74));
           s = Ddispatch(ptr1, ptr2, &rou, &tag); // runtime dispatch
           if (s < 0)                            // if error
           { ERROR(s)                            //   complain
@@ -3026,8 +3050,8 @@ short run(long savasp, long savssp)		// run compiled code
       case CMKILLB:				// kill but()
       case CMKVALB:
       case CMKSUBSB:
-        j = CMKVAL  == opc ? KILL_VAL :         // calc. flags
-            CMKSUBS == opc ? KILL_SUBS : KILL_ALL;
+        j = CMKVALB == opc ? KILL_VAL :         // calc. flags
+            CMKSUBSB == opc ? KILL_SUBS : KILL_ALL;
 	partab.jobtab->commands++;		// count a command
 	list = (var_u *) ALIGN_STRUCT(&sstk[ssp], &ssp); // where we put this XXX
 	args = *mumpspc++;			// get arg count

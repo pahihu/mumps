@@ -146,7 +146,8 @@ ExtrinsicArgs:
       c = toupper(*source_ptr++);		// get next
     }
     while (isalpha((int)c) != 0)		// while we have alphas
-    { name[i++] = c;				// save it
+    { if (i+1 >= sizeof(name)) SYNTX
+      name[i++] = c;				// save it
       c = toupper(*source_ptr++);		// get next
     }
     name[i] = '\0';				// null terminate
@@ -187,7 +188,7 @@ ExtrinsicArgs:
       *comp_ptr++ = XCVER;			// save the opcode
     else if (strcmp(name, "%ZWRITE") == 0)	// $&%ZWRITE()
       *comp_ptr++ = XCZWR;			// save the opcode
-    else if (strcmp(name, "E") == 0)		// $&E()
+    else if (strcmp(name, "E") == 0 || strcmp(name, "%E") == 0)		// $&E()
       *comp_ptr++ = XCE;			// save the opcode
     else if (strcmp(name, "PASCHK") == 0)	// $&PASCHK()
       *comp_ptr++ = XCPAS;			// save the opcode
@@ -220,13 +221,17 @@ ExtrinsicArgs:
     return;					// end of xcalls
   }
   name[0] = c;					// save first char
-  if (chain)                                    // allow names like "Entry1"
+  if (chain || (c == 'Z' && toupper(*source_ptr) == 'Z')) // allow alphanumeric tags
   { for (len = 0; isalnum(source_ptr[len]) != 0; len++) // scan string
-      name[len+1] = source_ptr[len];		// copy alnums
+    { if (len+2 >= sizeof(name)) SYNTX
+      name[len+1] = source_ptr[len];
+    }
   }
   else
     for (len = 0; isalpha(source_ptr[len]) != 0; len++) // scan string
-      name[len+1] = source_ptr[len];		// copy alphas
+    { if (len+2 >= sizeof(name)) SYNTX
+      name[len+1] = source_ptr[len];
+    }
   source_ptr = source_ptr + len;		// move source along
   len++;					// add in first character
   name[len] = '\0';				// null terminate name
@@ -241,7 +246,8 @@ ExtrinsicArgs:
   }
   if ((len > 2) &&                              // $ZZfn ?
       (strncasecmp(name, "zz", 2) == 0))
-  { for (i = 0; i < len; i++)                   // always upper case
+  { if (len > MAX_NAME_BYTES) SYNTX
+    for (i = 0; i < len; i++)                   // always upper case
       name[i] = toupper((int)name[i]);
     ptr = comp_ptr;                             // remember where it goes
     *comp_ptr++ = CMDORT;                       // ZZfn^%ZZFN

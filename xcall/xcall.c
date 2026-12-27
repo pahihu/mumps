@@ -529,10 +529,16 @@ short Xcall_e(char *ret_buffer, cstring *istr, cstring *STR_mask)
   char c;
   int mask = 445;                               // bit mask for edit
   if (STR_mask->len != 0)                       // if we have a mask
-  { if ( STR_mask->buf[0] == 'H')               // covert to hexadecimal
-    { i = cstringtoi(istr);                     // get number
-      sprintf(ret_buffer, "%X", i);             // print as hexadecimal
-      return strlen(ret_buffer);                // return length
+  { if ( STR_mask->buf[0] == 'H')               // convert to hexadecimal
+    { u_char number[MAX_NUM_BYTES + 2], *src = istr->buf;
+      long long value;
+      short n = ncopy(&src, number);
+      if (n < 0) return n;
+      errno = 0;
+      value = strtoll((char *)number, NULL, 10); // truncate fractional part
+      if (errno == ERANGE || value < -2147483648LL || value > 4294967295LL)
+        return -ERRM28;
+      return sprintf(ret_buffer, "%X", (unsigned int)value);
     }
     else if ( STR_mask->buf[0] < 'A' )          // If it's a numeric arg
     { mask = 0;                                 // clear mask
@@ -1730,7 +1736,7 @@ short Xcall_file ( char *ret_buffer, cstring *file, cstring *attr )
 
   if ( strcasecmp ( "size", (char *)attr->buf ) == 0 )
   {
-    ret = sprintf ( ret_buffer, "%lld", sb.st_size );
+    ret = sprintf ( ret_buffer, "%lld", (long long)sb.st_size );
     return ( ret );				// Size of ret_buffer ( SIZE )
   }
 
@@ -1824,7 +1830,8 @@ short Xcall_host ( char *ret_buffer, cstring *name, cstring *arg2 )
       ret_buffer[s] = '\0';
       if ((env = getenv("SSH_CLIENT")) != NULL &&
           (p = strchr(env, ' ')) != NULL)
-      { s = p - env;
+      { if (p - env > MAX_STR_LEN) return -ERRM75;
+        s = p - env;
         strncpy(ret_buffer, env, s);
         ret_buffer[s] = '\0';
       }
@@ -1833,7 +1840,8 @@ short Xcall_host ( char *ret_buffer, cstring *name, cstring *arg2 )
         { if (0 == strncmp(tty, "/dev/", 5))
             tty += 5;
           memset(&protox, 0, sizeof(protox));
-          strcpy(protox.ut_line, tty);
+          if (strlen(tty) > sizeof(protox.ut_line)) return 0;
+          memcpy(protox.ut_line, tty, strlen(tty));
 #define SZ sizeof(utp->ut_host)
           setutxent();
           if ((utp = getutxline(&protox)) != NULL)

@@ -81,6 +81,7 @@ int UTIL_time2horolog(time_t sec, char *ret_buffer)
 #endif
   day = sec / SECDAY + YRADJ;                   // get number of days
   sec = sec % SECDAY;                           // and number of seconds
+  if (sec < 0) { day--; sec += SECDAY; }        // normalize pre-1970 times
   ret = sprintf( ret_buffer, "%d,%d", day, (int) sec); // construct horolog
   return ( ret );				// Size of ret_buffer
 }

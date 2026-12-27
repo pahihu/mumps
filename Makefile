@@ -151,3 +151,10 @@ test-symbol: ${PROG} libmv1api.a
 benchmark-symbol: libmv1api.a
 	${CC} ${EXTRA} -o tests/symbol-benchmark tests/symbol-benchmark.c libmv1api.a ${LIBS}
 	./tests/symbol-benchmark
+
+# Documented language extension regressions; disposable database only.
+.PHONY: test-extensions
+test-extensions: ${PROG} libmv1api.a
+	${CC} ${EXTRA} -o tests/extension-values tests/extension-values.c libmv1api.a ${LIBS}
+	./tests/extension-values
+	python3 tests/extensions-regression.py

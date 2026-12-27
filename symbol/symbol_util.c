@@ -55,7 +55,7 @@ short ST_Storage(void)
   int   i;
 
   for (i = 0; i < ST_MAX; i++)
-    if (symtab[i].data != ST_DATA_NULL)
+    if (symtab[i].varnam.var_cu[0] != 0)
       count++;
 
   return ST_MAX - count;
@@ -96,7 +96,7 @@ void ST_Init()                                  // no arguments
   }
   st_hash[ST_FREE] = 0;                         // head of free list
   for (i = 0; i < ST_MAX; i++)                  // for each symbol entry
-  { symtab[i].fwd_link = (i + 1);               // point to next entry
+  { symtab[i].fwd_link = (i + 1 < ST_MAX) ? i + 1 : -1;               // point to next entry
     symtab[i].usage = 0;                        // clear usage count
     symtab[i].data = ST_DATA_NULL;              // clear data pointer
     //symtab[i].var_x = 0;                      // clear variable name
