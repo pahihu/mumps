@@ -105,8 +105,14 @@ DGP or replication fix, and see it fail on the unfixed binary.
 - `TRANTAB` entries read `target=source`, e.g. `^DST=^SRC`.
 
 ## Pitfalls
-- Replication is sent while the global write lock is held, so a slow replica
-  stalls all writers.
+- Jobs send to replicas before taking the global write lock. `SEM_REPL` is
+  held from the send until the local update to keep the order; it serialises
+  replicated writers only. Never take it while holding `SEM_GLOBAL`. Daemons
+  never take it.
+- Daemons replicate cascaded messages only: writes from remote DGP clients
+  are not sent to replicas.
+- `CleanJob()` of a dead job runs early in `INIT_Run` (`partab.jobtab` is
+  still NULL) with `SEM_SYS` held, and may talk to remote volumes.
 - `DGP_RECV_TIMEOUT` defaults to -1: while a mounted server is down, client
   jobs can hang, even at exit.
 - `Get_data()` returns the data length (>= 0) on success, not 0.

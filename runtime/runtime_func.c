@@ -2441,6 +2441,11 @@ short Dzincrement2P(cstring *ret, mvar *var, cstring *expr, int reserve)
 { short s;					// for return values 
   u_char num[128],temp[128];
   u_char *p;
+  u_char sent[128];                             // value sent to replicas
+  short held = 0;                               // replication order
+  short repl = 0;                               // replicate ? (> 0)
+  int trans = 0;                                // Copy2local() result
+  int tries = 0;
   int fwd = -1;                                 // symtab position
   long long seqend;
 
@@ -2468,7 +2473,13 @@ short Dzincrement2P(cstring *ret, mvar *var, cstring *expr, int reserve)
         return -(ERRM38);
       return DGP_ZIncrement(volnum-1, ret, &db_var, expr);
     }
-    s = DB_GetEx(var, ret->buf, 1, s);	        // attempt to get the data
+    trans = s;
+    if (0 == s)
+    { held = DB_ReplBegin(&repl);
+      if (held < 0) return held;
+    }
+again:
+    s = DB_GetEx(var, ret->buf, 1, trans);      // attempt to get the data
     // fprintf(stderr, "Dincrement: curr_lock=%d s=%d\r\n", curr_lock, s);
     if (s >= 0) goto gotit;			// if we got data, return it
     if (s == -(ERRM7)) s = 0;			// flag undefined global var
@@ -2499,6 +2510,20 @@ gotit:
   }
   else
   { // fprintf(stderr, "Dincrement: set global\r\n");
+    if (repl && ((0 == tries) || strcmp((char *) ret->buf, (char *) sent)))
+    { // Send without the write lock, then read again: an unreplicated
+      // writer may have changed the value meanwhile. After 3 tries keep
+      // the lock while sending.
+      if (++tries <= 3)
+      { strcpy((char *) sent, (char *) ret->buf);
+        SemOp( SEM_GLOBAL, -curr_lock);
+        s = DGP_ReplSet(&db_var, ret);
+        if (s < 0) goto errout;
+        goto again;
+      }
+      s = DGP_ReplSet(&db_var, ret);
+      if (s < 0) goto errout;
+    }
     s = DB_SetEx(var, ret, 1);                  // set as global
     // fprintf(stderr, "Dincrement: curr_lock=%d s=%d\r\n", curr_lock, s);
   }
@@ -2509,6 +2534,7 @@ errout:
   // if (s < 0) fprintf(stderr,"errout: %d\r\n", s);
   if (curr_lock)
     SemOp( SEM_GLOBAL, -curr_lock);
+  DB_ReplEnd(held);
   return s;
 }
 

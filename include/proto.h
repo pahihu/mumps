@@ -125,6 +125,9 @@ short DB_QueryD(mvar *var, u_char *buf);	 // get next key and data
 
 short Lock_GBD(void);                            // lock SEM_GLOBAL
 void Unlock_GBD(void);                           // unlock SEM_GLOBAL
+short DB_ReplBegin(short *kind);                // order replicating jobs
+short DB_ReplJournaled(void);                   // is db_var replicated ?
+void DB_ReplEnd(short held);                    // end of replicated update
 int DB_SetLong(mvar *var, int len, u_char *data);// set long data to global
 int DB_GetLong(mvar *var, u_char *buf);          // get long data from global
 short DB_GetLen( mvar *var, int lock, u_char *buf); // return length of global

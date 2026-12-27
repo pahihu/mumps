@@ -241,7 +241,8 @@
 #define SEM_LOCK        1                       // Lock Table Semaphore
 #define SEM_ROU         2                       // routine buffers
 #define SEM_WD          3                       // write daemons
-#define SEM_GLOBAL      4                       // global database module
+#define SEM_REPL        4                       // job replication order
+#define SEM_GLOBAL      5                       // global database module
 
 #define SEM_MAX         (SEM_GLOBAL + MAX_VOL) // total number of these
 

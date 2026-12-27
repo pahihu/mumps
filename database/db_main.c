@@ -434,49 +434,43 @@ ErrOut:
 }
 
 //-----------------------------------------------------------------------------
-// Function: DB_Set
-// Descript: Set data passed to location described in mvar passed
-// Input(s): Pointer to mvar to set
-//	     Pointer to cstring containing data
-// Return:   String length -> Ok, negative MUMPS error
-//
+// Jobs send updates to the replicas BEFORE taking the global write lock, so
+// that a slow replica does not block readers. SEM_REPL, held from the send
+// until the local update, keeps the replicas in the same order as the primary.
+// Daemons only build the message under the lock (see Set_data/Kill_data).
 
-short DB_Set(mvar *var, cstring *data)    	        // set global data
-{ return DB_SetEx(var, data, 0);
+// Return: 0 - not journaled, 1 - journaled but no such global yet,
+//         2 - journaled global, <0 error
+short DB_ReplJournaled(void)
+{ short s;
+  short res = 2;
+  u_int flags;
+
+  if ((0 == SHM_GET(shm_vols[volnum - 1]->vollab_ref)->journal_available) ||
+      (0 == SHM_GET(shm_vols[volnum - 1]->vollab_ref)->journal_requested))
+    return 0;
+  SHM_GET(shm_vols[volnum - 1]->last_blk_used_ref)[MV1_PID] = 0;  // read the directory
+  s = Get_data(0);
+  if ((s < 0) && (s != -ERRM7))
+  { if (curr_lock) SemOp( SEM_GLOBAL, -curr_lock);
+    return s;
+  }
+  flags = partab.jobtab->last_block_flags[volnum - 1];
+  if ((s == -ERRM7) && (!level))                        // a new global ?
+  { chunk = (cstring *) &iidx[idx[LOW_INDEX]];          // default flags
+    record = (cstring *) &chunk->buf[chunk->buf[1] + 2];
+    Allign_record();
+    flags = ((u_int *) record)[1];
+    res = 1;
+  }
+  if (curr_lock) SemOp( SEM_GLOBAL, -curr_lock);
+  return (flags & GL_JOURNAL) ? res : 0;
 }
 
-short DB_SetEx(mvar *var, cstring *data, int has_wrlock)// set global data
-{ short s;						// for returns
-  int i;						// a handy int
+static short Set_locked(cstring *data, int has_wrlock)  // update db_var
+{ short s;
+  int i;
 
-  LB_Clear();
-  if (!has_wrlock)                                      // no wrlock ?
-  { s = Copy2local(var,"SET");			        //   get local copy
-    if (s < 0)
-    { if (curr_lock) SemOp( SEM_GLOBAL, -curr_lock);
-      return s;						// exit on error
-    }
-
-    if (shm_vols[volnum - 1]->flags & VOL_RDONLY)	// read-only ?
-    { return -(ERRZ93 + ERRMLAST);			//   exit on error
-    }
-
-    if (s > 0)
-    { s--;                                              // point at trantab ent
-      return ROU_Process("SET", s, var, &data->buf[0], data->len);
-    }
-    if (shm_vols[volnum - 1]->local_name[0])		// remote VOL ?
-    { ATOMIC_INCREMENT(shm_vols[volnum-1]->stats.dbset); // update stats
-      return DGP_Set(volnum - 1, &db_var, data);
-    }
-  }
-  i = 4 + db_var.slen + 2 + data->len;			// space reqd
-  i = ((i + 3) >> 2) << 2;				// round it up
-  i += 4;						// add Index
-  if (i > (SHM_GET(shm_vols[volnum-1]->vollab_ref)->block_size - BLK_HDR_SIZE)) // if too big
-  { if (curr_lock) SemOp( SEM_GLOBAL, -curr_lock);
-    return -ERRM75;					// return an error
-  }
   writing = 1;						// say we are writing
   ATOMIC_INCREMENT(shm_vols[volnum-1]->stats.dbset); // update stats
   if (!has_wrlock)                                      // has no WRITE lock ?
@@ -510,6 +504,107 @@ short DB_SetEx(mvar *var, cstring *data, int has_wrlock)// set global data
   { SemOp( SEM_GLOBAL, -curr_lock);			// release global lock
   }
   return s;						// return the result
+}
+
+// Return: 1 - SEM_REPL is held, *kind is DB_ReplJournaled()'s result
+//         0 - nothing to replicate, <0 error
+short DB_ReplBegin(short *kind)
+{ int i;
+  short s;
+
+  *kind = 0;
+  if (partab.daemon)
+    return 0;
+  for (i = 0; i < MAX_REPLICAS; i++)
+  { if (0 == systab->replicas[i].connection[0])
+      return 0;
+    if (systab->replicas[i].enabled)
+      break;
+  }
+  if (i == MAX_REPLICAS)
+    return 0;
+  *kind = DB_ReplJournaled();                   // unjournaled updates must
+  if (*kind <= 0)                               //   not wait for the lock
+    return *kind;
+  s = SemOp(SEM_REPL, WRITE);
+  if (s < 0) return s;
+  *kind = DB_ReplJournaled();                   // may have changed meanwhile
+  if (*kind < 0)
+  { SemOp(SEM_REPL, -WRITE);
+    return *kind;
+  }
+  return 1;
+}
+
+
+void DB_ReplEnd(short held)
+{ if (held > 0)
+    SemOp(SEM_REPL, -WRITE);
+}
+
+
+//-----------------------------------------------------------------------------
+// Function: DB_Set
+// Descript: Set data passed to location described in mvar passed
+// Input(s): Pointer to mvar to set
+//	     Pointer to cstring containing data
+// Return:   String length -> Ok, negative MUMPS error
+//
+
+short DB_Set(mvar *var, cstring *data)    	        // set global data
+{ return DB_SetEx(var, data, 0);
+}
+
+short DB_SetEx(mvar *var, cstring *data, int has_wrlock)// set global data
+{ short s;						// for returns
+  int i;						// a handy int
+  short held = 0;                                       // replication order
+  short kind = 0;
+
+  LB_Clear();
+  if (!has_wrlock)                                      // no wrlock ?
+  { s = Copy2local(var,"SET");			        //   get local copy
+    if (s < 0)
+    { if (curr_lock) SemOp( SEM_GLOBAL, -curr_lock);
+      return s;						// exit on error
+    }
+
+    if (shm_vols[volnum - 1]->flags & VOL_RDONLY)	// read-only ?
+    { return -(ERRZ93 + ERRMLAST);			//   exit on error
+    }
+
+    if (s > 0)
+    { s--;                                              // point at trantab ent
+      return ROU_Process("SET", s, var, &data->buf[0], data->len);
+    }
+    if (shm_vols[volnum - 1]->local_name[0])		// remote VOL ?
+    { ATOMIC_INCREMENT(shm_vols[volnum-1]->stats.dbset); // update stats
+      return DGP_Set(volnum - 1, &db_var, data);
+    }
+  }
+  i = 4 + db_var.slen + 2 + data->len;			// space reqd
+  i = ((i + 3) >> 2) << 2;				// round it up
+  i += 4;						// add Index
+  if (i > (SHM_GET(shm_vols[volnum-1]->vollab_ref)->block_size - BLK_HDR_SIZE)) // if too big
+  { if (curr_lock) SemOp( SEM_GLOBAL, -curr_lock);
+    return -ERRM75;					// return an error
+  }
+  if (!has_wrlock)                                      // $ZINC does it itself
+  { held = DB_ReplBegin(&kind);
+    if (held < 0) return held;
+  }
+  if (held)
+  { s = 0;
+    if (kind > 0)
+      s = DGP_ReplSet(&db_var, data);                   // replicate SET
+    if (s < 0)
+    { DB_ReplEnd(held);
+      return s;
+    }
+  }
+  s = Set_locked(data, has_wrlock);
+  DB_ReplEnd(held);
+  return s;
 }
 
 //-----------------------------------------------------------------------------
@@ -607,49 +702,10 @@ restart:
   return itocstring(buf, i);				// return result
 }
 
-//-----------------------------------------------------------------------------
-// Function: DB_Kill
-// Descript: Remove the sub-tree described by the passed in mvar
-// Input(s): Pointer to mvar to remove
-// Return:   0 -> Ok, negative MUMPS error
-//
+static short Kill_locked(int what)                      // remove db_var
+{ short s;
 
-short DB_Kill(mvar *var)	                       	// remove sub-tree
-{ return DB_KillEx(var, KILL_ALL);
-}
-
-//-----------------------------------------------------------------------------
-// Function: DB_KillEx
-// Descript: Remove the sub-tree/value described by the passed in mvar
-// Input(s): Pointer to mvar to remove, what - what to remove
-// Return:   0 -> Ok, negative MUMPS error
-//
-
-short DB_KillEx(mvar *var, int what)                   	// remove sub-tree
-{ short s;						// for returns
-  u_char buf[16];
-
-  LB_Clear();
-  s = Copy2local(var,"KILL");			        // get local copy
-  if (s < 0)
-  { return s;						// exit on error
-  }
-
-  if (shm_vols[volnum - 1]->flags & VOL_RDONLY)	// read-only ?
-  { return -(ERRZ93 + ERRMLAST);			//   exit on error
-  }
-
-  if (s > 0)
-  { s--;                                                // point at trantab ent
-    sprintf((char *) &buf[0], "%d", what);
-    return ROU_Process("KILL", s, var, &buf[0], strlen((char *) buf));
-  }
-  if (shm_vols[volnum - 1]->local_name[0])		// remote VOL ?
-  { ATOMIC_INCREMENT(shm_vols[volnum-1]->stats.dbkil); // update stats
-    return DGP_Kill(volnum - 1, &db_var, what);
-  }
-   
-  while (!curr_lock && systab->delaywt)                               //   or delay WRITEs
+  while (!curr_lock && systab->delaywt)                 //   or delay WRITEs
   { (void)Sleep(5);					// wait a bit
     if (partab.jobtab->attention)
     { return -(ERRMLAST+ERRZ51);			// for <Control><C>
@@ -712,6 +768,66 @@ short DB_KillEx(mvar *var, int what)                   	// remove sub-tree
   { SemOp( SEM_GLOBAL, -curr_lock);			// release global lock
   }
   return s;						// return the result
+}
+
+//-----------------------------------------------------------------------------
+// Function: DB_Kill
+// Descript: Remove the sub-tree described by the passed in mvar
+// Input(s): Pointer to mvar to remove
+// Return:   0 -> Ok, negative MUMPS error
+//
+
+short DB_Kill(mvar *var)	                       	// remove sub-tree
+{ return DB_KillEx(var, KILL_ALL);
+}
+
+//-----------------------------------------------------------------------------
+// Function: DB_KillEx
+// Descript: Remove the sub-tree/value described by the passed in mvar
+// Input(s): Pointer to mvar to remove, what - what to remove
+// Return:   0 -> Ok, negative MUMPS error
+//
+
+short DB_KillEx(mvar *var, int what)                   	// remove sub-tree
+{ short s;						// for returns
+  u_char buf[16];
+  short held;                                           // replication order
+  short kind;
+
+  LB_Clear();
+  s = Copy2local(var,"KILL");			        // get local copy
+  if (s < 0)
+  { return s;						// exit on error
+  }
+
+  if (shm_vols[volnum - 1]->flags & VOL_RDONLY)	// read-only ?
+  { return -(ERRZ93 + ERRMLAST);			//   exit on error
+  }
+
+  if (s > 0)
+  { s--;                                                // point at trantab ent
+    sprintf((char *) &buf[0], "%d", what);
+    return ROU_Process("KILL", s, var, &buf[0], strlen((char *) buf));
+  }
+  if (shm_vols[volnum - 1]->local_name[0])		// remote VOL ?
+  { ATOMIC_INCREMENT(shm_vols[volnum-1]->stats.dbkil); // update stats
+    return DGP_Kill(volnum - 1, &db_var, what);
+  }
+   
+  held = DB_ReplBegin(&kind);
+  if (held < 0) return held;
+  if (held)
+  { s = 0;
+    if (kind == 2)                                      // something to kill
+      s = DGP_ReplKill(&db_var, what);                  // replicate KILL
+    if (s < 0)
+    { DB_ReplEnd(held);
+      return s;
+    }
+  }
+  s = Kill_locked(what);
+  DB_ReplEnd(held);
+  return s;
 }
 
 //-----------------------------------------------------------------------------

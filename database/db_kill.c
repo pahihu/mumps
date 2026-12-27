@@ -112,7 +112,7 @@ short Kill_data_ex(int what)				// remove tree
     jj.name.var_xu = db_var.name.var_xu;		// global name
     jj.slen = db_var.slen;				// subs length
     bcopy(db_var.key, jj.key, jj.slen);			// copy key
-    rc = DGP_ReplKill(&db_var, what);			// replicate KILL
+    rc = partab.daemon ? DGP_ReplKill(&db_var, what) : 0;			// replicate KILL
     if (rc < 0) return rc;				// return if failed
     DoJournal(&jj, NULL);				// and do it
   }

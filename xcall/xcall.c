@@ -158,6 +158,7 @@ short Xcall_debug(char *ret_buffer, cstring *arg1, cstring *arg2)
     "SEM_LOCK",
     "SEM_ROU",
     "SEM_WD",
+    "SEM_REPL",
     "SEM_GLOBAL"
   };
   if (strcmp((char *)arg1->buf, "RBD") == 0)		// Routine Buf Desc

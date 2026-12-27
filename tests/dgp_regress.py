@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """DGP/replication regression tests.  Usage: tests/dgp_regress.py [./mumps] [baseport]
-Starts throwaway environments on 127.0.0.1 in a temp dir. Takes about 3 minutes."""
-import os, re, subprocess, sys, tempfile, time
+Starts throwaway environments on 127.0.0.1 in a temp dir. Takes a few minutes; Linux only (/proc)."""
+import glob, os, re, signal, subprocess, sys, tempfile, time
 
 M = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else './mumps')
 BASE = int(sys.argv[2]) if len(sys.argv) > 2 else 9100
@@ -35,6 +35,25 @@ def journal(e):
     m(e, f'S ^$SYSTEM("VOL",1,"JOURNAL_FILE")="{D}/{e}.jrn"',
          'S ^$SYSTEM("VOL",1,"JOURNAL_REQUESTED")=1', 'S ^$G("$GLOBAL","JOURNAL")=1')
 
+def job(env, line):
+    """Start a job in the background."""
+    p = subprocess.Popen([M, f'{D}/{env}'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.DEVNULL, text=True)
+    p.stdin.write(line + '\nH\n')
+    p.stdin.close()
+    p.stdin = None
+    return p
+
+def signal_env(e, sig):
+    """Signal all processes of an environment."""
+    for f in glob.glob('/proc/[0-9]*'):
+        try:
+            argv = open(f + '/cmdline', 'rb').read().split(b'\0')
+            if os.readlink(f + '/cwd') == os.path.realpath(D) and argv[-2] == e.encode():
+                os.kill(int(f[6:]), sig)
+        except (OSError, IndexError):
+            pass
+
 def q(s):                                   # quote for an M string literal
     return '"' + s.replace('"', '""') + '"'
 
@@ -65,6 +84,46 @@ try:
     check('first SET of a global is replicated', m('R', 'W $G(^NEW(1))'), 'first')
     check('first SET of a global is journaled', str(b'first' in open(f'{D}/P.jrn', 'rb').read()), 'True')
 
+    # a slow (stopped) replica must not block readers or unreplicated writes
+    m('P', 'S ^$G("$GLOBAL","JOURNAL")=0', 'S ^NJ(0)=0', 'S ^$G("$GLOBAL","JOURNAL")=1')
+    signal_env('R', signal.SIGSTOP)
+    blocked = job('P', 'S ^SLOW(1)=1 W "ok"')
+    time.sleep(2)
+    check('writer waits for a slow replica', str(blocked.poll() is None), 'True')
+    check('read while replication waits', m('P', 'W $G(^NEW(1))', to=4), 'first')
+    check('unreplicated write while replication waits', m('P', 'S ^NJ(1)=1 W "ok"', to=4), 'ok')
+    signal_env('R', signal.SIGCONT)
+    check('waiting writer completes', str('ok' in blocked.communicate(timeout=30)[0]), 'True')
+
+    # a job killed while holding the replication lock must not leave it locked
+    signal_env('R', signal.SIGSTOP)
+    victim = job('P', 'S ^SLOW(2)=2')
+    time.sleep(2)
+    victim.kill()
+    victim.wait()
+    signal_env('R', signal.SIGCONT)
+    check('lock is released when its holder dies', m('P', 'S ^SLOW(3)=3 W "ok"', to=25), 'ok')
+
+    # concurrent writers: same order on both sides, no lost increments
+    jobs = [job('P', f'F i=1:1:300 S ^SAME(1)="{n}."_i,x=$ZINCREMENT(^CNT),y=$ZINCREMENT(^SAME(2),2) K:i#50=0 ^SAME(3) S ^SAME(3,{n})=i')
+            for n in range(4)]
+    for p in jobs:
+        p.communicate(timeout=90)
+    time.sleep(2)
+    probe = 'W ^SAME(1),"|",^CNT,"|",^SAME(2) S s="" F  S s=$O(^SAME(3,s)) Q:s=""  W "|",s,"=",^(s)'
+    check('concurrent $ZINCREMENT totals', m('P', 'W ^CNT,"|",^SAME(2)'), '1200|2400')
+    check('replica equals primary after concurrent writers', m('R', probe), m('P', probe))
+
+    # many jobs writing the same nodes: a misordered send shows up as a
+    # difference (likely, but not certain, without SEM_REPL)
+    m('P', 'S ^O(0)=0')
+    jobs = [job('P', f'F i=1:1:300 S ^O(1,i)="{n}"') for n in range(6)]
+    for p in jobs:
+        p.communicate(timeout=90)
+    time.sleep(2)
+    probe = 'S s="" F  S s=$O(^O(1,s)) Q:s=""  W ^(s)'
+    check('send order equals apply order', m('R', probe), m('P', probe))
+
     def trantab(n, entry):
         m('P', 'S ^$S("REPLICA",1,"ENABLED")=0', f'S ^$S("REPLICA",1,"TRANTAB",{n})={q(entry)}',
                'S ^$S("REPLICA",1,"ENABLED")=1')
@@ -93,6 +152,13 @@ try:
     r = m('P', 'S ^A(9)=9 W "ok"', to=40)
     check('SET with replica down ends with Z88', str('Z88' in r and time.time() - t < 30), 'True')
     check('the failed SET is not stored on the primary', m('P', 'W $D(^A(9))'), '0')
+
+    # the job which cleans up after a killed one must not crash
+    victim = job('P', 'HANG 60')
+    time.sleep(1)
+    victim.kill()
+    victim.wait()
+    check('new job after kill -9, with a mounted volume', m('P', 'W "ok"'), 'ok')
 finally:
     for e in ENV:
         m(e, 'K ^$J', to=10)

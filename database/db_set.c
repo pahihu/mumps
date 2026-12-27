@@ -230,7 +230,7 @@ short Set_data(cstring *data, int has_wrlock)		// set a record
              jj.name.var_xu = db_var.name.var_xu;	// global name
              jj.slen = db_var.slen;			// subs length
              bcopy(db_var.key, jj.key, jj.slen);	// copy key
-	     rc = DGP_ReplSet(&db_var, data);		// replicate SET
+	     rc = partab.daemon ? DGP_ReplSet(&db_var, data) : 0;		// replicate SET
 	     if (rc < 0) return rc;			// return if failed
              DoJournal(&jj, data);			// and do it
           }
@@ -287,7 +287,7 @@ short Set_data(cstring *data, int has_wrlock)		// set a record
       jj.name.var_xu = db_var.name.var_xu;		// global name
       jj.slen = db_var.slen;				// subs length
       bcopy(db_var.key, jj.key, jj.slen);		// copy key
-      rc = DGP_ReplSet(&db_var, data);			// replicate SET
+      rc = partab.daemon ? DGP_ReplSet(&db_var, data) : 0;			// replicate SET
       if (rc < 0) return rc;				// return if failed
       DoJournal(&jj, data);				// and do it
     }
