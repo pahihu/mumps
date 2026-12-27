@@ -77,7 +77,7 @@ short UTIL_TTFindIdx(trantab *tt, mvar *src)
   { if (h == tt->hash[x].from_h)                        // same hash
     { // from_global          ^GLO matches ANY  ^[UCI,VOL]GLO
       // from_global ^[UCI,VOL]GLO matches ONLY ^[UCI,VOL]GLO
-      matchlen = sizeof(var_u) + tt->hash[x].from_uci ? 2 : 0;
+      matchlen = sizeof(var_u) + (tt->hash[x].from_uci ? 2 : 0);
       if (0 == bcmp(src, &tt->hash[x].from_global, matchlen)) // if a match
       { j = tt->hash[x].tti - 1;                        // check trantab[] index
         if (0 == tt->tab[j].to_vol)
