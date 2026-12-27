@@ -53,6 +53,7 @@ typedef struct _MV1RWLOCK_T
 int  MV1RWLockInit(MV1RWLOCK_T *lok, int maxjob);
 void MV1LockWriter(MV1RWLOCK_T *lok);
 int  MV1TryLockWriter(MV1RWLOCK_T *lok);
+int  MV1TryUpgradeReader(MV1RWLOCK_T *lok);
 void MV1UnlockWriter(MV1RWLOCK_T *lok);
 void MV1UnlockWriterToReader(MV1RWLOCK_T *lok);
 void MV1LockReader(MV1RWLOCK_T *lok);
@@ -70,6 +71,7 @@ void SRWInit(SRWLOCK_T *lok);
 void SRWLockExclusive(SRWLOCK_T *lok);
 void SRWUnlockExclusive(SRWLOCK_T *lok);
 int  SRWTryLockExclusive(SRWLOCK_T *lok);
+int  SRWTryUpgradeShared(SRWLOCK_T *lok);
 void SRWDowngradeExclusive(SRWLOCK_T *lok);
 void SRWLockShared(SRWLOCK_T *lok);
 void SRWUnlockShared(SRWLOCK_T *lok);
@@ -98,6 +100,7 @@ void SRWUnlockExclusiveToShared(SRWLOCK_T *lok);
 #define RWLockInit(x,y)         SRWInit(x)
 #define LockWriter(x)           SRWLockExclusive(x)
 #define TryLockWriter(x)        SRWTryLockExclusive(x)
+#define TryUpgradeReader(x)     SRWTryUpgradeShared(x)
 #define UnlockWriter(x)         SRWUnlockExclusive(x)
 #define UnlockWriterToReader(x) SRWDowngradeExclusive(x)
 #define LockReader(x)           SRWLockShared(x)
@@ -111,6 +114,7 @@ void SRWUnlockExclusiveToShared(SRWLOCK_T *lok);
 #define RWLockInit(x,y)         MV1RWLockInit(x,y)
 #define LockWriter(x)           MV1LockWriter(x)
 #define TryLockWriter(x)        MV1TryLockWriter(x)
+#define TryUpgradeReader(x)     MV1TryUpgradeReader(x)
 #define UnlockWriter(x)         MV1UnlockWriter(x)
 #define UnlockWriterToReader(x) MV1UnlockWriterToReader(x)
 #define LockReader(x)           MV1LockReader(x)

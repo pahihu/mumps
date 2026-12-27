@@ -188,7 +188,7 @@ void Mark_changes(int vol, int blknum)                	// mark changes
   ASSERT(0 <= vol);                                     // valid vol[] index
   ASSERT(vol < MAX_VOL);
   ASSERT(NULL != systab->vol[vol]->vollab);             // mounted
-  ASSERT(blknum < systab->vol[vol]->vollab->max_block);
+  ASSERT(0 < blknum && blknum <= systab->vol[vol]->vollab->max_block);
 
   off = blknum / (8*sizeof(u_char));			// offset
   msk = 1 << (blknum & (8*sizeof(u_char) - 1));		// bit mask
@@ -1274,9 +1274,8 @@ short Check_BlockNo(int vol, u_int blkno, int checks,
 
   oorange = unallocd = failed = 0;
 
-  if (checks & CBN_INRANGE)                             // out of range ?       
-    oorange = (blkno > systab->vol[vol]->vollab->max_block);
-  if (checks & CBN_ALLOCATED)                           // unallocated ?
+  oorange = (blkno == 0 || blkno > systab->vol[vol]->vollab->max_block);
+  if (!oorange && (checks & CBN_ALLOCATED))                           // unallocated ?
     unallocd = (0 == (bitmap[blkno >> 3] & (1 << (blkno & 7))));
 
   failed = oorange || unallocd;
@@ -1285,16 +1284,16 @@ short Check_BlockNo(int vol, u_int blkno, int checks,
   }
 
   if (failed)                                           // panic when failed
-  { sprintf(blkmsg,"%s block (%d:%u) at level %d in file %s!! (writing = %d, TX=#%08llX)",
+  { snprintf(blkmsg, sizeof(blkmsg),"%s block (%d:%u) at level %d in file %s!! (writing = %d, TX=#%08llX)",
                                 oorange? "out-of-range" : "unallocated",
                                 vol, blkno, level,
                                 systab->vol[vol]->file_name,
                                 writing,
                                 0xFFFFFFFF & systab->vol[vol]->vollab->txid);
     if (file)
-      sprintf((char *) msg, "%s(%s:%d): %s", where, file, lno, blkmsg);
+      snprintf(msg, sizeof(msg), "%s(%s:%d): %s", where, file, lno, blkmsg);
     else
-      sprintf((char *) msg, "%s(): %s", where, blkmsg);
+      snprintf(msg, sizeof(msg), "%s(): %s", where, blkmsg);
     for (i = 0; i < level; i++) {
       if (!blk[i]) continue;
       DBG(mv1log(0,"blk[%02d] = %d",i,blk[i]->block));

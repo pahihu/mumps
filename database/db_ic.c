@@ -287,7 +287,7 @@ u_int ic_block(u_int block, u_int points_at,
   u_int lb;						// last block
   u_int brl;						// block rl
 
-  while (SemOp( SEM_GLOBAL, READ));			// get a read lock
+  Get_GBDs(1);
 
   s = Get_block_raw(block);	                        // get it
   if (s < 0)						// if that failed

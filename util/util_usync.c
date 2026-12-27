@@ -246,6 +246,18 @@ int MV1TryLockWriter(MV1RWLOCK_T *lok)
 }
 
 
+int MV1TryUpgradeReader(MV1RWLOCK_T *lok)
+{ int ok;
+  if (!MV1LatchTryLock(&lok->g_latch)) return 0;
+  ok = (lok->readers == 1 && lok->writers == 0);
+  if (ok)
+  { lok->readers = 0;
+    lok->writers = 1;
+  }
+  MV1LatchUnlock(&lok->g_latch);
+  return ok;
+}
+
 void MV1UnlockWriter(MV1RWLOCK_T *lok)
 { int s;
 
@@ -380,6 +392,11 @@ void SRWUnlockExclusive(SRWLOCK_T *lok)
 int SRWTryLockExclusive(SRWLOCK_T *lok)
 {
   return CAS(lok, 0L, SRWLOCK_EXCLUSIVE);
+}
+
+int SRWTryUpgradeShared(SRWLOCK_T *lok)
+{
+  return CAS(lok, 1L, SRWLOCK_EXCLUSIVE);
 }
 
 void SRWDowngradeExclusive(SRWLOCK_T *lok)

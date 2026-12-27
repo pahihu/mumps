@@ -455,6 +455,7 @@ u_int SleepEx(u_int seconds, const char *file, int line);
 int MSleep(u_int mseconds);
 // short SemOp(int sem_num, int numb);             // Add/Remove semaphore
 #define SemOp(x,y) SemOpEx(x,y,__FILE__,__LINE__)
+int SemTryUpgrade(void);                       // nonblocking READ -> WRITE
 short SemOpEx(int sem_num, int numb, const char *file, int line);             // Add/Remove semaphore
 short LCK_Order(cstring *ent, u_char *buf, int dir);
 short LCK_Get(cstring *ent, u_char *buf);

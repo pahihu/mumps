@@ -154,6 +154,20 @@ const  char *sem_file;
 pid_t mypid = 0;
 extern void mv1_log_init();
 
+// Never wait for an upgrade while holding a read lock. The kernel/backend
+// must change ownership atomically, or leave the read lock unchanged.
+int SemTryUpgrade(void)
+{
+  ASSERT(curr_lock == READ && !writing && !curr_sem_init);
+  ASSERT(curr_sem[SEM_GLOBAL][volnum] == READ);
+  ASSERT(LB_ENABLED != gbd_local_state);
+  if (READ == WRITE) return 1;
+  if (!TryGlobalUpgrade()) return 0;
+  curr_sem[SEM_GLOBAL][volnum] = WRITE;
+  curr_lock = WRITE;
+  return 1;
+}
+
 short SemOpEx(int sem_num, int numb,
               const char *file, int line)       // Add/Remove semaphore
 { short s;                                      // for returns

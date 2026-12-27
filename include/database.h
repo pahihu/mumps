@@ -44,6 +44,7 @@
 
 #define READ		(-1)				// Locking defines makes
 #define WRITE		(-systab->maxjob)		// easy reading code
+#define DB_RESTART      (-32768)                // private read retry, not an M error
 #define WR_TO_R		(systab->maxjob-1)		// from write to read
 
 #define GBD_RESERVED    ((gbd *)1)
@@ -156,7 +157,7 @@ typedef struct __PACKED__ DB_BLOCK	             	// database block layout
 #define REFD_READ_INIT(x)       (x)->refd = REFD_READ_START
 #define REFD_TYPED_INIT(x)
 #define REFD_VALUE(x)           (x)->refd
-#define REFD_MARK(x)            (x)->refd++
+#define REFD_MARK(x)            ATOMIC_INCREMENT((x)->refd)
 #define REFD_UNMARK(x)          if ((x)->refd) (x)->refd--
 #define REFD_CLEAR(x)           (x)->refd = 0
 #define REFD_RETYPE(x)          REFD_UNMARK(x)
@@ -178,7 +179,7 @@ typedef struct __PACKED__ DB_BLOCK	             	// database block layout
 #define REFD_READ_INIT(x)       (x)->refd = REFD_READ_START
 #define REFD_TYPED_INIT(x)
 #define REFD_VALUE(x)           (x)->refd
-#define REFD_MARK(x)            (x)->refd = 1
+#define REFD_MARK(x)            __atomic_store_n(&(x)->refd, 1, __ATOMIC_RELAXED)
 #define REFD_UNMARK(x)          if ((x)->refd) (x)->refd--
 #define REFD_CLEAR(x)           (x)->refd = 0
 #define REFD_RETYPE(x)          REFD_UNMARK(x)
@@ -192,6 +193,10 @@ typedef struct __PACKED__ DB_BLOCK	             	// database block layout
         }
 
 #endif
+
+// Cache hit metadata is shared by concurrent readers.
+#define GBD_ACCESSED(x) __atomic_load_n(&(x)->last_accessed, __ATOMIC_RELAXED)
+#define GBD_TOUCH(x) __atomic_store_n(&(x)->last_accessed, MTIME(0), __ATOMIC_RELAXED)
 
 typedef struct __ALIGNED__ GBD		                // global buf desciptor
 { u_int block;						// block number
@@ -277,12 +282,15 @@ short GetBlockRaw(u_int blknum,char *file,int line);	// Get block, raw
 #define Get_block_raw(u)    GetBlockRaw(u,__FILE__,__LINE__)
 short New_block();					// get new block
 void Get_GBD();				                // get a GBD
+ssize_t DB_ReadFull(int fd, void *buf, size_t len);
+ssize_t DB_WriteFull(int fd, const void *buf, size_t len);
 void Get_GBDs(int greqd);				// get n free GBDs
 void Get_GBDsEx(int greqd, int haslock);		// get n free GBDs
 void Free_GBD(int vol, gbd *free);			// Free a GBD
 void Release_GBDs(int stopat);                          // release rsvd blk[]
 
 // File: database/db_get.c
+short DB_RestartRead(void);                     // discard path, acquire write lock
 short Get_data(int dir);				// get db_var node
 
 // File: database/db_kill.c

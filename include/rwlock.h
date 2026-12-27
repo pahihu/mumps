@@ -8,6 +8,7 @@ void unlock_writer(volatile u_int *lck);
 void unlock_writer_to_reader(volatile u_int *lck);
 
 short TrySemLock(int sem_num, int numb);
+int TryGlobalUpgrade(void);                    // backend, no lock lost on failure
 short SemLock(int sem_num, int numb);
 short SemUnlock(int sem_num, int numb);
 

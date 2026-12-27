@@ -393,6 +393,7 @@ short UTIL_GlobalRefCmp(gloref_t *ref, mvar *var)
 			SIMPLE_MVAR_SIZE + svar.slen))
     { level = LAST_USED_LEVEL;
       s = Get_block(ref->block);		// read storage block
+      if (s == DB_RESTART) return 1;   // abandon shortcut, caller retains READ
       if (s < 0) return s;			// failed, return error
       ptr = blk[level];
       if ((ptr->mem->blkver_lo == ref->blkver_lo) && // block versions match?

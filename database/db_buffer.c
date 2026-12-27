@@ -80,6 +80,35 @@
 // SEM_GBD is used for reading/writing GBDs and the hash table
 //
 
+// A short transfer is not a successful database block operation.
+ssize_t DB_ReadFull(int fd, void *buf, size_t len)
+{ size_t done = 0;
+  while (done < len)
+  { ssize_t n = read(fd, (char *)buf + done, len - done);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0)
+    { if (n == 0) errno = EIO;
+      return -1;
+    }
+    done += n;
+  }
+  return (ssize_t)done;
+}
+
+ssize_t DB_WriteFull(int fd, const void *buf, size_t len)
+{ size_t done = 0;
+  while (done < len)
+  { ssize_t n = write(fd, (const char *)buf + done, len - done);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0)
+    { if (n == 0) errno = EIO;
+      return -1;
+    }
+    done += n;
+  }
+  return (ssize_t)done;
+}
+
 #define Unlink_GBD(vol,x)   UnlinkGBD(vol,x,__FILE__,__LINE__)
 
 void UnlinkGBD(int vol, gbd *oldptr,                    // unlink a GBD
@@ -220,132 +249,99 @@ void Release_GBDs(int stopat)
 // Return:   0 -> Ok, negative MUMPS error
 //
 
-#define BLK_WAIT        50
-
 extern pid_t mypid;
 
 static
-short GetBlockEx(u_int blknum,char *file,int line)      // Get block
-{ int i;						// a handy int
-  short s = -1;						// for functions
-  off_t file_off;					// for lseek()
-  gbd *ptr;						// a handy pointer
-  int  refd_inited = 0;                                 // reference initialized
-  time_t wait_start;
-  char msg[128];
+gbd *GetGBDEx(void);
 
-  // fprintf(stderr,"GetBlock(%u) called from %s:%d\r\n", blknum, file, line);
-#ifdef MV1_CACHE_DEBUG
-  fprintf(stderr,"--- S:GetBlock(%u)\r\n",blknum);fflush(stderr);
-#endif
+static short GetBlockEx(u_int blknum,char *file,int line)      // Get block
+{ int i;
+  short s;
+  off_t file_off;
+  gbd *ptr;
+  int refd_inited = 0;
+  int upgraded = 0;
 
-  ATOMIC_INCREMENT(systab->vol[volnum-1]->stats.logrd); // update stats
-  if (LB_ENABLED == gbd_local_state)			// local buffer enabled?
-  { ptr = LB_GetBlock(blknum);				//   search block
-    if (NULL == ptr)					// not found?
-      return -(ERRZ94 + ERRMLAST);			//   return error
-    blk[level] = ptr;					// save local block
+  ATOMIC_INCREMENT(systab->vol[volnum-1]->stats.logrd);
+  if (LB_ENABLED == gbd_local_state)
+  { ptr = LB_GetBlock(blknum);
+    if (NULL == ptr)
+      return -(ERRZ94 + ERRMLAST);
+    blk[level] = ptr;
     goto exitP;
   }
-  ptr = systab->vol[volnum-1]->gbd_hash[GBD_BUCKET(blknum)]; // get head
-  while (ptr != NULL)					// for entire list
-  { if (ptr->block == blknum)				// found it?
-    { blk[level] = ptr;					// save the ptr
-      MEM_BARRIER;
-      wait_start = MTIME(0);                            // remember time
-      while (ptr->last_accessed == (time_t) 0)	        // if being read
-      { ATOMIC_INCREMENT(systab->vol[volnum-1]->stats.rdwait);
-        if ((MTIME(0) - wait_start) > BLK_WAIT)         // wait over ?
-        { sprintf(msg,"Get_block: can't get block in stage1 after %d seconds",
-                        BLK_WAIT);
-          mv1_panic(msg);
-        }
-        SchedYield();					// wait for it
-        MEM_BARRIER;
-      }
-      ASSERT(blknum == ptr->block);
-      goto exit;					// go common exit code
-    }
-    ptr = ptr->next;					// point at next
-  }							// end memory search
 
-  if (!writing)						// if read mode
-  { SemOp( SEM_GLOBAL, -curr_lock);			// release read lock
-    s = SemOp( SEM_GLOBAL, WRITE);			// get write lock
-    if (s < 0)                                          // on error
-    { return s;                                         // return it
+  // A read lock protects both the hash chain and the tree path.
+  ASSERT(curr_lock == READ || curr_lock == WRITE);
+  if (curr_lock != READ && curr_lock != WRITE)
+    return -(ERRZ61 + ERRMLAST);
+  ptr = systab->vol[volnum-1]->gbd_hash[GBD_BUCKET(blknum)];
+  while (ptr != NULL)
+  { if (ptr->block == blknum && GBD_ACCESSED(ptr) > 0)
+    { blk[level] = ptr;
+      goto exit;
     }
-    ptr = systab->vol[volnum-1]->gbd_hash[GBD_BUCKET(blknum)]; // get head
-    while (ptr != NULL)					// for entire list
-    { if (ptr->block == blknum)				// found it?
-      { blk[level] = ptr;				// save the ptr
-	while (SemOp( SEM_GLOBAL, WR_TO_R)) 		// drop to read lock
-                ;
-        MEM_BARRIER;
-        wait_start = MTIME(0);
-        while (ptr->last_accessed == (time_t) 0)	// if being read
-        { ATOMIC_INCREMENT(systab->vol[volnum-1]->stats.rdwait);
-          if ((MTIME(0) - wait_start) > BLK_WAIT)       // wait over ?
-          { sprintf(msg,"Get_block: can't get block in stage2 after %d seconds",
-                          BLK_WAIT);
-            mv1_panic(msg);
-          }
-          SchedYield();					// wait for it
-          MEM_BARRIER;
-        }
-        ASSERT(blknum == ptr->block);
-        goto exit;					// go common exit code
-      }
-      ptr = ptr->next;					// point at next
-    }							// end memory search
-  }							// now have a write lck
-  systab->vol[volnum-1]->stats.phyrd++;                 // update stats
-  Get_GBD();					        // get a GBD
-  blk[level]->block = blknum;				// set block number
-  REFD_READ_INIT(blk[level]);
-  refd_inited = 1;
-  blk[level]->last_accessed = (time_t) 0;		// clear last access
-  Link_GBD(blk[level]);
-  MEM_BARRIER;
-  if (!writing)						// if reading
-  { while (SemOp( SEM_GLOBAL, WR_TO_R));		// drop to read lock
+    ptr = ptr->next;
   }
-unlocked:
-#ifdef MV1_CACHE_IO
-  fprintf(stderr,"%d %20lld R %d\r\n",mypid,monotonic_time(),blk[level]->block);
-  fflush(stderr);
-#endif
+  // The only safe in-place upgrade is an atomic, nonblocking conversion.
+  // On failure the caller still owns READ and must restart the traversal.
+  if (curr_lock != WRITE)
+  { if (!SemTryUpgrade()) return DB_RESTART;
+    upgraded = 1;
+  }
+  // Publish only a fully read buffer, under the exclusive lock.
   file_off = (off_t) blknum - 1;			// block#
   file_off = (file_off * (off_t) systab->vol[volnum-1]->vollab->block_size)
            + (off_t) systab->vol[volnum-1]->vollab->header_bytes;
-  if ( ( volnum-1 ) > 0) 
-  { if ( volnum > MAX_VOL ) return -(ERRZ72+ERRMLAST);	// Must be in range
-    if (partab.vol_fds[volnum-1] == 0)			// if not open
-    { if (systab->vol[volnum-1]->file_name[0] == 0)
-	return -(ERRZ72+ERRMLAST); 			// need a filename
-      i = open( systab->vol[volnum-1]->file_name, O_RDONLY); // Open the volume
-      if (i < 0) return -(errno+ERRMLAST+ERRZLAST);	// Give up on error
-      partab.vol_fds[volnum-1] = i;                   	// make sure fd right
+  if (volnum > 1)
+  { if (systab->vol[volnum-1]->file_name[0] == 0)
+    { if (partab.vol_fds[volnum-1])
+        close(partab.vol_fds[volnum-1]);
+      partab.vol_fds[volnum-1] = 0;
+      s = -(ERRZ72+ERRMLAST);
+      goto read_error;
     }
-    else						// check still there
-    { if (systab->vol[volnum-1]->file_name[0] == 0)
-      { i = close( partab.vol_fds[volnum-1] );		// close the file
-	partab.vol_fds[volnum-1] = 0;			// flag not there
-	return -(ERRZ72+ERRMLAST);			// exit complaining
+    if (partab.vol_fds[volnum-1] == 0)
+    { i = open(systab->vol[volnum-1]->file_name, O_RDONLY);
+      if (i < 0)
+      { s = -(errno+ERRMLAST+ERRZLAST);
+        goto read_error;
       }
+      partab.vol_fds[volnum-1] = i;
     }
   }
-  file_off = lseek( partab.vol_fds[volnum - 1],
-		    file_off, SEEK_SET);		// Seek to blk
-  if (file_off < 1)					// if that failed
-  { mv1_panic("Get_block: lseek() failed!");		// die
+
+  ptr = GetGBDEx();
+  if (!ptr)
+  { if (!upgraded) mv1_panic("GetBlock: insufficient preflight cache space");
+    s = DB_RESTART;
+    goto read_error;
   }
-  i = read(partab.vol_fds[volnum-1], blk[level]->mem,
-	   systab->vol[volnum-1]->vollab->block_size);
-  if (i < 0)						// if read failed
-  { mv1_panic("Get_block: read() failed!");             // die
+  blk[level] = ptr;
+  systab->vol[volnum-1]->stats.phyrd++;
+#ifdef MV1_CACHE_IO
+  fprintf(stderr,"%d %20lld R %u\r\n",mypid,monotonic_time(),blknum);
+  fflush(stderr);
+#endif
+  if (lseek(partab.vol_fds[volnum-1], file_off, SEEK_SET) != file_off ||
+      DB_ReadFull(partab.vol_fds[volnum-1], blk[level]->mem,
+                  systab->vol[volnum-1]->vollab->block_size) < 0)
+  { s = -(errno+ERRMLAST+ERRZLAST);
+    systab->vol[volnum-1]->stats.diskerrors++;
+    Free_GBD(volnum-1, blk[level]);
+    blk[level] = NULL;
+    goto read_error;
   }
+  blk[level]->block = blknum;
+  REFD_READ_INIT(blk[level]);
+  refd_inited = 1;
   REFD_TYPED_INIT(blk[level]);
+  blk[level]->last_accessed = MTIME(0);
+  Link_GBD(blk[level]);
+  goto exit;
+read_error:
+  if (upgraded) SemOp(SEM_GLOBAL, WR_TO_R);
+  return s;
 exit:
   if (LB_FILL == gbd_local_state)			// local buffer fill?
   { LB_AddBlock(blk[level]);				//   add to local buffer
@@ -353,10 +349,11 @@ exit:
   if ((writing) && (RESERVED(blk[level])))	        // if writing
   { Reserve_GBD(blk[level]);                            // reserve it
   }
-  blk[level]->last_accessed = MTIME(0);			// set access time
+  GBD_TOUCH(blk[level]);                              // set access time
   if (!refd_inited)
   { REFD_MARK(blk[level]);
   }
+  if (upgraded) SemOp(SEM_GLOBAL, WR_TO_R);
 exitP:
   MEM_BARRIER;
   Index = LOW_INDEX;					// first one
@@ -370,6 +367,8 @@ exitP:
 
 short GetBlock(u_int blknum,char *file,int line)        // Get block
 {
+  if (LB_ENABLED == gbd_local_state)
+    return GetBlockEx(blknum,file,line);  // only inspect the private snapshot
   Check_BlockNo(volnum-1, blknum,                       // check blknum, die
                 CBN_ALLOCATED | CBN_INRANGE,    
                 "Get_block", file, line, 1);
@@ -475,7 +474,7 @@ void WriteBlock(gbd *gbdptr)				// write GBD
   { systab->vol[volnum-1]->stats.diskerrors++;	        // count an error
     mv1_panic("lseek failed in WriteBlock()!!");        // die on error
   }
-  i = write( dbfd, gbdptr->mem,
+  i = DB_WriteFull( dbfd, gbdptr->mem,
 	 systab->vol[volnum-1]->vollab->block_size);    // write it
   if (i < 0)
   { systab->vol[volnum-1]->stats.diskerrors++;	        // count an error
@@ -557,7 +556,8 @@ start:
     if (0 == ptr->block)  				// if no block
     { // fprintf(stderr,"Get_GBDs(): block == 0\r\n"); fflush(stderr);
       // fprintf(stderr,"Get_GBDs(): before Unlink_GBD\r\n"); fflush(stderr);
-      Unlink_GBD(volnum-1, ptr);                        // unlink ptr
+      if (ptr->hash != -1)
+        Unlink_GBD(volnum-1, ptr);                      // unlink ptr
       // fprintf(stderr,"Get_GBDs(): after Unlink_GBD\r\n"); fflush(stderr);
       Free_GBD(volnum-1, ptr);                          // hook to free
       curr++;						// count this
@@ -611,10 +611,9 @@ gbd* GetGBDEx(void)				        // get a GBD
   time_t now;						// current time
   gbd *ptr;						// loop gbd ptr
   gbd *oldptr;					        // remember last unrefd
-  int pass;
   int avail;                                            // flag available blk
   int num_gbd = systab->vol[volnum-1]->num_gbd;         // local var
-  int oldpos;
+  int oldpos, k;
   u_int oldval;
 
   ASSERT(WRITE == curr_lock);                           // need WRITE lock
@@ -622,9 +621,7 @@ gbd* GetGBDEx(void)				        // get a GBD
 #ifdef MV1_CACHE_DEBUG
   fprintf(stderr,"ENTER GBD\r\n"); fflush(stderr);
 #endif
-  pass    = 0;
   oldval  = (u_int) -1;
-start:
   oldptr = NULL;
   oldpos = -1;
   if (systab->vol[volnum-1]->gbd_hash [GBD_HASH])	// any free?
@@ -647,6 +644,13 @@ start:
   { ptr = &systab->vol[volnum-1]->gbd_head[i];
     if (DIRTY_RESERVED(ptr))                            // skip if reserved
       continue;
+    if (!writing)
+    { // Preserve the current block as well as ancestors: DATA may still
+      // need its original record after crossing to a right sibling.
+      for (k = 0; k <= level; k++)
+        if (blk[k] == ptr) break;
+      if (k <= level) continue;
+    }
     if (0 == ptr->block)  				// no block ?
     { oldptr = ptr;                                     // mark this
       oldpos = i;				        // remember this
@@ -675,24 +679,9 @@ start:
     }
   }							// end for every GBD
 
-  if (NULL == oldptr)
-  { if (writing)				        // SET or KILL
-    { mv1_panic("Get_GBD: Failed to find an available GBD while writing");// die
-    }
-
-    systab->vol[volnum - 1]->stats.gbwait++;            // incr. GBD wait
-    SemOp(SEM_GLOBAL, -curr_lock);			// release current
-    if (pass & 3)
-      SchedYield();                                     // yield
-    else
-      MSleep(GBD_SLEEP);                                // wait
-    pass++;
-    if (pass > GBD_TRIES)				// this is crazy!
-    { mv1_panic("Get_GBD: Can't get a GDB after 60 seconds");
-    }
-    while (SemOp(SEM_GLOBAL, WRITE));			// re-get lock
-    goto start;						// and try again
-  }
+  // The caller must wait for cache room *before* following any
+  // database pointers. Releasing the lock here invalidates those pointers.
+  if (NULL == oldptr) return NULL;
 
   // NB.
   // - oldval can be zero, if we decrement from 1
@@ -720,7 +709,8 @@ unlink_gbd:
   systab->vol[volnum-1]->hash_start = oldpos;
 
   // fprintf(stderr,"Get_GBD(): before Unlink_GBD\r\n"); fflush(stderr);
-  Unlink_GBD(volnum-1, oldptr);                         // unlink oldptr
+  if (oldptr->hash != -1)
+    Unlink_GBD(volnum-1, oldptr);                       // unlink oldptr
   // fprintf(stderr,"Get_GBD(): after Unlink_GBD\r\n"); fflush(stderr);
 
 exit:
@@ -745,6 +735,8 @@ exit:
 
 void Get_GBD(void)                                      // get a GBD
 { blk[level] = GetGBDEx();				// store where reqd
+  if (!blk[level])
+    mv1_panic("Get_GBD: insufficient cache space under exclusive lock");
 #ifdef MV1_CACHE_DEBUG
   fprintf(stderr,"EXIT GBD\r\n"); fflush(stderr);
 #endif

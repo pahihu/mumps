@@ -74,10 +74,9 @@ struct GBD *DB_ViewGet(int volume, int block)		// return gbd for blk
   level = 0;						// where it goes
   volnum = volume;					// need this
   writing = 0;						// clear this
-  s = SemOp(SEM_GLOBAL, READ);				// write lock
-  if (s < 0)						// check error
-  { return NULL;					// quit if so
-  }
+  s = SemOp(SEM_GLOBAL, WRITE);
+  if (s < 0) return NULL;
+  Get_GBDsEx(1, 1);
   s = GetBlockRaw(block,__FILE__,__LINE__);             // get it
   if (s >= 0)
   { blk[level]->last_accessed = MTIME(0)+86400;		// push last access

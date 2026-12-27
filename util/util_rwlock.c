@@ -218,6 +218,22 @@ short TrySemLock(int sem_num, int numb)
   return s;
 }
 
+int TryGlobalUpgrade(void)
+{
+#ifdef MV1_SHSEM
+# ifdef MV1_CKIT
+  // No atomic upgrade primitive in the CK backend: restart instead.
+  return 0;
+# else
+  return TryUpgradeReader(&systab->glorw[0]);
+# endif
+#else
+  struct sembuf buf = { (u_short)(SEM_GLOBAL + volnum - 1),
+                        (short)(WRITE - READ), SEM_UNDO | IPC_NOWAIT };
+  return Semop(systab->sem_id, &buf, 1) == 0;
+#endif
+}
+
 short SemLock(int sem_num, int numb)
 {
   short s;

@@ -961,7 +961,7 @@ void do_dismount()					// dismount volnum
       { sprintf(msg, "do_daemon: lseek() to start of vol %d failed", vol);
         mv1_panic(msg);
       }
-      i = write( dbfds[vol], systab->vol[vol]->vollab,
+      i = DB_WriteFull( dbfds[vol], systab->vol[vol]->vollab,
               systab->vol[vol]->vollab->header_bytes);  // map/label
       if (i < 0)
       { sprintf(msg, "do_daemon: write() map block of vol %d failed", vol);
@@ -1035,7 +1035,7 @@ void do_dismount()					// dismount volnum
     if (off < 0)
     { do_log("do_dismount: lseek() to start of file failed");
     }
-    i = write( dbfds[vol], 				// write to database
+    i = DB_WriteFull( dbfds[vol], 				// write to database
 	 systab->vol[vol]->vollab, 		        // the map/label block
 	 systab->vol[vol]->vollab->		        // with the clean
 	 header_bytes );				// flag set.
@@ -1085,7 +1085,7 @@ void do_write()						// write GBDs
   { while (SemOp( SEM_GLOBAL, READ));			// take a read lock
   }
   while (TRUE)						// until we break
-  { if (gbdptr->last_accessed == ZOTTED)		// if garbaged
+  { if (GBD_ACCESSED(gbdptr) == ZOTTED)		// if garbaged
     { gbdptr->block = 0;				// just zot the block
       // systab->vol[vol]->stats.eventcnt++;
     }
@@ -1108,7 +1108,7 @@ void do_write()						// write GBDs
         mv1_panic(msg);                                 // die on error
       }
       wrbuf->bkprevno = systab->vol[vol]->vollab->bkprevno;
-      i = write( dbfds[vol], wrbuf,
+      i = DB_WriteFull( dbfds[vol], wrbuf,
 		 systab->vol[vol]->vollab->block_size); // write it
       if (i < 0)
       { systab->vol[vol]->stats.diskerrors++;	        // count an error
@@ -1247,7 +1247,7 @@ int do_zot(int vol,u_int gb)				// zot block
       mv1free(bptr);					// free memory
       return -1;					// return error
     }
-    ret = read( dbfds[vol], bptr,
+    ret = DB_ReadFull( dbfds[vol], bptr,
 	       systab->vol[vol]->vollab->block_size);   // read it
     if (ret < 0)					// if it failed
     { do_log("do_zot: read of block %d:%d failed\n", vol, gb);
@@ -1282,7 +1282,7 @@ int do_zot(int vol,u_int gb)				// zot block
           ret = -1;                                     // flag an error
         }
         else						// looks ok
-        { ret = write( dbfds[vol], systab->vol[vol]->zero_block,
+        { ret = DB_WriteFull( dbfds[vol], systab->vol[vol]->zero_block,
 	     systab->vol[vol]->vollab->block_size);     // write zeroes
           if (ret < 0)					// fail ?
           { do_log("do_zot: zero of block %d:%d failed\n", vol, i);
@@ -1312,7 +1312,7 @@ zotit:
       mv1free(bptr);					// free memory
       return -1;					// return error
     }
-    ret = write( dbfds[vol], systab->vol[vol]->zero_block,
+    ret = DB_WriteFull( dbfds[vol], systab->vol[vol]->zero_block,
 	       systab->vol[vol]->vollab->block_size); // write zeroes
     if (ret < 0)					// if it failed
     { do_log("do_zot: zero of block %d:%d failed\n", vol, gb);
@@ -1668,86 +1668,54 @@ void do_volsync(int vol)
 //
 
 void do_map_write(int vol)
-{ int i, j;					// a handy int
-  int ret;					// for return value
-  int block;					// block position
-  off_t file_off;				// for lseek()
-  u_int dirty_flag;				// map_dirty_flag
-  u_int chunk;					// chunk bitmap
-  char msg[128];				// msg buffer
+{ int i, j;
+  int saved_volnum = volnum;
+  off_t offset;
+  size_t len;
+  u_int chunk;
+  char msg[128];
+  vol_def *v = systab->vol[vol];
 
-  do_mount(vol);                                // mount db file
-  dirty_flag = systab->vol[vol]->map_dirty_flag;
-  if (dirty_flag & VOLLAB_DIRTY)		// check label block
-  { while (SemOp( SEM_GLOBAL, READ));		// take a READ lock
-    file_off = lseek( dbfds[vol], 0, SEEK_SET);	// move to start of file
-    if (file_off < 0)
-    { systab->vol[vol]->stats.diskerrors++;	// count an error
-      sprintf(msg, "do_daemon: lseek() to start of vol %d failed", vol);
-      mv1_panic(msg);
-    }
-    i = write( dbfds[vol], systab->vol[vol]->vollab, SIZEOF_LABEL_BLOCK);
-    if ((i < 0) || (i != SIZEOF_LABEL_BLOCK))
-    { systab->vol[vol]->stats.diskerrors++;	// count an error
-      sprintf(msg, "do_daemon: write() map block of vol %d failed", vol);
-      mv1_panic(msg);
-    }
-    systab->vol[vol]->map_dirty_flag ^= VOLLAB_DIRTY;
-    SemOp( SEM_GLOBAL, -curr_lock);		// release lock
-    dirty_flag ^= VOLLAB_DIRTY;			// clear VOLLAB flag
+  do_mount(vol);
+  volnum = vol + 1;                 // SEM_GLOBAL is per volume on Linux.
+  while (SemOp(SEM_GLOBAL, READ));
+
+  // No allocator/free operation can change the map while it is written.
+  // Never clear a bit based on a snapshot taken before acquiring the lock.
+  if (v->map_dirty_flag & VOLLAB_DIRTY)
+  { if (lseek(dbfds[vol], 0, SEEK_SET) < 0 ||
+        DB_WriteFull(dbfds[vol], v->vollab, SIZEOF_LABEL_BLOCK) < 0)
+      goto disk_error;
   }
-  if (dirty_flag != VOLLAB_DIRTY)		// check map chunks
-  { block = 0;
-    for (i = 0; i < MAX_MAP_CHUNKS; i++)
-    { chunk = systab->vol[vol]->map_chunks[i];	// check bitmap
-      if (0 == chunk)				// skip if empty
-      { block += 32;
-	continue;
-      }
-      while (SemOp( SEM_GLOBAL, READ));		// take a READ lock
-      for (j = 0; j < 32; j++)			// check every bit
-      { if (chunk & 1)				// needs writing ?
-        { file_off = (off_t) SIZEOF_LABEL_BLOCK + // calc. map block offset
-		     block * MAP_CHUNK;
-	  file_off = lseek( dbfds[vol], file_off, SEEK_SET); // move to block
-          if (file_off < 0)
-          { systab->vol[vol]->stats.diskerrors++; // count an error
-            sprintf(msg, "do_daemon: lseek() to map block (%d) of vol %d failed", block, vol);
-            mv1_panic(msg);
-          }
-          ret = write( dbfds[vol], 		// write the map chunk
-		       systab->vol[vol]->map + block * MAP_CHUNK,
-	               MAP_CHUNK);
-  	  if (ret < 0)
-          { systab->vol[vol]->stats.diskerrors++; // count an error
-            sprintf(msg, "do_daemon: write() map block (%d) of vol %d failed", block, vol);
-            mv1_panic(msg);
-          }
-	}
-	block++; chunk >>= 1;
-      }
-      systab->vol[vol]->map_chunks[i] = 0;	// clear map chunk
-      SemOp( SEM_GLOBAL, -curr_lock);		// release lock
+
+  for (i = 0; i < MAX_MAP_CHUNKS; i++)
+  { chunk = v->map_chunks[i];
+    for (j = 0; chunk && j < 32; j++, chunk >>= 1)
+    { if (!(chunk & 1)) continue;
+      offset = SIZEOF_LABEL_BLOCK + (off_t)(32 * i + j) * MAP_CHUNK;
+      if (offset >= v->vollab->header_bytes)
+        goto disk_error;
+      len = v->vollab->header_bytes - offset;
+      if (len > MAP_CHUNK) len = MAP_CHUNK;
+      // The final map chunk may be smaller than MAP_CHUNK. Never write
+      // beyond header_bytes into the global directory/data blocks.
+      if (lseek(dbfds[vol], offset, SEEK_SET) != offset ||
+          DB_WriteFull(dbfds[vol], (char *)v->vollab + offset, len) < 0)
+        goto disk_error;
     }
   }
-/*
-  file_off = lseek( dbfds[vol], 0, SEEK_SET);	// move to start of file
-  if (file_off<0)
-  { systab->vol[vol]->stats.diskerrors++;	// count an error
-    sprintf(msg, "do_daemon: lseek() to start of vol %d failed", vol);
-    mv1_panic(msg);
-  }
-  i = write( dbfds[vol], systab->vol[vol]->vollab,
-	     systab->vol[vol]->vollab->header_bytes);// map/label
-  if (i < 0)
-  { systab->vol[vol]->stats.diskerrors++;	// count an error
-    sprintf(msg, "do_daemon: write() map block of vol %d failed", vol);
-    mv1_panic(msg);
-  }
-*/
-  inter_add(&systab->vol[vol]->map_dirty_flag, -dirty_flag); // alter dirty flag
-  ATOMIC_INCREMENT(systab->vol[vol]->stats.phywt); // count a write
+  bzero(v->map_chunks, sizeof(v->map_chunks));
+  v->map_dirty_flag = 0;
+  ATOMIC_INCREMENT(v->stats.phywt);
   last_map_write[vol] = MTIME(0);
+  SemOp(SEM_GLOBAL, -curr_lock);
+  volnum = saved_volnum;
+  return;
+
+disk_error:
+  v->stats.diskerrors++;
+  snprintf(msg, sizeof(msg), "do_map_write: map write failed for vol %d", vol + 1);
+  mv1_panic(msg);
 }
 
 // vim:ts=8:sw=8:et

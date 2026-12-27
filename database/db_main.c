@@ -186,7 +186,7 @@ int UTIL_TTFind(var_u *src, var_u *dst)                 // find src in tthash[]
     // fprintf(stderr,"TranVAR: ^[%d,%d]%s\r\n",gv.uci, gv.volset, gv.name.var_cu);
     gv.volset = 0;                                      // clear UCI,VOL
     gv.uci = 0;
-    ret = UTIL_TTFindP(&gv, dst);                       // find it
+    ret = UTIL_TTFindP(&gv.name, dst);                       // find it
   }
   return ret;
 }
@@ -195,7 +195,7 @@ const char* UTIL_VarName(mvar *var)
 { int i;
   static char name[MAX_NAME_BYTES+1];
 
-  for (i = 0; var->name.var_cu[i] > 32 &&  i < MAX_NAME_BYTES; i++)
+  for (i = 0; i < MAX_NAME_BYTES && var->name.var_cu[i] > 32; i++)
     name[i] = var->name.var_cu[i];
   name[i] = '\0';
   return &name[0];
@@ -612,6 +612,7 @@ short DB_Data(mvar *var, u_char *buf)	          	// get $DATA()
 
 short DB_DataEx(mvar *var, u_char *buf, cstring *dat)   // get $DATA()
 { short s;						// for returns
+  cstring *original;                                  // record before Locate_next
   int i;						// a handy int
 
   s = Copy2local(var,"DATA");			        // get local copy
@@ -627,6 +628,8 @@ short DB_DataEx(mvar *var, u_char *buf, cstring *dat)   // get $DATA()
   { return DGP_Data(volnum-1, &db_var, buf, dat);
   }
   // fprintf(stderr,"--- S:Get_data\r\n"); fflush(stderr);
+restart:
+  original = NULL;
   s = Get_data(0);					// attempt to get it
   // fprintf(stderr,"--- E:Get_data\r\n"); fflush(stderr);
   i = 1;						// assume data found
@@ -648,18 +651,23 @@ short DB_DataEx(mvar *var, u_char *buf, cstring *dat)   // get $DATA()
     return s;						// and exit
   }
   if ((i) && (dat))                                     // save value if dat
-  { bcopy(record->buf, dat->buf, record->len);          //   present
-    dat->len = record->len;
-  }
+    original = record;                                // protected until unlock
   if ((!db_var.slen) && (!i))				// pointing at 1st
   { Index++;
   }
   if ((i) || (Index > blk[level]->mem->last_idx))	// found or passed end
   { s = Locate_next(keybuf);				// get next record
+    if (s == DB_RESTART)
+    { s = DB_RestartRead();
+      if (s < 0) return s;
+      goto restart;
+    }
     if (s == -ERRM7)					// any more?
-    { if (curr_lock)					// if locked
-      { SemOp( SEM_GLOBAL, -curr_lock);			// release global lock
+    { if (original)
+      { bcopy(original->buf, dat->buf, original->len);
+        dat->len = original->len;
       }
+      if (curr_lock) SemOp(SEM_GLOBAL, -curr_lock);
       return itocstring(buf, i);			// return result
     }
     else if (s < 0)					// error?
@@ -673,6 +681,10 @@ short DB_DataEx(mvar *var, u_char *buf, cstring *dat)   // get $DATA()
        (bcmp(&keybuf[1], db_var.key, db_var.slen) == 0)) || // a descendant?
        (!db_var.slen))
   { i += 10;						// add 10 to result
+  }
+  if (original)
+  { bcopy(original->buf, dat->buf, original->len);
+    dat->len = original->len;
   }
   if (curr_lock)					// if locked
   { SemOp( SEM_GLOBAL, -curr_lock);			// release global lock
@@ -774,7 +786,7 @@ short DB_KillEx(mvar *var, int what)                   	// remove sub-tree
 	if (s == -ERRM7)
 	{ s = 0;
 	}
-        return 0;					// nothing to do
+        return s;					// nothing to do
       }
     }
   }
@@ -823,6 +835,8 @@ short DB_OrderEx(mvar *var, u_char *buf, int dir,       // get next subscript
   }
   last_key = UTIL_Key_Last(&db_var);			// get start of last
   buf[0] = '\0';					// null terminate ret
+  if (dir >= 0) db_var.key[db_var.slen++] = 255;     // force next key once
+restart:
   if (dir < 0)						// if it's backward
   { s = Get_data(-1);			                // get the previous
     if ((s < 0) && (s != -ERRM7))			// check for errors
@@ -846,8 +860,7 @@ short DB_OrderEx(mvar *var, u_char *buf, int dir,       // get next subscript
     record = (cstring *) &chunk->buf[chunk->buf[1]+4];	// point at the dbc
   }							// end backwards
   else							// it's forward
-  { db_var.key[db_var.slen++] = 255;			// force next key
-    s = Get_data(0);			                // try to find that
+  { s = Get_data(0);			                // try to find that
     if (s != -ERRM7)					// MUST be undefined
     { if (curr_lock)					// if locked
       { SemOp( SEM_GLOBAL, -curr_lock);			// release global lock
@@ -863,6 +876,11 @@ short DB_OrderEx(mvar *var, u_char *buf, int dir,       // get next subscript
     }
     if (Index > blk[level]->mem->last_idx)		// no more avbl
     { s = Locate_next(0);				// get next (if there)
+      if (s == DB_RESTART)
+      { s = DB_RestartRead();
+        if (s < 0) return s;
+        goto restart;
+      }
       if (s < 0)					// failed?
       { if (curr_lock)					// if locked
         { SemOp( SEM_GLOBAL, -curr_lock);		// release global lock
@@ -878,12 +896,10 @@ short DB_OrderEx(mvar *var, u_char *buf, int dir,       // get next subscript
                                                         // point at the chunk
 #endif
 
-  if (curr_lock)					// if locked
-  { SemOp( SEM_GLOBAL, -curr_lock);			// release global lock
-  }
   if ((keyptr[0] < (last_key + 1)) ||
       (bcmp(&keyptr[1], db_var.key, last_key)))		// check for past it
-  { return 0;						// done
+  { if (curr_lock) SemOp(SEM_GLOBAL, -curr_lock);
+    return 0;						// done
   }
   i = 0;						// clear flag
   s = UTIL_Key_Extract(&keyptr[last_key+1], buf, &i);	// extract the key
@@ -897,6 +913,7 @@ short DB_OrderEx(mvar *var, u_char *buf, int dir,       // get next subscript
     bcopy(&record->buf[0], &dat->buf[0], record->len);  //   copy it
     dat->len = record->len;
   }
+  if (curr_lock) SemOp(SEM_GLOBAL, -curr_lock);
   return s;						// return result
 }
 
@@ -952,6 +969,7 @@ short DB_QueryEx(mvar *var, u_char *buf, int dir, int flags, cstring *dat)
     if (dir < 0) flags += GLO_PREV;
     return DGP_Query(volnum-1, var, buf, flags, dat);
   }
+restart:
   if (dir < 0)				                // if it's backward
   { if (!db_var.slen)                                   // if not subscripted
     { buf[0] = '\0';                                    // null terminate ret
@@ -1023,6 +1041,11 @@ short DB_QueryEx(mvar *var, u_char *buf, int dir, int flags, cstring *dat)
     }
     if ((Index > blk[level]->mem->last_idx) || (s >= 0)) // want next one
     { s = Locate_next(0);				// point at next
+      if (s == DB_RESTART)
+      { s = DB_RestartRead();
+        if (s < 0) return s;
+        goto restart;
+      }
       if (s < 0)					// not found or error
       { if (curr_lock)					// if locked
         { SemOp( SEM_GLOBAL, -curr_lock);		// release global lock
@@ -1042,14 +1065,12 @@ short DB_QueryEx(mvar *var, u_char *buf, int dir, int flags, cstring *dat)
   keyptr = Build_KeyBuf(Index, &keybuf[0], dat ? KEY_COPY : KEY_NOCOPY);
                                                         // point at the chunk
 #endif
-  if (curr_lock)					// if locked
-  { SemOp( SEM_GLOBAL, -curr_lock);			// release global lock
-  }
   if ((s == -ERRM7) &&                                  // not found
       (keyptr[0] == 0) &&                               // key has no subscript
        db_var.slen &&                                   // original subscript is
       (db_var.key[0] == 0 || db_var.key[0] == 255))     //   empty
   { buf[0] = '\0';
+    if (curr_lock) SemOp(SEM_GLOBAL, -curr_lock);
     return 0;
   }
   if (dat)                                              // dat given
@@ -1062,6 +1083,7 @@ short DB_QueryEx(mvar *var, u_char *buf, int dir, int flags, cstring *dat)
   db_var.name.var_xu = var->name.var_xu;		//      data
   db_var.slen = keyptr[0];				//         to
   bcopy(&keyptr[1], &db_var.key[0], keyptr[0]);		//           db_var
+  if (curr_lock) SemOp(SEM_GLOBAL, -curr_lock);
   if (!(flags & GLO_DOCVT))                             // if no conversion
     return db_var.slen;                                 //   return slen
   return UTIL_String_Mvar(&db_var, buf, 9999);		// convert and return
@@ -1111,6 +1133,7 @@ short DB_QueryD(mvar *var, u_char *buf) 		// get next key
     // NB. DB_QueryD() returns the length of the data!
     return mcopy(&dat.buf[0], buf, dat.len);            // copy data, return len
   }
+restart:
   s = Get_data(0);					// try to find that
   if ((s < 0) && (s != -ERRM7))				// check for errors
   { if (curr_lock)					// if locked
@@ -1135,6 +1158,11 @@ short DB_QueryD(mvar *var, u_char *buf) 		// get next key
 #else
   s = Locate_next(0);				        // point at next
 #endif
+  if (s == DB_RESTART)
+  { s = DB_RestartRead();
+    if (s < 0) return s;
+    goto restart;
+  }
   if (s < 0)						// not found or error
   { if (curr_lock)					// if locked
     { SemOp( SEM_GLOBAL, -curr_lock);			// release global lock
@@ -1212,7 +1240,9 @@ short DB_GetLen( mvar *var, int lock, u_char *buf)	// length of node
     s = DGP_Get(volnum - 1, &db_var, buf);              // get data
   }
   else
-  { s = Get_data(0);					// attempt to get it
+  { // A retained lock spans calls and cannot be dropped for a restart.
+    if (lock == 1 && !curr_lock) wanna_writing = 1;
+    s = Get_data(0);					// attempt to get it
   }
   // fprintf(stderr, "Get_data(): s=%d\r\n", s);
 
@@ -1241,14 +1271,17 @@ short DB_GetLen( mvar *var, int lock, u_char *buf)	// length of node
 int DB_Free(int vol)	                           	// total free blocks
 { short s;						// for funcs
   u_int i;						// loop cnt
+  int saved_volnum = volnum;
   int count = 0;					// blk count
 
   if (systab->vol[vol-1]->local_name[0])                // remote VOL?
     return 0;
 
+  volnum = vol;
   s = SemOp( SEM_GLOBAL, READ);				// lock the globals
   if (s < 0)
-  { return s;						// return any errors
+  { volnum = saved_volnum;
+    return s;						// return any errors
   }
   for (i = 1;						// start at block 1
 	i <= systab->vol[vol-1]->vollab->max_block;  	// while still in map
@@ -1257,6 +1290,7 @@ int DB_Free(int vol)	                           	// total free blocks
 	(((((u_char *)systab->vol[vol-1]->map)[i>>3]) &(1<<(i&7))) == 0);
   }
   SemOp( SEM_GLOBAL, -curr_lock);			// unlock the globals
+  volnum = saved_volnum;
   return count;						// return the count
 }							// end DB_Free
 
@@ -1268,58 +1302,62 @@ int DB_Free(int vol)	                           	// total free blocks
 // Return:   0 or error
 //
 
-short DB_Expand(int vol, u_int vsiz)			// expand it
-{ off_t fptr;						// for lseek
-  off_t fres;						// ditto
-  u_int vexp;						// expand by
-  int i;						// a handy int
-  u_char *p;						// for malloc
-  int dbfd;						// for open
+short DB_Expand(int vol, u_int vsiz)
+{ off_t fptr;
+  u_int vexp;
+  u_char *p = NULL;
+  int dbfd = -1;
+  int saved_volnum = volnum;
+  short s;
+  label_block *label;
 
-  ASSERT(0 <= vol);                                     // valid vol[] index
-  ASSERT(vol < MAX_VOL);
+  if (vol < 0 || vol >= MAX_VOL || !systab->vol[vol]->vollab)
+    return -ERRM26;
 
-  if (vol >= MAX_VOL)				        // within limits?
-  { return (-ERRM26);					// no - error
+  volnum = vol + 1;
+  s = SemOp(SEM_GLOBAL, WRITE);
+  if (s < 0)
+  { volnum = saved_volnum;
+    return s;
   }
-  if (systab->vol[vol]->vollab == NULL)	                // is it mounted?
-  { return (-ERRM26);					// no - error
-  }
-
-  p = mv1malloc(systab->vol[vol]->vollab->block_size);	// get some space
-  if (p == NULL)
-  { return -(ERRMLAST+ERRZLAST+errno);			// die
-  }
-  bzero(p, systab->vol[vol]->vollab->block_size);	// clear it
-  dbfd = open(systab->vol[vol]->file_name, O_RDWR);	// open database r/wr
-  if (dbfd < 0)						// if failed
-  { mv1free(p);						// free memory
-    return -(ERRMLAST+ERRZLAST+errno);			// and die
+  label = systab->vol[vol]->vollab;
+  // Block zero occupies a bitmap bit too. Never grow beyond the
+  // existing allocation bitmap, including the final partial byte.
+  if (vsiz <= label->max_block ||
+      vsiz > MAX_DATABASE_BLKS ||
+      (off_t)vsiz >= (off_t)(label->header_bytes - SIZEOF_LABEL_BLOCK) * 8)
+  { s = -ERRM38;
+    goto done;
   }
 
-  fptr = (off_t)systab->vol[vol]->vollab->max_block;	// start here
-  fptr = (fptr * (off_t) systab->vol[vol]->vollab->block_size)
-	 + (off_t) systab->vol[vol]->vollab->header_bytes;
+  p = mv1malloc(label->block_size);
+  if (p == NULL) goto io_error;
+  bzero(p, label->block_size);
+  dbfd = open(systab->vol[vol]->file_name, O_RDWR);
+  if (dbfd < 0) goto io_error;
+  fptr = (off_t)label->max_block * label->block_size + label->header_bytes;
+  if (lseek(dbfd, fptr, SEEK_SET) != fptr) goto io_error;
+  vexp = vsiz - label->max_block;
+  while (vexp--)
+    if (DB_WriteFull(dbfd, p, label->block_size) < 0) goto io_error;
+  if (close(dbfd) < 0)
+  { dbfd = -1;
+    goto io_error;
+  }
+  dbfd = -1;
+  label->max_block = vsiz;
+  systab->vol[vol]->map_dirty_flag |= VOLLAB_DIRTY;
+  s = 0;
+  goto done;
 
-  fres = lseek( dbfd, fptr, SEEK_SET);			// Seek to eof
-  if (fres != fptr)					// if failed
-  { mv1free(p);						// free memory
-    return -(ERRMLAST+ERRZLAST+errno);			// and die
-  }
-  vexp = vsiz - systab->vol[vol]->vollab->max_block;	// expand by
-  while (vexp)
-  { i = write(dbfd, p, systab->vol[vol]->vollab->block_size);
-    if (i < 0)						// if failed
-    { mv1free(p);					// free memory
-      return -(ERRMLAST+ERRZLAST+errno);		// and die
-    }
-    vexp--;						// count 1
-  }
-  mv1free(p);						// free memory
-  i = close(dbfd);					// close db file
-  systab->vol[vol]->vollab->max_block = vsiz;		// store new size
-  systab->vol[vol]->map_dirty_flag |= VOLLAB_DIRTY;	// say write this
-  return 0;
+io_error:
+  s = -(ERRMLAST+ERRZLAST+errno);
+done:
+  if (dbfd >= 0) close(dbfd);
+  if (p) mv1free(p);
+  SemOp(SEM_GLOBAL, -curr_lock);
+  volnum = saved_volnum;
+  return s;
 }
 
 //-----------------------------------------------------------------------------
@@ -1387,7 +1425,7 @@ int DB_GetFlags(mvar *var)	                       	// Get flags
   { return s;						// exit on error
   }
   s = Get_data(0);					// try to find that
-  if ((s < 0) && (s != -ERRM7))				// check for errors
+  if (s < 0)				// check for errors
   { if (curr_lock)					// if locked
     { SemOp( SEM_GLOBAL, -curr_lock);			// release global lock
     }
@@ -1430,9 +1468,9 @@ int DB_SetFlags(mvar *var, int flags)                  	// Set flags
     { return -(ERRMLAST+ERRZ51);			// for <Control><C>
     }
   }							// end writelock check
-  Get_GBDs(0);						// ensure this many
+  Ensure_GBDs(0);						// ensure this many
   s = Get_data(0);                                      // try to find that
-  if ((s < 0) && (s != -ERRM7))                         // check for errors
+  if (s < 0)                         // check for errors
   { if (curr_lock)					// if locked
     { SemOp( SEM_GLOBAL, -curr_lock);			// release global lock
     }
@@ -1480,6 +1518,10 @@ short DB_Compress(mvar *var, int flags)			// Compress global
   bcopy(&db_var, var, sizeof(mvar));			// copy the data back
   wanna_writing = 1;
   s = Get_data(flags);					// get to level 'flags'
+  if (s < 0 && s != -ERRM7)
+  { if (curr_lock) SemOp(SEM_GLOBAL, -curr_lock);
+    return s;
+  }
   retlevel = level;					// save real level
   if (!level)
   { if (curr_lock) SemOp( SEM_GLOBAL, -curr_lock);	// release curr. lock
@@ -1531,6 +1573,10 @@ short DB_Compress(mvar *var, int flags)			// Compress global
 	}
       }
       return retlevel;					// all done, exit
+    }
+    if (level + 1 >= MAXTREEDEPTH)
+    { SemOp(SEM_GLOBAL, -curr_lock);
+      return -(ERRMLAST+ERRZ61);
     }
     level++;
     s = Get_block(blk[level - 1]->mem->right_ptr);

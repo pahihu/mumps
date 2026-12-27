@@ -71,16 +71,22 @@ short logit(int where,short ret)
 //		iidx, keybuf Index.
 // NOTE: lastused block is NOT used if dir != 0 or writing
 
-short Get_data(int dir)		                        // locate a record
+static short Get_data_once(int dir)		                        // locate a record
 { int i, j;						// a handy int
   short s;						// for function returns
   u_char tmp[2*MAX_NAME_BYTES-1];			// spare string
   gbd *ptr;						// handy pointer
 
-  if (!curr_lock)					// ensure locked
-  { s = SemOp( SEM_GLOBAL, READ);			// take a read lock
-    if (s < 0)						// if we got an error
-    { return logit(1,s);				// return it
+  if (!curr_lock)
+  { if (LB_ENABLED != gbd_local_state &&
+        (writing || wanna_writing || READ == WRITE))
+    { s = SemOp(SEM_GLOBAL, WRITE);
+      if (s < 0) return logit(1,s);
+      Get_GBDsEx(MAXTREEDEPTH + 2, 1);
+    }
+    else
+    { s = SemOp(SEM_GLOBAL, READ);
+      if (s < 0) return logit(1,s);
     }
   }
 
@@ -91,7 +97,7 @@ short Get_data(int dir)		                        // locate a record
   { return logit(21,-(ERRZ91 + ERRMLAST));
   }
   if ((bcmp("$GLOBAL\0", &db_var.name.var_cu[0], 8) == 0) || // if ^$G
-      (dir != 0) ||					// or level or backward
+      (dir != 0) || (!db_var.slen) ||					// or level or backward
       /* NB. we CAN write without journaling */
       (// (systab->vol[volnum - 1]->vollab->journal_available) && // or journaling
        (writing + wanna_writing)))		        // and writing
@@ -116,7 +122,7 @@ short Get_data(int dir)		                        // locate a record
 Found:    if ((X_NE(ptr->mem->global, 
                                 db_var.name.var_xu)) || // wrong global or
 	      (ptr->mem->type != (db_var.uci + 64)) ||	// wrong uci/type or
-	      (ptr->last_accessed <= (time_t) 0))	// not available
+	      (GBD_ACCESSED(ptr) <= (time_t) 0))	// not available
           { break;					// exit the loop
 	  }
 	  if (LB_FILL == gbd_local_state)
@@ -126,13 +132,13 @@ Found:    if ((X_NE(ptr->mem->global,
 	  blk[level] = ptr;				// point at it
 	  s = Locate(&db_var.slen);	                // check for the key
 	  if ((s >= 0) ||				// if found or
-	      ((s = -ERRM7) &&				// not found and
+	      ((s == -ERRM7) &&				// not found and
 	       (Index <= blk[level]->mem->last_idx) &&	// still in block
 	       (Index > LOW_INDEX)))			// not at begining
 	  { ATOMIC_INCREMENT(systab->vol[volnum-1]->stats.lastok);
                                                         // count success
             if (LB_DISABLED == gbd_local_state)
-	      blk[level]->last_accessed = MTIME(0);	// accessed
+	      GBD_TOUCH(blk[level]);	// accessed
             REFD_MARK(blk[level]);
             for (i = 0; i < level; blk[i++] = NULL);	// zot these
 	    if (!s)					// if ok
@@ -189,6 +195,7 @@ Found:    if ((X_NE(ptr->mem->global,
   tmp[i] = '\0';					// null terminate
   tmp[0] = (u_char) i;					// add the count
 
+  partab.jobtab->last_block_flags[volnum - 1] = 0;
   s = Locate(tmp);					// search for it
   if (s < 0)						// failed?
   { return logit(7,s);					// return error
@@ -204,8 +211,7 @@ Found:    if ((X_NE(ptr->mem->global,
 
   if (partab.jobtab->last_block_flags[volnum - 1] > GL_FLAGS)// TEMP      ????
   { partab.jobtab->last_block_flags[volnum - 1] &= GL_FLAGS; // CLEAR UNUSED   ????
-    ((u_int *) record)[1] = 
-           partab.jobtab->last_block_flags[volnum - 1]; // RESET     ????
+    // Do not change the directory record during a read.
   }							//		  ????
 
   level++;						// where we want it
@@ -240,6 +246,8 @@ Found:    if ((X_NE(ptr->mem->global,
     { return logit(12,s);				// yes - return result
     }
     i = *(int *) record;				// get block#
+    if (level + 1 >= MAXTREEDEPTH)
+      return -(ERRMLAST+ERRZ61);
     level++;						// where it goes
     s = Get_block(i);					// get the block
     if (s < 0)						// error?
@@ -267,6 +275,40 @@ Found:    if ((X_NE(ptr->mem->global,
   { s = record->len;					// get the dbc
   }
   return logit(15,s);					// return result
+}
+
+// A failed atomic upgrade must not be followed by a continuation at the
+// old block number, even if it is still allocated. Another job may have
+// changed the directory, split/merged the tree, or reused that block.
+short DB_RestartRead(void)
+{ short s;
+  ASSERT(curr_lock == READ && READ != WRITE && !writing && !wanna_writing);
+  SemOp(SEM_GLOBAL, -curr_lock);
+  memset(blk, 0, sizeof(gbd *) * MAXTREEDEPTH);
+  level = -1;
+  Index = 0;
+  idx = NULL;
+  iidx = NULL;
+  chunk = record = NULL;
+  keybuf[0] = 0;
+  if (LB_FILL == gbd_local_state) LB_Clear();
+
+  s = SemOp(SEM_GLOBAL, WRITE);
+  if (s < 0) return s;
+  // Preflight may itself drop the lock. No tree pointers are live here.
+  Get_GBDsEx(MAXTREEDEPTH + 2, 1);
+  systab->vol[volnum-1]->last_blk_used[MV1_PID] = 0;
+  return 0;
+}
+
+short Get_data(int dir)
+{ short s = Get_data_once(dir);
+  if (s == DB_RESTART)
+  { s = DB_RestartRead();
+    if (s < 0) return s;
+    s = Get_data_once(dir);
+  }
+  return s;
 }
 
 // vim:ts=8:sw=8:et

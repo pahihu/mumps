@@ -123,3 +123,13 @@ api_test: api_test.o libmv1api.a
 clean:
 	rm -f ${OBJS} ${PROG} ${PROG}.core
 	rm -f ${LIBOBJS} libmv1api.a api_test.o api_test
+	rm -f tests/database-io tests/database-lock
+
+# Database regression uses disposable databases (including concurrent jobs).
+.PHONY: test-database
+test-database: ${PROG} libmv1api.a
+	${CC} ${EXTRA} -o tests/database-io tests/database-io.c libmv1api.a ${LIBS}
+	./tests/database-io
+	${CC} ${EXTRA} -o tests/database-lock tests/database-lock.c libmv1api.a ${LIBS}
+	./tests/database-lock
+	python3 tests/database-regression.py

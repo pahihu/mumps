@@ -78,14 +78,13 @@ short DB_UCISet(int volume, int uci, var_u name)	// set uci name
   volnum = volume;					// set this
   writing = 1;						// writing
   level = 0;						// clear this
-  s = SemOp( SEM_GLOBAL, WRITE);			// get write lock
-  if (s < 0)						// on error
-  { return s;						// return it
-  }
+  s = SemOp(SEM_GLOBAL, WRITE);
+  if (s < 0) return s;
   if (systab->vol[volnum-1]->vollab == NULL)		// is it mounted?
   { SemOp( SEM_GLOBAL, -curr_lock);
     return (-ERRM26);					// no - error
   }
+  Ensure_GBDs(1);
   if (!systab->vol[volnum-1]->vollab->uci[uci-1].global)// if no GD
   { s = New_block();					// get a new block
     if (s < 0)						// if failed
@@ -150,10 +149,8 @@ short DB_UCIKill(int volume, int uci)			// kill uci entry
   volnum = volume;					// set this
   writing = 1;						// writing
   level = 0;						// clear this
-  s = SemOp( SEM_GLOBAL, WRITE);			// get write lock
-  if (s < 0)						// on error
-  { return s;						// return it
-  }
+  s = SemOp(SEM_GLOBAL, WRITE);
+  if (s < 0) return s;
   if (systab->vol[volnum-1]->vollab == NULL)		// is it mounted?
   { SemOp( SEM_GLOBAL, -curr_lock);
     return (-ERRM26);					// no - error
@@ -163,6 +160,7 @@ short DB_UCIKill(int volume, int uci)			// kill uci entry
   { SemOp( SEM_GLOBAL, -curr_lock);
     return 0;						// no - just return
   }
+  Ensure_GBDs(1);
   gb = systab->vol[volnum-1]->vollab->uci[uci-1].global;// get global directory
   s = Get_block(gb);					// get the block
   if (s < 0)

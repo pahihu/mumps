@@ -1,0 +1,147 @@
+/* Exercise actual lock bookkeeping and cache-miss conversion. */
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/mman.h>
+#include <sys/sem.h>
+#include <sys/wait.h>
+#include "mumps.h"
+#include "database.h"
+#include "proto.h"
+
+#define NBUF (MAXTREEDEPTH + 4)
+static vol_def vol;
+static label_block label;
+static gbd buffers[NBUF];
+static unsigned char pages[NBUF][4096] __attribute__((aligned(8)));
+static jobtab_t job;
+static u_int last_used;
+static unsigned char map = 15;
+
+#ifndef MV1_SHSEM
+static int test_sem = -1;
+static void remove_sem(void)
+{
+    if (test_sem >= 0) semctl(test_sem, 0, IPC_RMID);
+}
+#endif
+
+int main(void)
+{
+    int ready[2], release[2], status, i;
+    char token = 'x';
+    pid_t child;
+    FILE *disk = tmpfile();
+    unsigned char page[4096] = {0};
+
+    alarm(30); /* a blocking upgrade would deadlock this test */
+    assert(disk);
+    assert(DB_WriteFull(fileno(disk), page, sizeof(page)) == sizeof(page));
+    page[0] = 65;
+    assert(DB_WriteFull(fileno(disk), page, sizeof(page)) == sizeof(page));
+    /* Block 3 is allocated in the bitmap but truncated on disk. */
+    systab = mmap(NULL, sizeof(*systab), PROT_READ | PROT_WRITE,
+                  MAP_SHARED | MAP_ANON, -1, 0);
+    assert(systab != MAP_FAILED);
+    systab->maxjob = 8;
+    systab->numcpu2 = 1;
+    systab->Mtime = 100;
+    systab->jobtab = &job;
+    partab.jobtab = &job;
+    systab->vol[0] = &vol;
+    vol.vollab = &label;
+    vol.map = &map;
+    vol.last_blk_used = &last_used;
+    vol.gbd_head = buffers;
+    vol.num_gbd = NBUF;
+    label.block_size = sizeof(page);
+    label.max_block = 7;
+    volnum = 1;
+    partab.vol_fds[0] = fileno(disk);
+#ifdef MV1_SHSEM
+    RWLockInit(&systab->glorw[0], systab->maxjob);
+#else
+    test_sem = semget(IPC_PRIVATE, SEM_MAX, IPC_CREAT | 0600);
+    assert(test_sem >= 0);
+    atexit(remove_sem);
+    systab->sem_id = test_sem;
+    assert(semctl(test_sem, SEM_GLOBAL, SETVAL, systab->maxjob) == 0);
+#endif
+    assert(SemOp(SEM_GLOBAL, WRITE) == 0);
+    for (i = 0; i < NBUF; i++)
+    {
+        buffers[i].mem = (struct DB_BLOCK *)pages[i];
+        Free_GBD(0, &buffers[i]);
+    }
+    level = 0;
+    assert(Get_block(1) == 0 && curr_lock == WRITE);
+    assert(SemOp(SEM_GLOBAL, -curr_lock) == 0);
+
+    assert(pipe(ready) == 0 && pipe(release) == 0);
+    child = fork();
+    assert(child >= 0);
+    if (!child)
+    {
+        close(ready[0]); close(release[1]);
+        assert(SemOp(SEM_GLOBAL, READ) == 0);
+        assert(write(ready[1], &token, 1) == 1);
+        assert(read(release[0], &token, 1) == 1);
+        assert(SemOp(SEM_GLOBAL, -curr_lock) == 0);
+        _exit(0);
+    }
+    close(ready[1]); close(release[0]);
+    assert(read(ready[0], &token, 1) == 1);
+    /* A second reader can traverse a warm cache with the first still held. */
+    assert(SemOp(SEM_GLOBAL, READ) == 0);
+    assert(Get_block(1) == 0 && curr_lock == READ);
+    assert(!SemTryUpgrade() && curr_lock == READ);
+    level = 1;
+    assert(Get_block(2) == DB_RESTART && curr_lock == READ);
+    assert(vol.gbd_hash[GBD_BUCKET(2)] == NULL ||
+           vol.gbd_hash[GBD_BUCKET(2)]->block != 2);
+    puts("SHARED CACHE HIT AND CONTENDED UPGRADE PASS");
+
+    /* A contended miss cannot continue with the old tree path. */
+    last_used = 1;
+    assert(write(release[1], &token, 1) == 1);
+    assert(DB_RestartRead() == 0 && curr_lock == WRITE);
+    assert(level == -1 && last_used == 0 && !idx && !iidx && !record && !chunk);
+    for (i = 0; i < MAXTREEDEPTH; i++) assert(!blk[i]);
+    assert(SemOp(SEM_GLOBAL, -curr_lock) == 0);
+    assert(waitpid(child, &status, 0) == child && status == 0);
+    close(ready[0]); close(release[1]);
+    puts("CONTENDED RESTART DISCARDS PATH PASS");
+
+#if !defined(MV1_SHSEM) || !defined(MV1_CKIT)
+    assert(SemOp(SEM_GLOBAL, READ) == 0);
+    assert(SemTryUpgrade() && curr_lock == WRITE);
+    assert(SemOp(SEM_GLOBAL, WR_TO_R) == 0 && curr_lock == READ);
+    level = 0;
+    assert(Get_block(2) == 0 && curr_lock == READ);
+    assert(blk[0]->block == 2 && blk[0]->mem->type == 65);
+    level = 1;
+    assert(Get_block(3) < 0 && curr_lock == READ);
+    assert(!blk[1]); /* failed disk read must not publish the buffer */
+    assert(SemOp(SEM_GLOBAL, -curr_lock) == 0);
+    puts("ATOMIC UPGRADE, DOWNGRADE AND READ ERROR PASS");
+
+    /* No reclaimable descriptor: return with READ, do not wait or panic. */
+    assert(SemOp(SEM_GLOBAL, WRITE) == 0);
+    vol.gbd_hash[GBD_HASH] = NULL;
+    for (i = 0; i < NBUF; i++) buffers[i].dirty = GBD_RESERVED;
+    assert(SemOp(SEM_GLOBAL, -curr_lock) == 0);
+    assert(SemOp(SEM_GLOBAL, READ) == 0);
+    level = 0;
+    assert(Get_block(3) == DB_RESTART && curr_lock == READ);
+    assert(SemOp(SEM_GLOBAL, -curr_lock) == 0);
+    puts("CACHE EXHAUSTION UPGRADE RETRY PASS");
+#endif
+#ifndef MV1_SHSEM
+    assert(semctl(test_sem, SEM_GLOBAL, GETVAL) == systab->maxjob);
+#endif
+    fclose(disk);
+    munmap(systab, sizeof(*systab));
+    return 0;
+}
