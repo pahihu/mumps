@@ -813,7 +813,9 @@ restart:
 
   if ((keyptr[0] < (last_key + 1)) ||
       (bcmp(&keyptr[1], db_var.key, last_key)))		// check for past it
-  { if (curr_lock) SemOp(SEM_GLOBAL, -curr_lock);
+  { if (curr_lock)					// if locked
+    { SemOp( SEM_GLOBAL, -curr_lock);			// release global lock
+    }
     return 0;						// done
   }
   i = 0;						// clear flag
@@ -828,7 +830,18 @@ restart:
     bcopy(&record->buf[0], &dat->buf[0], record->len);  //   copy it
     dat->len = record->len;
   }
-  if (curr_lock) SemOp(SEM_GLOBAL, -curr_lock);
+  else if (dat && (dir < 0) && (s >= 0) &&              // backwards we are at
+           (keybuf[0] > last_key + i))                  //   a descendant
+  { bcopy(&keyptr[last_key+1], &db_var.key[last_key], i);// build the node key
+    db_var.slen = last_key + i;
+    if (Get_data(0) >= 0)                               // node has data ?
+    { bcopy(&record->buf[0], &dat->buf[0], record->len);
+      dat->len = record->len;
+    }
+  }
+  if (curr_lock)					// if locked
+  { SemOp( SEM_GLOBAL, -curr_lock);			// release global lock
+  }
   return s;						// return result
 }
 
