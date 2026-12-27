@@ -269,9 +269,17 @@ short Set_data(cstring *data, int has_wrlock)		// set a record
     return s;						// return the error
   }
   if (0 == trysimple)                                   // when not tried a
-  { if ((SHM_GET(shm_vols[volnum - 1]->vollab_ref)->journal_available) && // simple set
+  { u_int gflags = partab.jobtab->last_block_flags[volnum - 1];
+    if ((s == -ERRM7) && (!level))                      // a new global ?
+    { // NB. its flags are not set yet, take the default ones from $GLOBAL
+      chunk = (cstring *) &iidx[idx[LOW_INDEX]];
+      record = (cstring *) &chunk->buf[chunk->buf[1] + 2];
+      Allign_record();
+      gflags = ((u_int *) record)[1];
+    }
+    if ((SHM_GET(shm_vols[volnum - 1]->vollab_ref)->journal_available) && // simple set
         (SHM_GET(shm_vols[volnum - 1]->vollab_ref)->journal_requested) && // not jrned yet
-        (partab.jobtab->last_block_flags[volnum - 1] & GL_JOURNAL)) // journaled
+        (gflags & GL_JOURNAL))                          // journaled
     { jrnrec jj;					// jrn structure
       jj.action = JRN_SET;				// doing set
       jj.uci = db_var.uci;				// copy UCI
