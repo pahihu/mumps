@@ -6,3 +6,5 @@ mumps
 TAGS
 
 /tests/extension-values
+
+/tests/bitvector-benchmark

@@ -155,3 +155,36 @@ parameters, KILL and recreation of the same indexed local.
 For the repeated-key benchmark, run `make benchmark-symbol` to build the
 benchmark and then `./tests/symbol-benchmark hot`. It times two million
 indexed GETs and GET/SET pairs against one hot key in a 30,000-node array.
+
+### Compressed bit-vector operations
+
+The existing $ZBIT encoding is unchanged: one tail-bit count byte,
+literal spans of 1–128 bytes and repeat spans of 2–128 bytes (0x80 is
+a no-op). All operands are still fully validated before use, including
+an unused operand of an empty AND/OR/XOR, truncated suffixes, expansion
+limits and unused tail bits. The runtime now walks validated spans instead
+of expanding whole bit strings. The streaming writer preserves the original
+RLE_Pack canonical encoding, including runs/literals crossing input segment
+boundaries, and rejects output larger than MAX_STR_LEN. Only a compressed
+output buffer and at most one 128-byte transformed literal span are staged.
+BitPack and DzbitlenP are retained for compatibility.
+
+The extension tests compare the encoded result to RLE_Pack and a separate
+byte model, including noncanonical input, two-byte repeat spans, no-ops,
+partial final bytes, unequal lengths, an empty argument, aliased output,
+maximum lengths and malformed trailing data. The interpreter regression
+also runs these functions from a stored compiled routine.
+
+Run `make benchmark-bitvector` for CSV microbenchmarks (nanoseconds/call,
+best of three timed samples after calibration). For an apples-to-apples
+baseline, copy tests/bitvector-benchmark.c to a clean baseline checkout,
+build both with identical flags, then run each on the same host. The six
+patterns cover all-zero, sparse, mixed, pseudorandom literals, short canonical
+three-byte runs and deliberately noncanonical fragmented two-byte repeats.
+Pass a pattern name to the benchmark executable to measure only that pattern. The three validation rows
+measure Dzbitlen, the unchecked RLE_Unpack on known valid data, and the sum
+of those calls. No unchecked decoder is introduced into production paths.
+
+Expect the largest gains for long runs, but shorter strings and pathological
+fragmented streams can cost more to re-encode. These are warm-cache runtime
+microbenchmarks, not database or application throughput measurements.

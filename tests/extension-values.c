@@ -9,6 +9,7 @@
 #include "proto.h"
 #include "symbol.h"
 #include "init.h"
+#include "rle.h"
 
 static cstring a, b, result;
 static unsigned seed = 0x372cd1u;
@@ -89,6 +90,169 @@ static void test_bits(void)
     assert(Dzbitor(result.buf, &b, &a) < 0);
 }
 
+// Compare against the original canonical encoder and an independent
+// uncompressed byte model, including arbitrary valid noncanonical inputs.
+static unsigned char raw_a[MAX_STR_LEN], raw_b[MAX_STR_LEN], raw_r[MAX_STR_LEN];
+static unsigned char packed[2*MAX_STR_LEN+1];
+
+static int raw_bytes(int bits)
+{ return (bits+7)/8; }
+
+static void make_bits(cstring *v, unsigned char *raw, int bits, int mode)
+{
+    int n = raw_bytes(bits), i, j, count, byte, at = 1;
+    for (i = 0; i < n; i += count)
+    {
+        count = mode == 0 ? 1 : 1 + rnd(260);
+        if (count > n-i) count = n-i;
+        byte = rnd(256);
+        for (j = 0; j < count; j++) raw[i+j] = byte;
+    }
+    if (bits & 7) raw[n-1] &= 255 << (8-(bits&7));
+    v->buf[0] = bits & 7;
+    // Use arbitrarily split literal spans, NOPs and legal two-byte runs.
+    if (mode == 2)
+    {
+        for (i = 0; i < n; i += count)
+        {
+            if (rnd(3) == 0) v->buf[at++] = 128;
+            count = 1 + rnd(128);
+            if (count > n-i) count = n-i;
+            for (j = 1; j < count && raw[i+j] == raw[i]; j++);
+            if (j == count && j >= 2 && rnd(2))
+            { v->buf[at++] = 257-count; v->buf[at++] = raw[i]; }
+            else
+            { v->buf[at++] = count-1; memcpy(v->buf+at, raw+i, count); at += count; }
+        }
+        v->buf[at++] = 128;
+    }
+    else at += RLE_Pack(raw, n, v->buf+1);
+    v->len = at;
+}
+
+static void expect_packed(int actual, int bits)
+{
+    int n = raw_bytes(bits), enc;
+    if (bits & 7) raw_r[n-1] &= 255 << (8-(bits&7));
+    enc = RLE_Pack(raw_r, n, packed);
+    if (enc >= MAX_STR_LEN)
+    { assert(actual == -ERRM75); return; }
+    assert(actual == enc+1);
+    result.len = actual;
+    assert(result.buf[0] == (bits&7));
+    assert(!memcmp(result.buf+1, packed, enc));
+    assert(Dzbitlen(&result) == bits);
+}
+
+static void test_bit_segments(void)
+{
+    int t, i, la, lb, n, pos, flag, expected, ob, op, actual, na, nb;
+    for (t = 0; t < 1800; t++)
+    {
+        la = rnd(20000); lb = rnd(20000);
+        if (t < 32) { la = t; lb = 31-t; }
+        make_bits(&a, raw_a, la, t%3);
+        make_bits(&b, raw_b, lb, (t/3)%3);
+        na = raw_bytes(la); nb = raw_bytes(lb);
+        assert(Dzbitlen(&a) == la);
+        expected = 0;
+        for (i = 0; i < la; i++) expected += (raw_a[i/8] >> (7-(i&7))) & 1;
+        assert(Dzbitcount(&a) == expected);
+        for (i = 0; i < 10; i++)
+        {
+            pos = 1 + rnd(la+20); flag = rnd(2);
+            expected = pos <= la ? (raw_a[(pos-1)/8] >> (7-((pos-1)&7))) & 1 : 0;
+            assert(Dzbitget(&a,pos) == expected);
+            for (ob = pos-1; ob < la; ob++)
+                if (((raw_a[ob/8] >> (7-(ob&7))) & 1) == flag) break;
+            assert(Dzbitfind3(&a,flag,pos) == (ob < la ? ob+1 : 0));
+        }
+        for (i = 0; i < na; i++) raw_r[i] = ~raw_a[i];
+        expect_packed(Dzbitnot(result.buf,&a),la);
+        for (op = 0; op < 3; op++)
+        {
+            n = op == 0 ? (la < lb ? la:lb) : (la > lb ? la:lb);
+            for (i = 0; i < raw_bytes(n); i++)
+            {
+                int x = i < na ? raw_a[i] : 0, y = i < nb ? raw_b[i] : 0;
+                raw_r[i] = op == 0 ? x&y : op == 1 ? x|y : x^y;
+            }
+            actual = op == 0 ? Dzbitand(result.buf,&a,&b) :
+                     op == 1 ? Dzbitor(result.buf,&a,&b) : Dzbitxor(result.buf,&a,&b);
+            expect_packed(actual,n);
+        }
+        pos = 1+rnd(la+1200); flag = rnd(2);
+        n = la > pos ? la : pos;
+        memset(raw_r,0,raw_bytes(n)); memcpy(raw_r,raw_a,na);
+        ob = 1 << (7-((pos-1)&7));
+        if (flag) raw_r[(pos-1)/8] |= ob;
+        else raw_r[(pos-1)/8] &= ~ob;
+        expect_packed(Dzbitset(result.buf,&a,pos,flag),n);
+        // Output may alias an input.
+        actual = Dzbitset(a.buf,&a,pos,flag);
+        assert(actual == result.len && !memcmp(a.buf,result.buf,actual));
+    }
+
+    // Maximum valid length, boundary run splits, and a distant SET.
+    n = (MAX_STR_LEN-1)*8;
+    a.len = Dzbitstr(a.buf,0);
+    memset(raw_r,0,MAX_STR_LEN-1); raw_r[MAX_STR_LEN-2] = 1;
+    expect_packed(Dzbitset(result.buf,&a,n,1),n);
+    a = result;
+    assert(Dzbitcount(&a) == 1 && Dzbitfind2(&a,1) == n);
+    assert(Dzbitset(result.buf,&a,n+1,1) == -ERRM75);
+    // The exact maximum encoded length fits; extending by one byte does not.
+    na = 32512; // 254 full literal segments plus the bit-count header
+    for (i = 0; i < na; i++) raw_a[i] = i%251+1;
+    a.buf[0] = 0;
+    a.len = 1+RLE_Pack(raw_a,na,a.buf+1);
+    assert(a.len == MAX_STR_LEN);
+    for (i = 0; i < na; i++) raw_r[i] = ~raw_a[i];
+    expect_packed(Dzbitnot(result.buf,&a),na*8);
+    assert(Dzbitset(result.buf,&a,na*8+1,1) == -ERRM75);
+    // Construct two valid compressed inputs whose XOR is too large to encode.
+    // Each has alternating 128-byte repeat/literal spans; their literals do
+    // not overlap, and the result is incompressible.
+    na = MAX_STR_LEN-1;
+    for (i = 0; i < na; i++)
+    {
+        raw_a[i] = i&128 ? (i%251)+1 : 0;
+        raw_b[i] = i&128 ? 0 : (i%251)+1;
+    }
+    a.buf[0] = b.buf[0] = 0;
+    a.len = 1+RLE_Pack(raw_a,na,a.buf+1);
+    b.len = 1+RLE_Pack(raw_b,na,b.buf+1);
+    assert(a.len > 0 && b.len > 0);
+    assert(Dzbitxor(result.buf,&a,&b) == -ERRM75);
+    assert(Dzbitor(result.buf,&a,&b) == -ERRM75);
+
+    // Every operation must reject malformed suffixes even if its answer
+    // could have been obtained from a preceding valid segment.
+    b.len = Dzbitstr(b.buf,0);
+    for (t = 0; t < 5; t++)
+    {
+        a.buf[0] = 0; a.buf[1] = 129; a.buf[2] = 255;
+        a.len = 4;
+        switch (t)
+        {
+        case 0: a.buf[3] = 127; break; // truncated literal
+        case 1: a.buf[3] = 255; break; // missing repeat value
+        case 2: a.buf[0] = 8; a.len = 3; break; // bad header
+        case 3: a.buf[0] = 1; a.len = 3; break; // nonzero padding
+        default:
+            a.len = 1;
+            for (i = 0; i < 256; i++)
+            { a.buf[a.len++] = 129; a.buf[a.len++] = 0; }
+            break;
+        }
+        assert(Dzbitlen(&a) < 0 && Dzbitcount(&a) < 0);
+        assert(Dzbitget(&a,1) < 0 && Dzbitfind2(&a,1) < 0);
+        assert(Dzbitset(result.buf,&a,1,1) < 0 && Dzbitnot(result.buf,&a) < 0);
+        assert(Dzbitand(result.buf,&b,&a) < 0 && Dzbitand(result.buf,&a,&b) < 0);
+        assert(Dzbitor(result.buf,&b,&a) < 0 && Dzbitxor(result.buf,&a,&b) < 0);
+    }
+}
+
 static void test_lists(void)
 {
     // One-byte length header followed by a truncated body.
@@ -144,6 +308,7 @@ int main(void)
 {
     Bits_Init();
     test_bits();
+    test_bit_segments();
     test_lists();
     test_storage();
     puts("EXTENSION VALUE BOUNDARIES PASS");

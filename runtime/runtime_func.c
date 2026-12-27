@@ -1750,22 +1750,6 @@ short BitPack(u_char *src, short len)
 
 #define MAX_BIT_LEN ((MAX_STR_LEN - 1) * 8)
 
-// $ZBITSTR(len[,ff])
-short Dzbitstr2(u_char *ret, int len, int ff)
-{ if (len < 0) return -(ERRMLAST+ERRZ74);
-  if (len > MAX_BIT_LEN) return -ERRM75;
-  ret[0] = len & 7;
-  if (len == 0) return 1;
-  len = (len + 7) >> 3;
-  memset(ret + 1, ff ? 255 : 0, len);
-  ret[len] &= BitMask[ret[0]];
-  return BitPack(ret, 1 + len);
-}
-
-short Dzbitstr(u_char *ret, int len)
-{ return Dzbitstr2(ret, len, 0);
-}
-
 // Validate encoded size, every RLE segment and the unused tail bits before
 // any decoder touches the output. A cstring can hold at most MAX_STR_LEN bytes.
 int Dzbitlen(cstring *bstr)
@@ -1805,109 +1789,278 @@ int DzbitlenP(cstring *zbstr, cstring *bstr)
   return len;
 }
 
-//***********************************************************************
+// A cursor over validated PackBits segments. A NULL literal denotes a
+// repeated byte. Neither advancing nor skipping a run expands its bytes.
+typedef struct {
+  const u_char *next, *end, *literal;
+  int count, byte;
+} BitReader;
+
+static void BitNext(BitReader *r)
+{ int tag;
+  r->count = 0;
+  while (r->next < r->end)
+  { tag = *r->next++;
+    if (tag == 128) continue;
+    if (tag < 128)
+    { r->count = tag + 1;
+      r->literal = r->next;
+      r->next += r->count;
+    }
+    else
+    { r->count = 257 - tag;
+      r->literal = NULL;
+      r->byte = *r->next++;
+    }
+    return;
+  }
+}
+
+static void BitRead(BitReader *r, const cstring *s)
+{ r->next = s->buf + 1;
+  r->end = s->buf + s->len;
+  r->literal = NULL;
+  r->byte = 0;
+  BitNext(r);
+}
+
+static inline void BitSkip(BitReader *r, int count)
+{ if (r->literal) r->literal += count;
+  r->count -= count;
+  if (!r->count) BitNext(r);
+}
+
+// Streaming equivalent of RLE_Pack: runs of >=3 bytes, capped at 128,
+// otherwise literals capped at 128. Only the encoded result is staged;
+// this also permits the caller's output to alias either input.
+typedef struct {
+  u_char buf[MAX_STR_LEN];
+  int len, literal, count, byte;
+} BitWriter;
+
+static void BitWrite(BitWriter *w, int tail)
+{ w->buf[0] = tail;
+  w->len = 1;
+  w->literal = -1;
+  w->count = 0;
+  w->byte = 0;
+}
+
+// Append literal bytes in bulk, filling any open literal segment first.
+static void BitLiterals(BitWriter *w, const u_char *bytes, int count)
+{ int n;
+  while (count && w->len >= 0)
+  { if (w->literal < 0)
+    { if (w->len >= MAX_STR_LEN) { w->len = -ERRM75; return; }
+      w->literal = w->len++;
+      w->buf[w->literal] = 0;
+      n = 0;
+    }
+    else n = w->buf[w->literal] + 1;
+    if (count < 128 - n) n = count;
+    else n = 128 - n;
+    if (n > MAX_STR_LEN - w->len) { w->len = -ERRM75; return; }
+    memcpy(w->buf + w->len, bytes, n);
+    w->len += n;
+    bytes += n;
+    count -= n;
+    // The header can be zero both for a new segment and for one byte;
+    // derive its value from the actual output position.
+    w->buf[w->literal] = w->len - w->literal - 2;
+    if (w->buf[w->literal] == 127) w->literal = -1;
+  }
+}
+
+static void BitFlush(BitWriter *w)
+{ if (!w->count || w->len < 0) return;
+  if (w->count >= 3)
+  { if (w->len > MAX_STR_LEN - 2) { w->len = -ERRM75; return; }
+    w->buf[w->len++] = 257 - w->count;
+    w->buf[w->len++] = w->byte;
+    w->literal = -1;
+  }
+  else
+  { u_char bytes[2] = { w->byte, w->byte };
+    BitLiterals(w, bytes, w->count);
+  }
+  w->count = 0;
+}
+
+static inline void BitPut(BitWriter *w, int byte, int count)
+{ int n;
+  if (!count || w->len < 0) return;
+  if (w->count && w->byte != byte) BitFlush(w);
+  w->byte = byte;
+  while (count && w->len >= 0)
+  { n = 128 - w->count;
+    if (n > count) n = count;
+    w->count += n;
+    count -= n;
+    if (w->count == 128) BitFlush(w);
+  }
+}
+
+// Process literal spans in bulk. Keep the final equal bytes pending so
+// triples spanning two input segments are encoded just like RLE_Pack.
+static void BitPutBytes(BitWriter *w, const u_char *bytes, int count)
+{ int i = 0, j, k;
+  if (!count || w->len < 0) return;
+  if (w->count)
+  { while (i < count && bytes[i] == w->byte) i++;
+    BitPut(w, w->byte, i);
+    if (i == count) return;
+    BitFlush(w);
+  }
+  while (i < count && w->len >= 0)
+  { j = i;
+    while (j + 2 < count &&
+           !(bytes[j] == bytes[j+1] && bytes[j] == bytes[j+2])) j++;
+    if (j + 2 >= count)
+    { k = count - 1;
+      if (k > i && bytes[k-1] == bytes[k]) k--;
+      BitLiterals(w, bytes + i, k - i);
+      BitPut(w, bytes[k], count - k);
+      return;
+    }
+    BitLiterals(w, bytes + i, j - i);
+    k = j + 3;
+    while (k < count && bytes[k] == bytes[j]) k++;
+    BitPut(w, bytes[j], k - j);
+    if (k < count) BitFlush(w);
+    i = k;
+  }
+}
+
+static inline void BitCopy(BitWriter *w, const BitReader *r, int count)
+{ if (!r->literal) BitPut(w, r->byte, count);
+  else BitPutBytes(w, r->literal, count);
+}
+
+static short BitFinish(BitWriter *w, u_char *ret)
+{ BitFlush(w);
+  if (w->len >= 0) memcpy(ret, w->buf, w->len);
+  return w->len;
+}
+
+// $ZBITSTR(len[,ff])
+short Dzbitstr2(u_char *ret, int len, int ff)
+{ BitWriter w;
+  int byte = ff ? 255 : 0;
+  if (len < 0) return -(ERRMLAST+ERRZ74);
+  if (len > MAX_BIT_LEN) return -ERRM75;
+  BitWrite(&w, len & 7);
+  BitPut(&w, byte, len >> 3);
+  if (len & 7) BitPut(&w, byte & BitMask[len&7], 1);
+  return BitFinish(&w, ret);
+}
+
+short Dzbitstr(u_char *ret, int len)
+{ return Dzbitstr2(ret, len, 0);
+}
+
 // $ZBITCOUNT(bstr)
-//
 int Dzbitcount(cstring *bstr)
-{ int len, count;
-  int byt, lastbyt = 0;
-  RLE rle;
-
-  len = Dzbitlen(bstr);                         // check bit string
-  if (0 > len)
-    return len;
-
-  if (0 == len)                                 // special case
-  { return 0;
+{ int i, count = 0, len = Dzbitlen(bstr);
+  BitReader r;
+  if (len < 0) return len;
+  BitRead(&r, bstr);
+  while (r.count)
+  { if (r.literal)
+      for (i = 0; i < r.count; i++) count += Bits[r.literal[i]].bit1count;
+    else count += r.count * Bits[r.byte].bit1count;
+    BitNext(&r);
   }
-
-  count = 0;                                    // init counter
-  RLE_Init(&rle, &bstr->buf[1], bstr->len - 1);
-  byt = RLE_Next(&rle);
-  while (byt >= 0)
-  { lastbyt = byt;                              // save last byte
-    byt = RLE_Next(&rle);
-    if (byt >= 0)
-      count += Bits[lastbyt].bit1count;         // count 1s
-  }
-  byt = BitMask[bstr->buf[0]] & lastbyt;        // handle
-  count += Bits[byt].bit1count;                 //  trailing bits
-
+  // Validation guarantees that unused tail bits are already zero.
   return count;
 }
 
-//***********************************************************************
 // $ZBITGET(bstr,pos)
-//
-short Dzbitget(cstring *zbstr, int pos)
-{ int len;
-  u_char byt, mask;
-  cstring tmp, *bstr;
-
-  bstr = &tmp;
-  len = DzbitlenP(zbstr, bstr);                 // check bit string
-  if (0 > len)
-    return len;
-  if (1 > pos)
-    return -(ERRMLAST+ERRZ74);                  // invalid arg
-  if (pos-- > len)                              // pos is larger than length
-    return 0;                                   //   assume 0
-  byt  = bstr->buf[1 + (pos >> 3)];             // byte storing the bit
-  mask = 1 << (7 - (pos & 7));                  // bit position mask
-  return byt & mask ? 1 : 0;
-}
-
-//***********************************************************************
-// $ZBITSET(bstr,pos,ff)
-//
-short Dzbitset(u_char *ret, cstring *zbstr, int pos, int ff)
-{ int len;
-  u_char byt, mask;
-  int retlen;
-  cstring tmp, *bstr;
-
-  bstr = &tmp;
-  len = DzbitlenP(zbstr, bstr);                 // check bit string
-  if (0 > len)
-    return len;
-  if (1 > pos)
-    return -(ERRMLAST+ERRZ74);                  // invalid arg
-  if (pos > MAX_BIT_LEN) return -ERRM75;
-  bcopy(&bstr->buf[0], &ret[0], bstr->len);     // copy old to new
-  retlen = bstr->len;
-  if (pos > len)                                // enlarge bitstr
-  { retlen = 1 + ((pos + 7) >> 3);              // calc. new len
-    if (retlen > bstr->len)                     // needs a larger one
-    { if (retlen > MAX_STR_LEN)                 // error, does not fit
-        return -ERRM75;
-      memset(ret + bstr->len, 0, retlen - bstr->len); // clear tail
-    }
-    ret[0] = pos & 7;                           // set trailing bit cnt
-  }
-  byt  = ret[1 + (--pos >> 3)];           	// byte storing bit
-  mask = 1 << (7 - (pos & 7));                  // bit mask
-  byt &= ~mask;                                 // clear bit
-  if (ff) byt |= mask;                          // if 1, then set
-  ret[1 + (pos >> 3)] = byt;                    // write back result
-  return BitPack(ret, (short) retlen);
-}
-
-//***********************************************************************
-// $BZITFIND(bstr,ff[,pos])
-//
-int Dzbitfind3(cstring *zbstr, int ff, int pos)
-{ cstring bstr;
-  int i, byte, len = DzbitlenP(zbstr, &bstr);
+short Dzbitget(cstring *bstr, int pos)
+{ int len = Dzbitlen(bstr), byte, index;
+  BitReader r;
   if (len < 0) return len;
   if (pos < 1) return -(ERRMLAST+ERRZ74);
   if (pos > len) return 0;
-  // Search bytewise, masking both the skipped prefix and unused tail.
-  for (i = (pos-1) >> 3; i < (len+7)/8; i++)
-  { byte = bstr.buf[1+i];
-    if (!ff) byte ^= 255;
-    if (i == (pos-1)/8) byte &= 255 >> ((pos-1)&7);
-    if (i == (len-1)/8) byte &= BitMask[len&7];
-    if (byte) return i*8 + Bits[byte].bit1pos;
+  index = (pos-1) >> 3;
+  BitRead(&r, bstr);
+  while (index >= r.count)
+  { index -= r.count;
+    BitNext(&r);
+  }
+  byte = r.literal ? r.literal[index] : r.byte;
+  return (byte >> (7-((pos-1)&7))) & 1;
+}
+
+// $ZBITSET(bstr,pos,ff)
+short Dzbitset(u_char *ret, cstring *bstr, int pos, int ff)
+{ int len = Dzbitlen(bstr), index, n, byte, mask, offset = 0, changed = 0;
+  BitReader r;
+  BitWriter w;
+  if (len < 0) return len;
+  if (pos < 1) return -(ERRMLAST+ERRZ74);
+  if (pos > MAX_BIT_LEN) return -ERRM75;
+  index = (pos-1) >> 3;
+  mask = 1 << (7-((pos-1)&7));
+  BitWrite(&w, (pos > len ? pos : len) & 7);
+  BitRead(&r, bstr);
+  while (r.count)
+  { n = r.count;
+    if (!changed && index < offset + n)
+    { int prefix = index - offset;
+      BitCopy(&w, &r, prefix);
+      if (prefix) BitSkip(&r, prefix);
+      n -= prefix;
+      byte = r.literal ? *r.literal : r.byte;
+      BitPut(&w, ff ? byte | mask : byte & ~mask, 1);
+      BitSkip(&r, 1);
+      if (n > 1)
+      { BitCopy(&w, &r, n-1);
+        BitSkip(&r, n-1);
+      }
+      changed = 1;
+      offset = index + n;
+    }
+    else
+    { BitCopy(&w, &r, n);
+      BitNext(&r);
+      offset += n;
+    }
+  }
+  if (!changed)
+  { BitPut(&w, 0, index - offset);
+    BitPut(&w, ff ? mask : 0, 1);
+  }
+  return BitFinish(&w, ret);
+}
+
+// $ZBITFIND(bstr,ff[,pos])
+int Dzbitfind3(cstring *bstr, int ff, int pos)
+{ int len = Dzbitlen(bstr), offset = 0, i, byte, invert = ff ? 0 : 255;
+  int first = (pos > 0 ? pos-1 : 0) >> 3;
+  BitReader r;
+  if (len < 0) return len;
+  if (pos < 1) return -(ERRMLAST+ERRZ74);
+  if (pos > len) return 0;
+  BitRead(&r, bstr);
+  while (r.count)
+  { if (offset + r.count > first)
+    { i = first > offset ? first - offset : 0;
+      if (!r.literal && !(r.byte ^ invert))
+      { offset += r.count;
+        BitNext(&r);
+        continue;
+      }
+      for (; i < r.count; i++)
+      { byte = (r.literal ? r.literal[i] : r.byte) ^ invert;
+        if (offset+i == first) byte &= 255 >> ((pos-1)&7);
+        if (byte)
+        { int found = (offset+i)*8 + Bits[byte].bit1pos;
+          return found <= len ? found : 0;
+        }
+      }
+    }
+    offset += r.count;
+    BitNext(&r);
   }
   return 0;
 }
@@ -1916,174 +2069,93 @@ int Dzbitfind2(cstring *bstr, int ff)
 { return Dzbitfind3(bstr, ff, 1);
 }
 
-//***********************************************************************
 // $ZBITNOT(bstr)
-//
-short Dzbitnot(u_char *ret, cstring *zbstr)
-{ int i, len;
-  cstring tmp, *bstr;
-
-  bstr = &tmp;
-  len = DzbitlenP(zbstr, bstr);
+short Dzbitnot(u_char *ret, cstring *bstr)
+{ int len = Dzbitlen(bstr), left, n, i, byte;
+  u_char bytes[128];
+  BitReader r;
+  BitWriter w;
   if (len < 0) return len;
-  if (0 == len)                                 // special case of length zero
-  { ret[0] = 0;                                 //   single zero byte
-    return 1;
-  }
-  bcopy(&bstr->buf[0], &ret[0], bstr->len);     // init result with arg
-
-  for (i = 1; i < bstr->len; i++)               // negate bits
-    ret[i] = ~ret[i];
-  ret[bstr->len - 1] &= BitMask[ret[0]];        // mask trailing byte
-
-  return BitPack(ret, bstr->len);
-}
-
-//***********************************************************************
-// $ZBITAND(bstr1,bstr2)
-//
-short Dzbitand(u_char *ret, cstring *bstr1, cstring *bstr2)
-{ int bitlen, bitlen2;
-  short len;
-  RLE rle1, rle2;
-  int byt1, byt2;
-
-  bitlen = Dzbitlen(bstr1);                     // check bit string 1
-  if (0 > bitlen)
-    return bitlen;
-  bitlen2 = Dzbitlen(bstr2);                    // check bit string 2
-  if (0 > bitlen2)
-    return bitlen2;
-
-  if (!bitlen || !bitlen2) { ret[0] = 0; return 1; }
-  RLE_Init(&rle1, &bstr1->buf[1], bstr1->len - 1);
-  RLE_Init(&rle2, &bstr2->buf[1], bstr2->len - 1);
-  if (bitlen2 < bitlen)                         // result length is smaller of
-  { bitlen = bitlen2;                           //   bit string 1 & bit string 2
-    RLE tmp = rle1;                             // swap RLEs
-    rle1 = rle2; rle2 = tmp;
-  }
-
-  if (0 == bitlen)                              // special case: bitlen = 0
-  { ret[0] = 0;                                 //   single zero byte
-    return 1;
-  }
-
-  len = 1;
-  byt1 = RLE_Next(&rle1); byt2 = RLE_Next(&rle2);
-  while (byt1 >= 0)
-  { ret[len++] = byt1 & byt2;                   // result is bitwise AND of args
-    byt1 = RLE_Next(&rle1); byt2 = RLE_Next(&rle2);
-  }
-
-  ret[0]        = bitlen & 7;                   // set result trailing count
-  ret[len - 1] &= BitMask[ret[0]];              // mask trailing byte
-
-  return BitPack(ret, len);
-}
-
-//***********************************************************************
-// $ZBITOR(bstr1,bstr2)
-//
-short Dzbitor(u_char *ret, cstring *zbstr1, cstring *zbstr2)
-{ int i, bitlen, bitlen2;
-  short len;
-  cstring tmp1, tmp2, *bstr1, *bstr2;
-
-  bstr1 = &tmp1; bstr2 = &tmp2;
-
-  bitlen = DzbitlenP(zbstr1, bstr1);            // check bit string 1
-  if (0 > bitlen)
-    return bitlen;
-  bitlen2 = DzbitlenP(zbstr2, bstr2);
-  if (bitlen2 < 0) return bitlen2;
-  if (0 == bitlen)                              // zbstr1 is empty
-  { memcpy(ret, &zbstr2->buf[0], zbstr2->len);
-    return zbstr2->len;
-  }
-
-  if (0 == bitlen2)                             // zbstr2 is empty
-  { memcpy(ret, &zbstr1->buf[0], zbstr1->len);
-    return zbstr1->len;
-  }
-
-  len    = bstr1->len;
-  if (bitlen2 > bitlen)                         // bit string 1 is shorter
-  { for (i = 1; i < len; i++)
-    { ret[i] = bstr1->buf[i] | bstr2->buf[i];
+  BitRead(&r, bstr);
+  BitWrite(&w, len & 7);
+  // Handle the final byte separately when it contains unused bits.
+  left = len >> 3;
+  while (left)
+  { n = r.count < left ? r.count : left;
+    if (!r.literal) BitPut(&w, r.byte ^ 255, n);
+    else
+    { for (i = 0; i < n; i++) bytes[i] = r.literal[i] ^ 255;
+      BitPutBytes(&w, bytes, n);
     }
-    bcopy(&bstr2->buf[len], &ret[len], bstr2->len - len); // add trailing bits
-    len = bstr2->len;                           //  from bit string2
-    bitlen = bitlen2;                           // result length is the length
-                                                //   of bit string 2
+    left -= n;
+    BitSkip(&r, n);
   }
-  else 
-  { len = bstr2->len;                           // bit string2 is shorter or eq.
-    for (i = 1; i < len; i++)
-      ret[i] = bstr1->buf[i] | bstr2->buf[i];
-    bcopy(&bstr1->buf[len], &ret[len], bstr1->len - len); // add trailing bits
-    len = bstr1->len;                           //  from bit string 1
+  if (len & 7)
+  { byte = r.literal ? *r.literal : r.byte;
+    BitPut(&w, (byte ^ 255) & BitMask[len&7], 1);
   }
-
-  ret[0]        = bitlen & 7;                   // set length
-  ret[len - 1] &= BitMask[ret[0]];              // mask trailing byte
-
-  return BitPack(ret, len);
+  return BitFinish(&w, ret);
 }
 
-//***********************************************************************
-// $ZBITXOR(bstr1,bstr2)
-//
-short Dzbitxor(u_char *ret, cstring *zbstr1, cstring *zbstr2)
-{ int i, bitlen, bitlen2;
-  short len, len2;
-  cstring tmp1, tmp2, *bstr1, *bstr2;
+enum { BIT_AND, BIT_OR, BIT_XOR };
 
-  bstr1 = &tmp1; bstr2 = &tmp2;
+static inline int BitOp(int a, int b, int op)
+{ return op == BIT_AND ? a & b : op == BIT_OR ? a | b : a ^ b;
+}
 
-  bitlen = DzbitlenP(zbstr1, bstr1);            // check bit string
-  if (0 > bitlen)
-    return bitlen;
-  bitlen2 = DzbitlenP(zbstr2, bstr2);
-  if (bitlen2 < 0) return bitlen2;
-  if (0 == bitlen)                              // zbstr1 is empty
-  { memcpy(ret, &zbstr2->buf[0], zbstr2->len);
-    return zbstr2->len;
+// Merge two streams at segment boundaries. Missing bytes are zero for
+// OR/XOR; for AND, stop at the shorter bit length. Literal spans are
+// processed bytewise, repeated spans in one operation.
+static short BitBinary(u_char *ret, cstring *a, cstring *b, int op)
+{ int alen = Dzbitlen(a), blen, len, left, n, i, byte;
+  BitReader x, y;
+  BitWriter w;
+  u_char bytes[128];
+  if (alen < 0) return alen;
+  blen = Dzbitlen(b);
+  if (blen < 0) return blen;
+  len = op == BIT_AND ? (alen < blen ? alen : blen) :
+                        (alen > blen ? alen : blen);
+  BitRead(&x, a);
+  BitRead(&y, b);
+  BitWrite(&w, len & 7);
+  left = len >> 3;
+  while (left)
+  { n = left;
+    if (x.count && x.count < n) n = x.count;
+    if (y.count && y.count < n) n = y.count;
+    if (!x.count) BitCopy(&w, &y, n); // only OR/XOR can reach this
+    else if (!y.count) BitCopy(&w, &x, n);
+    else if (!x.literal && !y.literal)
+      BitPut(&w, BitOp(x.byte, y.byte, op), n);
+    else
+    { for (i = 0; i < n; i++)
+        bytes[i] = BitOp(x.literal ? x.literal[i] : x.byte,
+                         y.literal ? y.literal[i] : y.byte, op);
+      BitPutBytes(&w, bytes, n);
+    }
+    left -= n;
+    if (x.count) BitSkip(&x, n);
+    if (y.count) BitSkip(&y, n);
   }
-
-  if (0 == bitlen2)                             // zbstr2 is empty
-  { memcpy(ret, &zbstr1->buf[0], zbstr1->len);
-    return zbstr1->len;
+  if (len & 7)
+  { byte = BitOp(x.count ? (x.literal ? *x.literal : x.byte) : 0,
+                 y.count ? (y.literal ? *y.literal : y.byte) : 0, op);
+    BitPut(&w, byte & BitMask[len&7], 1);
   }
+  return BitFinish(&w, ret);
+}
 
-  len    = bstr1->len;                          // assume bit string 1 is longer
-  len2   = bstr2->len;
-  if (len2 == len)				// same length
-  { for (i = 1; i < len; i++)
-      ret[i] = bstr1->buf[i] ^ bstr2->buf[i];   // result is bitwise XOR of args
-  }
-  else if (len2 < len)				// bstr2 is shorter
-  { for (i = 1; i < len2; i++)
-      ret[i] = bstr1->buf[i] ^ bstr2->buf[i];
-    for (i = len2; i < len; i++)
-      ret[i] = bstr1->buf[i] ^ 0;
-  }
-  else						// bstr1 is shorter
-  { for (i = 1; i < len; i++)
-      ret[i] = bstr1->buf[i] ^ bstr2->buf[i];
-    for (i = len; i < len2; i++)
-      ret[i] = 0 ^ bstr2->buf[i];
-  }
+short Dzbitand(u_char *ret, cstring *a, cstring *b)
+{ return BitBinary(ret, a, b, BIT_AND);
+}
 
-  if (bitlen2 > bitlen)                         // result length is longer
-  { len = len2;                           	//   bit string 1 & bit string 2
-    bitlen = bitlen2;
-  }
+short Dzbitor(u_char *ret, cstring *a, cstring *b)
+{ return BitBinary(ret, a, b, BIT_OR);
+}
 
-  ret[0]        = bitlen & 7;                   // set result length
-  ret[len - 1] &= BitMask[ret[0]];              // mask trailing byte
-
-  return BitPack(ret, len);
+short Dzbitxor(u_char *ret, cstring *a, cstring *b)
+{ return BitBinary(ret, a, b, BIT_XOR);
 }
 
 //***********************************************************************

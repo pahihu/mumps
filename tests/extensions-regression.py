@@ -140,6 +140,12 @@ def main():
             check('ZZC1 7 W ^zz,":",$ZZF1(8)', '7:8')
             routine("ListTest", ["ListTest", 'Run() S x=$LB(1,2,3) S $LI(x,2,-1)=$LB(4) Q $LL(x)'])
             check('W $$Run^ListTest()', '2')
+            routine("BitTest", ["BitTest",
+                'Run() S a=$ZBITSTR(262128),b=$ZBITSET(a,131073,1)',
+                ' S c=$ZBITNOT(b),d=$ZBITAND(b,c),e=$ZBITOR(b,c),f=$ZBITXOR(e,c)',
+                ' Q $ZBC(d)_":"_$ZBC(e)_":"_$ZBF(f,1)_":"_$ZBG(f,131073)_":"_$ZBL(f)'])
+            check('W $$Run^BitTest()', '0:262128:131073:1:262128')
+
 
             # Increment with concurrent interpreters. SEQ starts at zero
             # and reserves batches; unused IDs may create gaps.
