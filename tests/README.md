@@ -85,3 +85,33 @@ for tree comparisons); encoded keys remain the collation authority.
 Lookup, insertion/replacement and ORDER/QUERY seeks are O(log n);
 prefix deletion of k values is O(log n + k log n), and whole-array
 destruction is O(n) with logarithmic recursion depth.
+
+## Process-local database read snapshots
+
+Enable with `SET ^$SYSTEM("local_buffer_timeout")=100` (milliseconds;
+0 disables, maximum 30000). This is a shared setting, not a per-job
+setting. A job retains at most 16 private 8 KiB buffers (larger database
+blocks use the shared cache). A filled snapshot may return another job's
+old data until its fixed monotonic deadline; it is not a transaction or
+a substitute for M LOCK. It never refreshes its age on a hit. Local
+writes, HANG, LOCK and timeout setting changes discard the snapshot.
+A forked job starts with an empty snapshot.
+On a miss the entire lookup is repeated under normal locking, copying
+only blocks encountered in that single traversal; a lock-upgrade restart
+also discards the incomplete snapshot.
+
+Local hits bypass the shared GBD hash, allocation map and reference
+metadata. They still acquire the real database read lock: the old
+implementation simulated semaphore acquisition while consulting mutable
+shared metadata. A private last-leaf hint retains the fast path without
+mixing old block data with newer shared hints. There is no on-disk format
+or shared structure size change, but the timeout word now contains a
+configuration generation in its upper bits. Restart the environment and
+use matching binaries for all jobs when upgrading.
+
+The regression `python3 tests/database-local-buffer.py` (also included
+in `make test-database`) uses independent processes synchronized through
+stdin to verify actual stale snapshot hits, expiry, config changes,
+read-after-write, increment, HANG/LOCK boundaries, cross-leaf traversal
+with value targets, concurrent tree rebuilds, separate volumes, larger
+blocks and integrity.

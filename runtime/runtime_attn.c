@@ -46,6 +46,7 @@
 #include <errno.h>                              // error stuf
 #include <time.h>                               // for time
 #include "mumps.h"                              // standard includes
+#include "database.h"
 #include "proto.h"                              // standard prototypes
 #include "error.h"				// standard errors
 #include "opcodes.h"				// the op codes
@@ -190,7 +191,8 @@ int ForkIt(int cft)				// Copy File Table True/False
 #endif
 
   if (!i)					// if the child
-  { failed_tty = -1;				// don't attempt to restore
+  { LB_Clear();                                 // child starts without snapshots
+    failed_tty = -1;				// don't attempt to restore
   }						// term settings on exit
 
   if (cft < 0)

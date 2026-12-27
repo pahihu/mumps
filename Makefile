@@ -138,6 +138,7 @@ test-database: ${PROG} libmv1api.a
 	./tests/database-ring scan
 	python3 tests/database-scan.py
 	python3 tests/database-regression.py
+	python3 tests/database-local-buffer.py
 
 # Process-local symbol table regression; no database required for the C test.
 .PHONY: test-symbol

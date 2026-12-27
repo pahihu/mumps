@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>				// for malloc()
 #include <strings.h>                            // for bcopy()
+#include <time.h>
 #include <sys/types.h>				// for types
 #include "mumps.h"
 #include "database.h"
@@ -8,119 +9,152 @@
 #include "proto.h"
 
 
-void LB_CleanUp(void)
-{ if (partab.gbd_local)
-    free(partab.gbd_local);
-  if (partab.gbd_mem)
-    free(partab.gbd_mem);
-  partab.gbd_local = NULL;
-  partab.gbd_mem   = NULL;
+// One snapshot consists exclusively of blocks copied during one real read
+// transaction. Never extend its lifetime on a hit or mix in newer blocks.
+static u_int64 snapshot_start;
+static u_int snapshot_config;
+static gbd *last_leaf;
+static u_int last_flags;
+#define LB_TIMEOUT_MASK 0x7fffU
+#define LB_FAILED (-(ERRZ94 + ERRMLAST))
+
+static u_int LB_Config(void)
+{ return __atomic_load_n(&systab->locbufTO, __ATOMIC_ACQUIRE);
 }
 
-
-void LB_Init(void)
-{ int i;
-
-  partab.gbd_mem   = NULL;
-  partab.gbd_local = NULL;
-
-  partab.gbd_mem = 				// allocate memory
-	(u_char *) malloc(MAX_LOCBUF * MAX_LOCBLK);
-  if (0 == partab.gbd_mem)
-    goto ErrOut;
-  partab.gbd_local = 
-	(struct GBD*) malloc(MAX_LOCBUF * sizeof(struct GBD));
-  if (0 == partab.gbd_local)
-    goto ErrOut;
-
-  partab.gbd_nlocal = 0;			// no local buffers
-  for (i = 0; i < MAX_LOCBUF; i++)		// init GBD structs
-  { partab.gbd_local[i].block = 0;
-    partab.gbd_local[i].mem =
-	(struct DB_BLOCK *) (partab.gbd_mem + i * MAX_LOCBLK);
-  }
-  gbd_local_state = LB_DISABLED;
-  return;
-
-ErrOut:
-  LB_CleanUp();
+u_int LB_Timeout(void)
+{ return LB_Config() & LB_TIMEOUT_MASK;
 }
 
+void LB_SetTimeout(u_int timeout)
+{ u_int old = LB_Config(), updated;
+  // Upper bits are a configuration generation: even off/on between two
+  // reads in another job invalidates that job's previous snapshot.
+  do {
+    updated = ((old & ~LB_TIMEOUT_MASK) + LB_TIMEOUT_MASK + 1U) | timeout;
+  } while (!__atomic_compare_exchange_n(&systab->locbufTO, &old, updated,
+                                        0, __ATOMIC_RELEASE, __ATOMIC_RELAXED));
+  LB_Clear();
+}
+
+static u_int64 LB_Now(void)
+{ struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts)) return 0;
+  return (u_int64)ts.tv_sec * 1000000000ULL + ts.tv_nsec;
+}
 
 void LB_Clear(void)
 { partab.gbd_nlocal = 0;
+  snapshot_start = 0;
+  last_leaf = NULL;
 }
 
+void LB_CleanUp(void)
+{ free(partab.gbd_local);
+  free(partab.gbd_mem);
+  partab.gbd_local = NULL;
+  partab.gbd_mem = NULL;
+  LB_Clear();
+  gbd_local_state = LB_DISABLED;
+}
 
-gbd* LB_GetBlock(u_int blknum)
-{ usec_t now;
-  gbd *ptr;
-  int i;
-  u_char vol;
-
-  if (0 == partab.gbd_local)			// no local buffer?
-    return 0;					//   just return
-
-  // fprintf(stderr,"LB_GetBlock(%u)\r\n",blknum); fflush(stderr);
-  ptr = 0;
-  vol = volnum - 1;
-  now = UTIL_GetMicroSec() >> 10;		// ~ millisec timestamp
-  for (i = 0; i < partab.gbd_nlocal; i++)	// check each local buffer
-  { ptr = &partab.gbd_local[i];			// point to local GBD
-    if ((vol == ptr->vol) &&			// volumes match?
-        (blknum == ptr->block))			//   AND block numbers match?
-    { if (now < ptr->last_accessed)		// not expired yet?
-      { return ptr;				//   return it
-      }
-      break;					// expired, finished
-    }
+void LB_Init(void)
+{ int i;
+  LB_CleanUp();
+  partab.gbd_mem = malloc(MAX_LOCBUF * MAX_LOCBLK);
+  partab.gbd_local = calloc(MAX_LOCBUF, sizeof(gbd));
+  if (!partab.gbd_mem || !partab.gbd_local)
+  { LB_CleanUp();
+    return;
   }
-  LB_Clear();					// clear local buffers
-  return NULL;					// return
+  for (i = 0; i < MAX_LOCBUF; i++)
+    partab.gbd_local[i].mem =
+      (struct DB_BLOCK *)(partab.gbd_mem + i * MAX_LOCBLK);
 }
 
+gbd *LB_GetBlock(u_int blknum)
+{ int i;
+  for (i = 0; i < partab.gbd_nlocal; i++)
+  { gbd *ptr = &partab.gbd_local[i];
+    if (ptr->vol == volnum - 1 && ptr->block == blknum)
+      return ptr;
+  }
+  // The caller may still have pointers into this snapshot. Only the wrapper
+  // discards it, after the failed operation has unwound and unlocked.
+  return NULL;
+}
+
+// Unlike last_blk_used in shared memory, this hint always refers to the
+// same private snapshot, and carries the directory flags of that lookup.
+gbd *LB_LastLeaf(void)
+{ if (last_leaf && last_leaf->vol == volnum - 1 &&
+      last_leaf->mem->type == db_var.uci + 64 &&
+      !X_NE(last_leaf->mem->global, db_var.name.var_xu))
+  { partab.jobtab->last_block_flags[volnum - 1] = last_flags;
+    return last_leaf;
+  }
+  return NULL;
+}
+
+void LB_RememberLeaf(u_int block)
+{ last_leaf = LB_GetBlock(block);
+  last_flags = partab.jobtab->last_block_flags[volnum - 1];
+}
 
 void LB_AddBlock(gbd *ptr)
-{ usec_t now;					// timestamp
-  int i;					// handy int
-  int block_size;				// block size
-
-  if (0 == partab.gbd_local)			// no local buffer?
-    return;					//   just return
-
-  block_size = systab->vol[volnum-1]->vollab->block_size;
-  if (block_size > MAX_LOCBLK)			// if block size is over
-    return;					//   don't add
-
-  i = partab.gbd_nlocal;
-  if (i == MAX_LOCBUF)				// if local buffer is full
-    return;					//   just return
-
-  // fprintf(stderr,"LB_AddBlock(%u)\r\n",ptr->block); fflush(stderr);
-
-  now = UTIL_GetMicroSec() >> 10;		// ~ millisec timestamp
-  partab.gbd_local[i].block = ptr->block;	// copy block no.
-  bcopy(ptr->mem, partab.gbd_local[i].mem, block_size); // memory
-  partab.gbd_local[i].dirty = 0;		// it is clean
-  partab.gbd_local[i].last_accessed =		// set up expiration time
-	now + systab->locbufTO;
-  partab.gbd_local[i].refd = 1;			// it is referenced
-  partab.gbd_local[i].vol = ptr->vol;		// set vol[] index
-  partab.gbd_nlocal++;				// incr. local buffer no.
+{ int i, size;
+  if (!partab.gbd_local || LB_Config() != snapshot_config)
+    return;
+  ASSERT(curr_lock == READ || curr_lock == WRITE);
+  size = systab->vol[volnum-1]->vollab->block_size;
+  if (size > MAX_LOCBLK || partab.gbd_nlocal == MAX_LOCBUF)
+    return;
+  if (LB_GetBlock(ptr->block)) return;
+  if (!partab.gbd_nlocal)
+    snapshot_start = LB_Now();
+  if (!snapshot_start) return;
+  i = partab.gbd_nlocal++;
+  partab.gbd_local[i].block = ptr->block;
+  bcopy(ptr->mem, partab.gbd_local[i].mem, size);
+  partab.gbd_local[i].dirty = NULL;
+  partab.gbd_local[i].last_accessed = 1;
+  partab.gbd_local[i].refd = 1;
+  partab.gbd_local[i].vol = volnum - 1;
 }
 
-#define LB_FAILED (-(ERRZ94 + ERRMLAST))
+int LB_Valid(void)
+{ u_int64 now = LB_Now();
+  return partab.gbd_nlocal && LB_Config() == snapshot_config &&
+         now && now >= snapshot_start &&
+         now - snapshot_start <
+           (u_int64)(snapshot_config & LB_TIMEOUT_MASK) * 1000000ULL;
+}
+
+static void LB_Begin(void)
+{ u_int config = LB_Config();
+  gbd_local_state = LB_DISABLED;
+  if (!partab.gbd_local || !(config & LB_TIMEOUT_MASK))
+  { LB_Clear();
+    return;
+  }
+  if (config != snapshot_config) LB_Clear();
+  snapshot_config = config;
+  gbd_local_state = partab.gbd_nlocal ? LB_ENABLED : LB_FILL;
+}
+
+// Retry at most once; a cache miss is not a database error.  The normal
+// traversal owns real locks, including on the private-cache path.
 #define LB_WRAP(fn) \
 { short s; \
-\
-  gbd_local_state = systab->locbufTO ? LB_ENABLED : LB_DISABLED; \
-Restart: \
+  LB_Begin(); \
   s = fn; \
-  if (LB_FAILED == s) \
-  { gbd_local_state = LB_FILL; \
-    /* systab->vol[volnum-1]->stats.eventcnt++; */ \
-    goto Restart; \
+  if (gbd_local_state == LB_ENABLED && s == LB_FAILED) \
+  { LB_Clear(); \
+    snapshot_config = LB_Config(); \
+    gbd_local_state = (snapshot_config & LB_TIMEOUT_MASK) ? LB_FILL : LB_DISABLED; \
+    s = fn; \
   } \
+  if ((s < 0 && s != -ERRM7) || LB_Config() != snapshot_config) LB_Clear(); \
   gbd_local_state = LB_DISABLED; \
   return s; \
 }
@@ -129,7 +163,12 @@ short LDB_Get(mvar *var, u_char *buf)
 LB_WRAP(DB_Get(var,buf))
 
 short LDB_GetEx(mvar *var, u_char *buf, int wrlock, int old_stat)
-LB_WRAP(DB_GetEx(var,buf,wrlock,old_stat))
+{ if (wrlock)
+  { LB_Clear();
+    return DB_GetEx(var,buf,wrlock,old_stat);
+  }
+  return LDB_Get(var,buf);
+}
 
 short LDB_Data(mvar *var, u_char *buf)
 LB_WRAP(DB_Data(var,buf))

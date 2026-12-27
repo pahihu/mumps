@@ -72,7 +72,7 @@ short logit(int where,short ret)
 // NOTE: lastused block is NOT used if dir != 0 or writing
 
 static short Get_data_once(int dir)		                        // locate a record
-{ int i, j;						// a handy int
+{ int i;						// a handy int
   short s;						// for function returns
   u_char tmp[2*MAX_NAME_BYTES-1];			// spare string
   gbd *ptr;						// handy pointer
@@ -96,7 +96,35 @@ static short Get_data_once(int dir)		                        // locate a record
   if (systab->vol[db_var.volset-1]->local_name[0])      // remote VOL?
   { return logit(21,-(ERRZ91 + ERRMLAST));
   }
-  if ((bcmp("$GLOBAL\0", &db_var.name.var_cu[0], 8) == 0) || // if ^$G
+  // Check the deadline after acquiring the real read lock; a waiting job
+  // must not use a snapshot which expired while it was waiting.
+  if (gbd_local_state == LB_ENABLED && !LB_Valid())
+    return -(ERRZ94 + ERRMLAST);
+  // A local snapshot starts at the directory or its private leaf hint,
+  // never at a live allocation bitmap/last-used hint of a newer tree.
+  if (gbd_local_state != LB_DISABLED &&
+      systab->vol[volnum-1]->last_blk_used[MV1_PID])
+    systab->vol[volnum-1]->last_blk_used[MV1_PID] = 0;
+  if (gbd_local_state == LB_ENABLED && dir == 0 && db_var.slen &&
+      bcmp("$GLOBAL\0", &db_var.name.var_cu[0], 8))
+  { ptr = LB_LastLeaf();
+    if (ptr)
+    { ATOMIC_INCREMENT(systab->vol[volnum-1]->stats.lasttry);
+      level = LAST_USED_LEVEL;
+      blk[level] = ptr;
+      s = Locate(&db_var.slen);
+      if (s >= 0 ||
+          (s == -ERRM7 && Index <= ptr->mem->last_idx && Index > LOW_INDEX))
+      { ATOMIC_INCREMENT(systab->vol[volnum-1]->stats.lastok);
+        for (i = 0; i < level; i++) blk[i] = NULL;
+        return s < 0 ? s : record->len;
+      }
+      blk[level] = NULL;
+      level = 0;
+    }
+  }
+  if ((gbd_local_state != LB_DISABLED) ||
+      (bcmp("$GLOBAL\0", &db_var.name.var_cu[0], 8) == 0) || // if ^$G
       (dir != 0) || (!db_var.slen) ||					// or level or backward
       /* NB. we CAN write without journaling */
       (// (systab->vol[volnum - 1]->vollab->journal_available) && // or journaling
@@ -109,25 +137,16 @@ static short Get_data_once(int dir)		                        // locate a record
         ((((u_char *)systab->vol[volnum-1]->map)[i>>3]) &(1<<(i&7))))
 							// still allocated ?
     { ATOMIC_INCREMENT(systab->vol[volnum-1]->stats.lasttry); // count a try
-      if (LB_ENABLED == gbd_local_state)
-      { ptr = LB_GetBlock(i);
-        if (NULL == ptr)
-          return -(ERRZ94 + ERRMLAST);
-        goto Found;
-      }
       ptr = systab->vol[volnum-1]->gbd_hash[GBD_BUCKET(i)]; // get listhead
       while (ptr != NULL)				// for each in list
       { if (ptr->block == i)				// found it
         { //if ((ptr->mem->global != db_var.name.var_qu) || // wrong global or
-Found:    if ((X_NE(ptr->mem->global, 
+          if ((X_NE(ptr->mem->global,
                                 db_var.name.var_xu)) || // wrong global or
 	      (ptr->mem->type != (db_var.uci + 64)) ||	// wrong uci/type or
 	      (GBD_ACCESSED(ptr) <= (time_t) 0))	// not available
           { break;					// exit the loop
 	  }
-	  if (LB_FILL == gbd_local_state)
-          { LB_AddBlock(ptr);
-          }
 	  level = LAST_USED_LEVEL;			// use this level
 	  blk[level] = ptr;				// point at it
 	  s = Locate(&db_var.slen);	                // check for the key
@@ -137,10 +156,9 @@ Found:    if ((X_NE(ptr->mem->global,
 	       (Index > LOW_INDEX)))			// not at begining
 	  { ATOMIC_INCREMENT(systab->vol[volnum-1]->stats.lastok);
                                                         // count success
-            if (LB_DISABLED == gbd_local_state)
-	      GBD_TOUCH(blk[level]);	// accessed
+	    GBD_TOUCH(blk[level]);	// accessed
             REFD_MARK(blk[level]);
-            if (db_cache_scan && LB_DISABLED == gbd_local_state)
+            if (db_cache_scan)
               DB_CacheRingTouch(blk[level]);
             for (i = 0; i < level; blk[i++] = NULL);	// zot these
 	    if (!s)					// if ok
@@ -262,7 +280,9 @@ Found:    if ((X_NE(ptr->mem->global,
   { return logit(14,-(ERRMLAST+ERRZ61));		// database stuffed
   }
   s = Locate(&db_var.slen);				// locate key in data
-  if (dir < 1)					        // if not a pointer
+  if (dir < 1 && gbd_local_state != LB_DISABLED)
+    LB_RememberLeaf(i);
+  if (dir < 1 && gbd_local_state == LB_DISABLED)					        // if not a pointer
   { systab->vol[volnum - 1]->last_blk_used[MV1_PID] = i;// set last used
     systab->vol[volnum - 1]->last_idx_used[MV1_PID] = Index;
   }

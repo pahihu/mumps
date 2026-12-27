@@ -302,6 +302,11 @@ short Kill_data_ex(int what);				// remove tree,selective
 // File: database/db_locbuf.c
 void LB_Init(void);					// init local buffers
 void LB_CleanUp(void);					// release local buffers
+int LB_Valid(void);
+gbd *LB_LastLeaf(void);
+void LB_RememberLeaf(u_int block);
+u_int LB_Timeout(void);
+void LB_SetTimeout(u_int timeout);
 void LB_Clear(void);					// clear local buffers
 gbd *LB_GetBlock(u_int blknum);				// get local block
 void LB_AddBlock(gbd *ptr);				// add GBD to local buf.

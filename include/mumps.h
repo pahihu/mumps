@@ -678,7 +678,7 @@ typedef struct __ALIGNED__ SYSTAB              // system tables
   int bkptyp;					// backup type
   // values: 0 - FULL, 1 - CUMULATIVE, 2 - SERIAL
   char rstfile[VOL_FILENAME_MAX];		// file to restore
-  u_int locbufTO;				// local buffer timeout
+  u_int locbufTO;				// timeout (low 15 bits), generation
 } systab_struct;                                // end of systab
                                                 // Followed by jobtab.
 						// sizeof(systab_struct) = 256

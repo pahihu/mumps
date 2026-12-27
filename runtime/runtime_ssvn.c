@@ -461,8 +461,7 @@ short SS_Get(mvar *var, u_char *buf)            // get ssvn data
       }
       if ((nsubs == 1) &&
 	  (strncasecmp( (char *) subs[0]->buf, "local_buffer_timeout\0", 21) == 0))
-      { return itocstring(buf,
-      	       (systab->locbufTO)); 		// return the value
+      { return itocstring(buf, LB_Timeout());
       }
       if (strncasecmp( (char *) subs[0]->buf, "vol\0", 4) == 0)
       { i = cstringtoi(subs[1]) - 1;		// make an int of vol#
@@ -880,7 +879,7 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
 	  (strncasecmp( (char *) subs[0]->buf, "local_buffer_timeout\0", 21) == 0))
       { j = cstringtoi(data);
 	if ((j < 0) || (j > 30000)) return -ERRM28;
-        systab->locbufTO = j;
+        LB_SetTimeout(j);
 	return 0;				// and exit
       }
 

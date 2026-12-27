@@ -323,7 +323,8 @@ short DB_GetEx(mvar *var, 				// get global data
   }
 
   if (wrlock)
-  { writing = 1;
+  { LB_Clear();
+    writing = 1;
     while (systab->vol[volnum - 1]->writelock ||	// check for write lock
            systab->delaywt)                             //   or delay WRITEs
     { i = Sleep(5);					// wait a bit
@@ -534,6 +535,7 @@ short DB_SetEx(mvar *var, cstring *data, int has_wrlock)// set global data
 { short s;						// for returns
   int i;						// a handy int
 
+  LB_Clear();
   if (!has_wrlock)                                      // no wrlock ?
   { s = Copy2local(var,"SET");			        //   get local copy
     if (s < 0)
@@ -714,6 +716,7 @@ short DB_KillEx(mvar *var, int what)                   	// remove sub-tree
 { short s;						// for returns
   u_char buf[16];
 
+  LB_Clear();
   s = Copy2local(var,"KILL");			        // get local copy
   if (s < 0)
   { return s;						// exit on error

@@ -439,7 +439,8 @@ static short GetBlockEx(u_int blknum,char *file,int line)      // Get block
 
   ATOMIC_INCREMENT(systab->vol[volnum-1]->stats.logrd);
   if (LB_ENABLED == gbd_local_state)
-  { ptr = LB_GetBlock(blknum);
+  { ASSERT((curr_lock == READ || curr_lock == WRITE) && !writing && !wanna_writing);
+    ptr = LB_GetBlock(blknum);
     if (NULL == ptr)
       return -(ERRZ94 + ERRMLAST);
     blk[level] = ptr;

@@ -2907,6 +2907,7 @@ short run(long savasp, long savssp)		// run compiled code
 	break;
 
       case CMLCKU:				// un LOCK all
+        LB_Clear();
 	partab.jobtab->commands++;		// count a command
 	LCK_Remove(0);				// doit
 	break;					// and exit

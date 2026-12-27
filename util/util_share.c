@@ -221,11 +221,11 @@ short SemOpEx(int sem_num, int numb,
     mv1_panic(msg);
   }
   
-  if ((SEM_GLOBAL == sem_num) &&		// GLOBAL lock?
-      (LB_ENABLED == gbd_local_state))		//   AND local buffer enabled?
-  { curr_lock += numb;				// adjust curr_lock
-    return 0;					// do nothing, read local data
-  }
+  // Ordinary exclusive operations can change blocks, including VIEW,
+  // metadata and writes through the API. Do not retain our old snapshot.
+  if (sem_num == SEM_GLOBAL && numb == WRITE &&
+      gbd_local_state == LB_DISABLED)
+    LB_Clear();
 
   for (i = 0; i < 5; i++)                       // try this many times
   { if (0 == i)                                 // first iteration ?
