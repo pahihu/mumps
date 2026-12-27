@@ -615,6 +615,11 @@ void do_netdaemon(void)
       // fprintf(stderr,"GLB=[%s]\n", &db_var.name.var_cu[0]); fflush(stderr);
       if (s < 0) goto Error;
       req.data.buf[req.data.len] = old;
+      if ((var.uci != UCI_IS_LOCALVAR) &&               // a global without
+          ((0 == var.volset) || (0 == var.uci)))        //   VOL or UCI ?
+      { s = -ERRM26;                                    // reject, don't die
+        goto Error;
+      }
       varptr = &var;
     }
     if (req.header.code <= DGP_ZDAL)

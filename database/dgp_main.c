@@ -6,6 +6,7 @@
 #include "mumps.h"
 #include "proto.h"
 #include "dgp_database.h"
+#include <string.h>
 #include "dgp.h"
 
 
@@ -193,6 +194,55 @@ short DGP_UnLock(int vol, int job)
 }
 
 
+// Build the target name of a replica TRANTAB entry. The replica needs both
+// UCI and VOL, so take whatever the target omits from the source variable.
+static
+short DGP_TargetName(mvar *var, ttentry *elt, cstring *varstr)
+{ mvar env;                                     // source UCI,VOL only
+  u_char src[64];                               // ^["UCI","VOL"]NAME
+  u_char *end;                                  // closing bracket
+  u_char *to = &elt->to_var[0];                 // target name
+  int len = elt->to_var_len;                    // and its length
+  int n = 0;                                    // bytes in result
+  short s;                                      // for functions
+
+  env = *var;
+  env.slen = 0;
+  s = UTIL_String_Mvar(&env, &src[0], 0);
+  if (s < 0) return s;
+  end = (u_char *) strchr((char *) src, ']');
+  if ((len < 2) || (to[0] != '^') || (NULL == end))
+  { bcopy(to, &varstr->buf[0], len);
+    varstr->len = len;
+    return 0;
+  }
+  if (to[1] != '[')                             // no environment at all
+  { n = end - src + 1;                          // use the source one
+    bcopy(src, &varstr->buf[0], n);
+    bcopy(&to[1], &varstr->buf[n], len - 1);
+    n += len - 1;
+  }
+  else
+  { u_char *tend = (u_char *) memchr(to, ']', len);
+    u_char *vol = (u_char *) strchr((char *) src, ',');
+    if (tend && vol && (NULL == memchr(to, ',', tend - to))) // UCI only
+    { n = tend - to;
+      bcopy(to, &varstr->buf[0], n);
+      bcopy(vol, &varstr->buf[n], end - vol);   // add ,"VOL"
+      n += end - vol;
+      bcopy(tend, &varstr->buf[n], len - (tend - to));
+      n += len - (tend - to);
+    }
+    else
+    { bcopy(to, &varstr->buf[0], len);
+      n = len;
+    }
+  }
+  varstr->len = n;
+  return 0;
+}
+
+
 short DGP_Translate(trantab *tt, mvar *var, cstring *varstr)
 { int i;                                        // handy int
   short s;                                      // for functions
@@ -201,8 +251,8 @@ short DGP_Translate(trantab *tt, mvar *var, cstring *varstr)
   { s = UTIL_TTFindIdx(tt, var);
     if (s < 0)
     { i = -s; i--;
-      varstr->len = tt->tab[i].to_var_len;
-      bcopy(&tt->tab[i].to_var[0], &varstr->buf[0], varstr->len);
+      s = DGP_TargetName(var, &tt->tab[i], varstr);
+      if (s < 0) return s;
       if (var->slen != 0)                       // if there are subscripts
       { i = UTIL_String_Key( &var->slen, &varstr->buf[varstr->len],
                                 MAX_SUBSCRIPTS); //do the subscripts
