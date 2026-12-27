@@ -164,6 +164,16 @@ start:
     }
   }
 
+  // NB. CleanJob() below may talk to remote VOLs and replicas
+  for (i = 0; i < MAX_VOL; i++)                 // clear DGP socks
+  { partab.dgp_sock[i] = -1;
+  }
+#ifdef MV1_DGP
+  for (i = 0; i < MAX_REPLICAS; i++)
+  { partab.dgp_repl[i] = DGP_REPL_DISCONNECTED;
+  }
+#endif
+
   pid = (int) getpid();				// get process id
   for (i = 0; i < systab->maxjob; i++)		// scan the slots
   { ret = shm_jobs[i].pid;		// get pid
@@ -256,15 +266,9 @@ start:
   partab.varlst = NULL;				// used by compiler
 
   for (i = 0; i < MAX_VOL; i++)			// clear DGP socks
-  { partab.dgp_sock[i] = -1;
-    partab.vol_fds[i] = 0;
+  { partab.vol_fds[i] = 0;
     partab.jnl_fds[i] = 0;
   }
-#ifdef MV1_DGP
-  for (i = 0; i < MAX_REPLICAS; i++)
-  { partab.dgp_repl[i] = DGP_REPL_DISCONNECTED;
-  }
-#endif
 
   partab.vol_fds[0] = dbfd;			// make sure fd is right
   partab.lenseq = 0;				// no SEQUENCE

@@ -178,14 +178,17 @@ short DGP_Connect(int vol)
       remote_label->uci[i].global = ntohl(remote_label->uci[i].global);
     remote_label->txid         = ntohll(remote_label->txid);
   }
-  while (SemOp( SEM_SYS, -systab->maxjob));
+  // NB. only when mounting: CleanJob() reconnects while holding SEM_SYS
   if (SHM_GET(shm_vols[vol]->vollab_ref) == NULL)
-  { // fprintf(stderr,"VOL%d copying vollab\r\n",vol);
-    SHM_SET(shm_vols[vol]->vollab_ref,
-      (label_block *) ((void *) shm_vols[vol]->remote_vollab));
-    bcopy(remote_vollab, SHM_GET(shm_vols[vol]->vollab_ref), SIZEOF_LABEL_BLOCK);
+  { while (SemOp( SEM_SYS, -systab->maxjob));
+    if (SHM_GET(shm_vols[vol]->vollab_ref) == NULL)
+    { // fprintf(stderr,"VOL%d copying vollab\r\n",vol);
+      SHM_SET(shm_vols[vol]->vollab_ref,
+        (label_block *) ((void *) shm_vols[vol]->remote_vollab));
+      bcopy(remote_vollab, SHM_GET(shm_vols[vol]->vollab_ref), SIZEOF_LABEL_BLOCK);
+    }
+    SemOp( SEM_SYS, systab->maxjob);
   }
-  SemOp( SEM_SYS, systab->maxjob);
 
   partab.dgp_sock[vol] = sock;
   partab.dgp_sock_ep[vol] = epid;
@@ -574,7 +577,8 @@ ReSend:
     { wait_start = MTIME(0);				// remember time
       while (systab->dgpRESTART)			// wait
       { if ((MTIME(0) - wait_start) > 2*(DGP_RESTARTTO))//   wait over ?
-        { systab->dgpSTART[MV1_PID] = 0;		//   clear LOCK lost
+        { if (partab.jobtab)
+            systab->dgpSTART[MV1_PID] = 0;		//   clear LOCK lost
           return -(ERRZ87+ERRMLAST);			//   send restart failed
         }
         Sleep(1);
@@ -582,7 +586,7 @@ ReSend:
       }
     }
     MEM_BARRIER;
-    if (systab->dgpSTART[MV1_PID])			// got local START msg?
+    if (partab.jobtab && systab->dgpSTART[MV1_PID])	// got local START msg?
     { // NB. this is due to removed local LOCK
       //     which corresponds to dropped remote LOCK
       //	   due to server restart
