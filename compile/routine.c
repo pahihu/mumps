@@ -651,7 +651,7 @@ int Compile_Routine(mvar *rou, mvar *src, u_char *stack)
   *comp_ptr++ = ENDLIN;				// mark end of routine
   partab.varlst = NULL;				// for localvar()
   //for (num_vars = 0; var_tbl[num_vars].var_qu != 0; num_vars++); // count them
-  for (num_vars = 0; !X_Empty(var_tbl[num_vars].var_xu); num_vars++); // count them
+  for (num_vars = 0; num_vars < 256 && !X_Empty(var_tbl[num_vars].var_xu); num_vars++); // count them
   p = line->buf;				// where we put it now
 
   cptr->len = Vhorolog(cptr->buf);		// get current date/time

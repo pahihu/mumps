@@ -9,6 +9,9 @@
 #include "init.h"
 #include "proto.h"
 #include "error.h"
+#include "compile.h"
+
+extern short ST_Hash(var_u *var);
 
 #define N 1024
 static unsigned char present[N];
@@ -81,6 +84,12 @@ static int check_node(ST_depend *node, ST_depend *parent,
   return left + !node->red;
 }
 
+static int contains_node(ST_depend *node, ST_depend *target)
+{
+  return node && (node == target || contains_node(node->child[0], target) ||
+                  contains_node(node->child[1], target));
+}
+
 static void check_tree(unsigned expected)
 {
   ST_depend *r = root("x");
@@ -88,6 +97,12 @@ static void check_tree(unsigned expected)
   assert(!r || !r->red);
   check_node(r, NULL, NULL, NULL, &count);
   assert(count == expected);
+  {
+    mvar v = var("x", -1, -1);
+    short slot = ST_Locate(&v.name.var_xu);
+    if (slot >= 0 && symtab[slot].data && symtab[slot].data->dep_last)
+      assert(contains_node(r, symtab[slot].data->dep_last));
+  }
 }
 
 static void check_values(void)
@@ -115,6 +130,71 @@ static void check_values(void)
     else assert(ret == -ERRM6);
   }
   assert(ST_QueryD(&v, buf) < 0);
+}
+
+// Model a compiled routine's variable table and per-routine slot cache.
+static void check_indexed(void)
+{
+  struct { rbd header; chr_x names[2]; } routine = {0};
+  do_frame *frame = &job.dostk[job.cur_do];
+  mvar named = var("indexed", -1, -1), indexed = named, sub;
+  short slot, other;
+  int saved_slot;
+  short *slots = mv1malloc(2 * sizeof(short));
+  assert(slots);
+  slots[0] = slots[1] = -1;
+  routine.header.var_tbl = sizeof(rbd);
+  routine.header.num_vars = 2;
+  routine.names[0] = named.name.var_xu;
+  routine.names[1] = var("other", -1, -1).name.var_xu;
+  frame->routine = (u_char *)&routine;
+  frame->symbol = slots;
+  indexed.volset = 1;
+  X_Clear(indexed.name.var_xu);
+  put(&indexed, 1);
+  slot = slots[0];
+  assert(slot >= 0 && symtab[slot].usage == 1);
+  other = ST_LocateIdx(1);
+  assert(other != slot);
+  sub = var("indexed", 7, 8);
+  sub.volset = 1;
+  X_Clear(sub.name.var_xu);
+  put(&sub, 42);
+  assert(symtab[slot].data->dep_last);
+  assert(ST_GetEx(&sub, buf, &saved_slot) == 2 && saved_slot == slot);
+  assert(ST_Get(&sub, buf) == 2 && !strcmp((char *)buf, "42"));
+  // Hide the name hash chain temporarily: all cached data operations must
+  // still work via their slot, without locating the variable by name.
+  {
+    int hash = ST_Hash(&named.name);
+    short head = st_hash[hash];
+    st_hash[hash] = -1;
+    assert(ST_LocateIdx(0) == slot);
+    assert(ST_Get(&indexed, buf) == 1 && buf[0] == '1');
+    assert(ST_Get(&sub, buf) == 2);
+    put(&sub, 123);
+    assert(ST_Get(&sub, buf) == 3 && !strcmp((char *)buf, "123"));
+    assert(ST_Kill(&sub) == 0 && symtab[slot].data->dep_last == NULL);
+    assert(ST_Get(&sub, buf) == -ERRM6);
+    put(&sub, 77);
+    st_hash[hash] = head;
+  }
+  assert(ST_New(1, &named.name) == 0);
+  assert(ST_Get(&sub, buf) == -ERRM6);
+  put(&sub, 99);
+  ST_Restore((ST_newtab *)frame->newtab);
+  assert(ST_Get(&sub, buf) == 2 && !strcmp((char *)buf, "77"));
+  assert(ST_Kill(&indexed) == 0);
+  assert(symtab[slot].data == NULL && ST_LocateIdx(0) == slot);
+  put(&sub, 88);
+  assert(ST_Get(&sub, buf) == 2 && !strcmp((char *)buf, "88"));
+  assert(ST_Kill(&indexed) == 0);
+  assert(symtab[slot].usage == 1);
+  ST_SymDet(2, slots);
+  frame->symbol = NULL;
+  frame->routine = NULL;
+  assert(ST_Storage() == ST_MAX);
+  puts("INDEXED LOCAL SLOTS PASS");
 }
 
 int main(void)
@@ -230,17 +310,24 @@ int main(void)
     short apos = ST_Create(&alias.name.var_xu);
     symtab[apos].data = symtab[xpos].data;
     symtab[apos].data->attach++;
+    {
+      mvar hot = var("x", 0, 0);
+      assert(ST_Get(&hot, buf) >= 0);
+      assert(symtab[xpos].data->dep_last);
+    }
     input.len = 16000;
     memset(input.buf, 'z', input.len);
     input.buf[input.len] = 0;
     assert(ST_Set(&alias, &input) == input.len);
     assert(symtab[apos].data == symtab[xpos].data);
+    assert(symtab[xpos].data->dep_last);
     assert(ST_Get(&v, buf) == 16000);
     alias = var("alias", 0, 0);
     put(&alias, 9999);
     v = var("x", 0, 0);
     assert(ST_Get(&v, buf) == 4 && !strcmp((char *)buf, "9999"));
     assert(ST_Kill(&alias) == 0 && ST_Get(&v, buf) == -ERRM6);
+    assert(symtab[xpos].data->dep_last == NULL);
     check_tree(2 * N - 1);
     // Detach the synthetic alias before freeing the remaining owner.
     --symtab[apos].data->attach;
@@ -253,5 +340,6 @@ int main(void)
   check_tree(0);
   assert(ST_Storage() == ST_MAX);
   puts("LOCAL RED-BLACK TREE PASS");
+  check_indexed();
   return 0;
 }

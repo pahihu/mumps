@@ -7,6 +7,8 @@
 #include "mumps.h"
 #include "init.h"
 #include "proto.h"
+#include "symbol.h"
+#include "compile.h"
 
 static cstring value, key;
 static u_char buf[MAX_STR_LEN + 1];
@@ -67,9 +69,62 @@ static void bench(int n)
   fflush(stdout);
 }
 
+// Stored-routine index and hot subscript: run the identical workload
+// against the baseline and the candidate (no database necessary).
+static void bench_hot(void)
+{
+  static jobtab_t job;
+  struct { rbd header; chr_x name; } routine = {0};
+  mvar v = {0};
+  short *slots = mv1malloc(sizeof(short));
+  int i, slot, saved;
+  const int nodes = 30000, loops = 2000000;
+  clock_t t;
+  double get, getset;
+  if (!slots) exit(1);
+  slots[0] = -1;
+  strcpy((char *)&routine.name, "array");
+  routine.header.var_tbl = sizeof(rbd);
+  routine.header.num_vars = 1;
+  partab.jobtab = &job;
+  job.cur_do = 1;
+  job.dostk[1].routine = (u_char *)&routine;
+  job.dostk[1].symbol = slots;
+  v.uci = UCI_IS_LOCALVAR;
+  v.volset = 1;
+  value.len = 1;
+  memcpy(value.buf, "x", 2);
+  for (i = 1; i <= nodes; i++)
+  {
+    set_key(&v, i);
+    if (ST_Set(&v, &value) != 1) exit(1);
+  }
+  slot = slots[0];
+  set_key(&v, nodes / 2);
+  t = clock();
+  for (i = 0; i < loops; i++)
+    if (ST_Get(&v, buf) != 1 || buf[0] != 'x') exit(1);
+  get = elapsed(t);
+  t = clock();
+  for (i = 0; i < loops; i++)
+    if (ST_GetEx(&v, buf, &saved) != 1 || saved != slot ||
+        ST_SetEx(saved, &v, &value) != 1) exit(1);
+  getset = elapsed(t);
+  v.slen = 0;
+  if (ST_Kill(&v)) exit(1);
+  ST_SymDet(1, slots);
+  puts("nodes,iterations,hot_get_s,hot_getset_s");
+  printf("%d,%d,%.6f,%.6f\n", nodes, loops, get, getset);
+}
+
 int main(int argc, char **argv)
 {
   ST_Init();
+  if (argc > 1 && !strcmp(argv[1], "hot"))
+  {
+    bench_hot();
+    return 0;
+  }
   puts("nodes,set_s,get_s,query_s,kill_s");
   if (argc > 1)
     bench(atoi(argv[1]));

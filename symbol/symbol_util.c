@@ -280,30 +280,59 @@ static void dep_rotate(ST_data *data, ST_depend *node, int side)
   node->parent = pivot;
 }
 
+// A cached node is usable only for the identical encoded key. Rotations
+// preserve node addresses; replacement and deletion maintain dep_last.
+static int dep_exact_match(ST_depend *node, const u_char *key, int len)
+{
+  return node && node->keylen == len && !memcmp(node->bytes, key, len);
+}
+
+static ST_depend *dep_exact(ST_data *data, u_char *key, int len)
+{
+  ST_depend *node = data->dep_last;
+  if (dep_exact_match(node, key, len)) return node;
+  node = dep_bound(data->dep_root, key, len, 0, NULL);
+  if (!dep_exact_match(node, key, len)) return NULL;
+  return data->dep_last = node;
+}
+
+static void dep_replace(ST_data *data, ST_depend *old, ST_depend *node)
+{
+  int side;
+  node->child[0] = old->child[0];
+  node->child[1] = old->child[1];
+  node->red = old->red;
+  dep_transplant(data, old, node);
+  for (side = 0; side < 2; side++)
+    if (node->child[side]) node->child[side]->parent = node;
+  data->dep_last = node;
+  mv1free(old);
+}
+
 // Replace an existing node without changing tree shape or colors; otherwise
 // insert a red leaf and restore red-black invariants.
 static void dep_set(ST_data *data, ST_depend *node)
 {
   ST_depend *p = NULL, *cur = data->dep_root;
   int side = 0;
+  if (dep_exact_match(data->dep_last, node->bytes, node->keylen))
+  {
+    dep_replace(data, data->dep_last, node);
+    return;
+  }
   while (cur)
   {
     int cmp = dep_cmp(cur, node->bytes, node->keylen);
     if (!cmp)
     {
-      node->child[0] = cur->child[0];
-      node->child[1] = cur->child[1];
-      node->red = cur->red;
-      dep_transplant(data, cur, node);
-      for (side = 0; side < 2; side++)
-        if (node->child[side]) node->child[side]->parent = node;
-      mv1free(cur);
+      dep_replace(data, cur, node);
       return;
     }
     p = cur;
     side = cmp < 0;
     cur = cur->child[side];
   }
+  data->dep_last = node;
   node->parent = p;
   node->child[0] = node->child[1] = NULL;
   node->red = 1;
@@ -343,6 +372,7 @@ static void dep_erase(ST_data *data, ST_depend *node)
 {
   ST_depend *y = node, *x, *parent;
   int red = y->red;
+  if (data->dep_last == node) data->dep_last = NULL;
   if (!node->child[0] || !node->child[1])
   {
     x = node->child[node->child[0] == NULL];
@@ -422,6 +452,7 @@ static void dep_destroy(ST_depend *node)
 
 void ST_ClearDeps(ST_data *data)
 {
+  data->dep_last = NULL;
   dep_destroy(data->dep_root);
   data->dep_root = NULL;
 }
@@ -579,6 +610,7 @@ short ST_SetEx(int fwd,mvar *var,cstring *data) // set var to be data
       return -(ERRZ56+ERRMLAST);
     }
     dt->dep_root = NULL;
+    dt->dep_last = NULL;
     dt->attach = 1;
     dt->dbc = VAR_UNDEFINED;
     symtab[fwd].data = dt;
@@ -592,6 +624,7 @@ short ST_SetEx(int fwd,mvar *var,cstring *data) // set var to be data
       dt = mv1malloc(size);
       if (!dt) return -(ERRZ56+ERRMLAST);
       dt->dep_root = old->dep_root;
+      dt->dep_last = old->dep_last;
       dt->attach = old->attach;
       dt->dbc = data->len;
       memcpy(dt->data, data->buf, data->len + 1);
@@ -903,10 +936,8 @@ short ST_GetAddEx(mvar *var,cstring **add,int *p_fwd)// get local data address
     }
     if (var->slen > 0)				// go to dependents
     {
-      depPtr = dep_bound(symtab[ptr1].data->dep_root, var->key, var->slen,
-                         0, NULL);
-      if (!depPtr || depPtr->keylen != var->slen ||
-          !dep_prefix(depPtr, var->key, var->slen)) return -ERRM6;
+      depPtr = dep_exact(symtab[ptr1].data, var->key, var->slen);
+      if (!depPtr) return -ERRM6;
       *add = dep_value(depPtr);
       return (*add)->len;			// and return the length
     }						// end if-had to go dependent
@@ -1182,35 +1213,14 @@ short ST_SymGet(short syment, u_char *buf)
 
 //***************************************************************************
 short ST_SymSet(short pos, cstring *data)
-// set local data - symtab entry number provided
-{ int i;					// a handy int
-  ST_data *ptr;					// and a pointer
-
-  i = DTBLKSIZE + data->len + 1;		// size required
-  if (i < DTMINSIZ) i = DTMINSIZ;		// check for minimum
-  if (symtab[pos].data == ST_DATA_NULL)		// if no data block
-  { symtab[pos].data = mv1malloc(i);		// get some memory
-    if (symtab[pos].data == ST_DATA_NULL) return -(ERRZ56+ERRMLAST); // no mem
-    symtab[pos].data->dep_root = ST_DEPEND_NULL;	// init dep link
-    symtab[pos].data->attach = 1;		// init attach count
-  }						// end if no data block defined
-  else if (symtab[pos].data->dbc < data->len)	// enough space?
-  { ptr = mv1realloc(symtab[pos].data, i);	// attempt to increase it
-    if (ptr == NULL)
-    { return -(ERRZ56+ERRMLAST); // no mem
-    }
-    if ((ptr != symtab[pos].data) &&		// did it move?
-	(ptr->attach > 1))			// and many attached
-    { FixData(symtab[pos].data, ptr, ptr->attach); // fix it
-    }
-    else
-    { symtab[pos].data = ptr;			// or just do this one
-    }
-  }
-  symtab[pos].data->dbc = data->len;		// set the dbc
-  bcopy(&data->buf[0], &symtab[pos].data->data, data->len + 1); // set it
-  return 0;					// and exit
-}						// end function ST_SymSet
+// set local scalar by symbol-table slot (including indexed FOR variables)
+{
+  mvar var;
+  short ret;
+  var.slen = 0;
+  ret = ST_SetEx(pos, &var, data);
+  return ret < 0 ? ret : 0;
+}
 
 //***************************************************************************
 short ST_SymKill(short pos)

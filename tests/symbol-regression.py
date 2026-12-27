@@ -47,6 +47,32 @@ def main():
                   'W $O(a("")),":",$O(a(""),-1),":",$D(a(9999)),":",a(10000)',
                   '2:10000:0:10000')
             check('S a(1)="one",a(2)="two" W $&%ZWRITE(0)', 'a(1)=onea(2)=two')
+            # MERGE compiles real stored bytecode (unlike command-line XECUTE).
+            lines = [
+                "IndexTest",
+                'Run() N a,i,s S a=10,a(1)=20,s=0',
+                ' F i=1:1:100 S s=s+a(1),a(1)=a(1)+1',
+                ' D Scope D Alias(.a)',
+                ' W s,":",a,":",a(1),":",$D(a(2)),":",i',
+                ' K a S a(1)=7 W ":",a(1),":",$D(a) Q',
+                'Scope N a S a=99,a(1)=99 Q',
+                'Alias(x) S x=x+1,x(1)=x(1)+1,x(2)=7 Q',
+            ]
+            source = ','.join(f'a({i})="{line.replace(chr(34), chr(34)*2)}"'
+                              for i, line in enumerate(lines, 1))
+            check(f'S {source} M ^$R("IndexTest")=a', '')
+            check('D Run^IndexTest()', '6950:11:121:1:100:7:10')
+            # Fill the entire 256-entry compiler table. The last index
+            # has an existing named fallback because volset is one byte.
+            lines = ["FullIndex Q"]
+            for start in range(0, 256, 16):
+                lines.append(("Run S " if start == 0 else " S ") + ",".join(f"v{i}={i}" for i in range(start, start+16)))
+            lines.append(' S overflow=256 W v0,":",v254,":",v255,":",overflow Q')
+            source = ','.join(f'a({i})="{line.replace(chr(34), chr(34)*2)}"'
+                              for i, line in enumerate(lines, 1))
+            check(f'S {source} M ^$R("FullIndex")=a', '')
+            check('D Run^FullIndex', '0:254:255:256')
+            print("INDEXED LOCAL BYTECODE PASS", flush=True)
             print("LOCAL ARRAY INTERPRETER PASS", flush=True)
         finally:
             run("-x", "K ^$J", db)

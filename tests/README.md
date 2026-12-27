@@ -132,3 +132,26 @@ now uses a previously spare bytecode opcode for explicit SET $LIST ranges;
 the new runtime can run old routines, but do not use an older executable with
 newly compiled routines using that opcode. Recompile routines using an
 explicit -1 endpoint to get the corrected range semantics.
+
+
+## Indexed local access
+
+The routine bytecode variable index continues to map to a pinned symbol-table
+slot (the first access attaches it, subsequent accesses do not hash the name).
+An indexed FOR and a by-reference actual argument use that same mapping.
+Each allocated local data block also retains its last exact subscript hit;
+GET and SET of that encoded key bypass tree traversal, including GET/SET
+pairs for local increments. Different keys still use the red-black tree.
+The hint is shared by aliases, transferred during scalar reallocation, and
+updated or cleared when a node is replaced or deleted. NEW saves the entire
+data block, so restoration also restores its own valid hint. No bytecode or
+database format changes are needed.
+
+`make test-symbol` includes a C test that temporarily hides the name hash
+chain to verify indexed access, checks the cached node belongs to the live
+tree, and executes a stored bytecode routine with FOR, NEW, by-reference
+parameters, KILL and recreation of the same indexed local.
+
+For the repeated-key benchmark, run `make benchmark-symbol` to build the
+benchmark and then `./tests/symbol-benchmark hot`. It times two million
+indexed GETs and GET/SET pairs against one hot key in a 30,000-node array.

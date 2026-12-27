@@ -38,8 +38,8 @@
 
 #include <stddef.h>
 
-#define DTBLKSIZE sizeof(ST_depend*)+(sizeof(short)*2)+sizeof(char)
-#define DTMINSIZ 32				// leaves 21 for data
+#define DTBLKSIZE (offsetof(ST_data, data) + 1)
+#define DTMINSIZ 32				// minimum allocation for scalar data
 #define DPBLKSIZE (offsetof(ST_depend, bytes) + sizeof(short) + 1)
 #define NTBLKSIZE sizeof(ST_newtab *)+2*sizeof(short)+sizeof(short *)+sizeof(ST_locdata *)
 
@@ -71,6 +71,7 @@ typedef struct ST_DEPEND // red-black node, ordered by encoded subscript key
 
 typedef struct __attribute__ ((__packed__)) ST_DATA // symbol data block
 { ST_depend *dep_root;                          // root of dependent tree
+  ST_depend *dep_last;                          // last exact subscript hit (shared by aliases)
   short attach;                                 // variable attach count
   short dbc;                                    // data byte count
   u_char data[MAX_STR_LEN+1];                   // data bytes

@@ -3083,19 +3083,15 @@ short run(long savasp, long savssp)		// run compiled code
 	  ERROR(-(ERRMLAST+ERRZ13))		// not permitted
 	if (var->slen)				// any subscripts
 	  ERROR(-(ERRMLAST+ERRZ13))		// not permitted
-	if (var->volset)			// index type?
-	{ rouadd = (rbd *)
-	    (partab.jobtab->dostk[partab.jobtab->cur_do].routine);
-	  //vt = (chr_q *) (((u_char *) rouadd) + rouadd->var_tbl);
-	  vt = (chr_x *) (((u_char *) rouadd) + rouadd->var_tbl);
-	    					// point at var table
-	  //var->name.var_qu = vt[var->volset - 1];	// get the var name
-	  var->name.var_xu = vt[var->volset - 1];	// get the var name
-	  var->volset = 0;			// clear the index
-	}
-	//s = ST_Create(var->name.var_qu);	// get its index
-	s = ST_Create(&var->name.var_xu);	// get its index
+	if (var->volset)                         // reuse the routine's slot
+	  s = ST_LocateIdx(var->volset - 1);
+	else
+	  s = ST_Create(&var->name.var_xu);
 	if (s < 0) ERROR(s)			// die on error
+	if (var->volset)                         // argument outlives this frame
+	{ var->name = symtab[s].varnam;
+	  var->volset = 0;
+	}
 	if (symtab[s].data == ST_DATA_NULL)	// if data block undef
 	{ symtab[s].data = mv1malloc(DTMINSIZ);	// allocate some mem
 	  if (symtab[s].data == NULL) ERROR(-(ERRZ56+ERRMLAST)) // no memory
@@ -3286,17 +3282,8 @@ short run(long savasp, long savssp)		// run compiled code
 	if (i == TYPVARIDX)			// index type?
 	{ mumpspc++;				// skip type
 	  i = *mumpspc++;			// get var idx
-	  s = partab.jobtab->dostk[partab.jobtab->cur_do].symbol[i];
-	  if (s == -1)				// if not attached
-	  { rouadd =
-	      (rbd *) (partab.jobtab->dostk[partab.jobtab->cur_do].routine);
-	    //vt = (chr_q *) (((u_char *) rouadd) + rouadd->var_tbl);
-	    vt = (chr_x *) (((u_char *) rouadd) + rouadd->var_tbl);
-	    tag = vt[i];			// get the var name
-	    s = ST_SymAtt(&tag);		// attach to var
-	    if (s < 0) ERROR(s)			// die on error
-	    partab.jobtab->dostk[partab.jobtab->cur_do].symbol[i] = s;
-	  }
+	  s = ST_LocateIdx(i);                   // attach once, use cached slot
+	  if (s < 0) ERROR(s)
 	}
 	else
 	{ var = (mvar *) ALIGN_STRUCT(&sstk[ssp], &ssp); // somewhere to put it XXX
