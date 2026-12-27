@@ -80,7 +80,6 @@ short Kill_data_ex(int what)				// remove tree
   cstring *c;						// and another
   u_int *ui;						// and another
   int save_level;                                       // save level 
-  short rc;						// replication status
 
   bzero(rekey_blk, MAXREKEY * sizeof(u_int));		// clear that table
   bzero(rekey_lvl, MAXREKEY * sizeof(int));		// and that table
@@ -112,8 +111,6 @@ short Kill_data_ex(int what)				// remove tree
     jj.name.var_xu = db_var.name.var_xu;		// global name
     jj.slen = db_var.slen;				// subs length
     bcopy(db_var.key, jj.key, jj.slen);			// copy key
-    rc = partab.daemon ? DGP_ReplKill(&db_var, what) : 0;			// replicate KILL
-    if (rc < 0) return rc;				// return if failed
     DoJournal(&jj, NULL);				// and do it
   }
 

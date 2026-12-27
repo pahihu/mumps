@@ -6,8 +6,8 @@ import glob, os, re, signal, subprocess, sys, tempfile, time
 M = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else './mumps')
 BASE = int(sys.argv[2]) if len(sys.argv) > 2 else 9100
 D = tempfile.mkdtemp(prefix='dgp')
-ENV = {'P': 1, 'R': 2, 'S': 3}                      # primary, replica, mount server: system IDs
-PORT = {'P': BASE, 'R': BASE + 20, 'S': BASE + 40}
+ENV = {'P': 1, 'R': 2, 'S': 3, 'C': 4}                      # primary, replica, mount server, cascaded replica
+PORT = {'P': BASE, 'R': BASE + 20, 'S': BASE + 40, 'C': BASE + 60}
 failed = []
 
 def m(env, *lines, to=30):
@@ -68,7 +68,7 @@ try:
     check('mount during server restart phase (no crash)', str('rc=' not in r), 'True')
     check('mounted volume is readable', m('P', 'W $D(^["MGR","REM"]x)'), '0')
     time.sleep(10)
-    for e in ('P', 'R'):
+    for e in ('P', 'R', 'C'):
         journal(e)
     check('default replica client timeout', m('P', 'W $G(^$S("DGP_REPCLIENT_TIMEOUT"))'), '10')
 
@@ -77,7 +77,8 @@ try:
     check('$O(,-1,var) node without data',
           m('P', 'S ^n(2,1)="c" S s=$O(^n(""),-1,v) W s,"=",$D(v)'), '2=0')
 
-    m('P', f'S ^$S("REPLICA",1,"CONNECTION")="tcp://127.0.0.1:{PORT["R"]}"',
+    m('P', 'S ^$S("REPLICA",1,"CASCADED")=1',
+           f'S ^$S("REPLICA",1,"CONNECTION")="tcp://127.0.0.1:{PORT["R"]}"',
            'S ^$S("REPLICA",1,"ENABLED")=1')
     m('P', 'S ^NEW(1)="first"')
     time.sleep(1)
@@ -124,6 +125,45 @@ try:
     probe = 'S s="" F  S s=$O(^O(1,s)) Q:s=""  W ^(s)'
     check('send order equals apply order', m('R', probe), m('P', probe))
 
+    # cascade P -> R -> C: R answers only after C has the update
+    def replica(src, n, dst, cascaded):
+        m(src, f'S ^$S("REPLICA",{n},"CASCADED")={cascaded}',
+               f'S ^$S("REPLICA",{n},"CONNECTION")="tcp://127.0.0.1:{PORT[dst]}"',
+               f'S ^$S("REPLICA",{n},"ENABLED")=1')
+
+    replica('R', 1, 'C', 0)
+    check('cascaded SET is on C when the primary returns', m('P', 'S ^CAS(1)="x" W "ok"'), 'ok')
+    check('  value on C', m('C', 'W $G(^CAS(1))'), 'x')
+    m('P', 'S ^CAS(2)=2', 'K ^CAS(2)')
+    check('cascaded KILL', m('C', 'W $D(^CAS(2))'), '0')
+    signal_env('C', signal.SIGSTOP)
+    blocked = job('P', 'S ^CAS(3)="y" W "ok"')
+    time.sleep(2)
+    check('primary waits for the end of the chain', str(blocked.poll() is None), 'True')
+    check('read on R while it forwards', m('R', 'W $G(^CAS(1))', to=4), 'x')
+    signal_env('C', signal.SIGCONT)
+    check('  then completes', str('ok' in blocked.communicate(timeout=30)[0]), 'True')
+    check('  value on C', m('C', 'W $G(^CAS(3))'), 'y')
+    signal_env('C', signal.SIGSTOP)
+    check('failure at the end of the chain reaches the primary',
+          str('Z88' in m('P', 'S ^CAS(4)=4', to=25)), 'True')
+    time.sleep(3)
+    check('  not stored on P or R', m('P', 'W $D(^CAS(4))') + m('R', 'W $D(^CAS(4))'), '00')
+    signal_env('C', signal.SIGCONT)
+    time.sleep(2)
+    check('  chain works again', m('P', 'S ^CAS(5)=5 W "ok"', to=25), 'ok')
+    check('  value on C', m('C', 'W $G(^CAS(5))'), '5')
+    m('R', 'S ^$S("REPLICA",1,"ENABLED")=0')
+
+    # two-way cascading must not deadlock
+    replica('R', 2, 'P', 1)
+    jobs = [job(e, f'F i=1:1:200 S ^TW({n},i)={n}') for n, e in enumerate(['P', 'R', 'P', 'R'])]
+    for p in jobs:
+        p.communicate(timeout=60)
+    probe = ['S n=0 F j=0:1:3 S s="" F  S s=$O(^TW(j,s)) Q:s=""  S n=n+1', 'W n']
+    check('two-way cascaded writers', m('P', *probe) + '/' + m('R', *probe), '800/800')
+    m('R', 'S ^$S("REPLICA",2,"ENABLED")=0')
+
     def trantab(n, entry):
         m('P', 'S ^$S("REPLICA",1,"ENABLED")=0', f'S ^$S("REPLICA",1,"TRANTAB",{n})={q(entry)}',
                'S ^$S("REPLICA",1,"ENABLED")=1')
@@ -160,6 +200,7 @@ try:
     victim.wait()
     check('new job after kill -9, with a mounted volume', m('P', 'W "ok"'), 'ok')
 finally:
+    signal_env('C', signal.SIGCONT)
     for e in ENV:
         m(e, 'K ^$J', to=10)
     time.sleep(3)

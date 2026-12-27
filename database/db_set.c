@@ -169,7 +169,6 @@ short Set_data(cstring *data, int has_wrlock)		// set a record
   DB_Block *btmp;					// ditto
   gbd *gptr;
   int trysimple;                                        // flag a simple set
-  short rc;						// replication status
 
   if (!curr_lock)
   { while (SemOp(SEM_GLOBAL, WRITE)) { }
@@ -230,8 +229,6 @@ short Set_data(cstring *data, int has_wrlock)		// set a record
              jj.name.var_xu = db_var.name.var_xu;	// global name
              jj.slen = db_var.slen;			// subs length
              bcopy(db_var.key, jj.key, jj.slen);	// copy key
-	     rc = partab.daemon ? DGP_ReplSet(&db_var, data) : 0;		// replicate SET
-	     if (rc < 0) return rc;			// return if failed
              DoJournal(&jj, data);			// and do it
           }
           if (SHM_GET(blk[level]->dirty_ref) == NULL)                // not dirty?
@@ -287,8 +284,6 @@ short Set_data(cstring *data, int has_wrlock)		// set a record
       jj.name.var_xu = db_var.name.var_xu;		// global name
       jj.slen = db_var.slen;				// subs length
       bcopy(db_var.key, jj.key, jj.slen);		// copy key
-      rc = partab.daemon ? DGP_ReplSet(&db_var, data) : 0;			// replicate SET
-      if (rc < 0) return rc;				// return if failed
       DoJournal(&jj, data);				// and do it
     }
   }

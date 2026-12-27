@@ -434,10 +434,11 @@ ErrOut:
 }
 
 //-----------------------------------------------------------------------------
-// Jobs send updates to the replicas BEFORE taking the global write lock, so
+// Updates are sent to the replicas BEFORE taking the global write lock, so
 // that a slow replica does not block readers. SEM_REPL, held from the send
 // until the local update, keeps the replicas in the same order as the primary.
-// Daemons only build the message under the lock (see Set_data/Kill_data).
+// Daemons forward only cascaded messages, the same way, so they answer the
+// sender after their own replicas did.
 
 // Return: 0 - not journaled, 1 - journaled but no such global yet,
 //         2 - journaled global, <0 error
@@ -513,12 +514,14 @@ short DB_ReplBegin(short *kind)
   short s;
 
   *kind = 0;
-  if (partab.daemon)
+  if (partab.daemon && (0 == partab.dgpREPL_SYSID))     // not cascaded
     return 0;
-  for (i = 0; i < MAX_REPLICAS; i++)
+  for (i = 0; i < MAX_REPLICAS; i++)            // anyone to send to ?
   { if (0 == systab->replicas[i].connection[0])
       return 0;
-    if (systab->replicas[i].enabled)
+    if (systab->replicas[i].enabled &&          // NB. never back to the sender
+        ((0 == partab.dgpREPL_SYSID) ||
+         (systab->dgp_repl_clients[i] != partab.dgpREPL_SYSID)))
       break;
   }
   if (i == MAX_REPLICAS)

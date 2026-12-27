@@ -313,6 +313,8 @@ remote messages on SET and KILL commands to the specified replicas.
 
 If the replica is cascaded, then the replica will send replication
 messages too. Any error got from the replica will stop the operation. 
+A cascaded replica answers only after its own replicas answered, so the
+client timeout has to cover the whole chain.
 With the help of cascaded replicas you could configure cascading
 replication where a server node replicates globals to client nodes
 and any client will be replicated to the server and the other clients.

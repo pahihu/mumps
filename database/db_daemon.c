@@ -339,9 +339,6 @@ extern pid_t mypid;
 
 extern short getvol(cstring *);
 
-#ifdef MV1_DGP
-extern DGPRequest replreq[MAX_REPLICAS];
-#endif
 
 #ifdef MV1_DGP
 #define MAX_NETFD        (MAX_REPLICAS+1)
@@ -791,14 +788,6 @@ Send:
     if (bytes < 0)
     { do_log("nn_send: %s\n", nn_strerror(nn_errno()));
     }
-
-    for (i = 0; i < MAX_REPLICAS; i++)                  // send repl. messages
-    { if (replreq[i].header.msglen)                     // slot filled?
-      { DGPReply rep;
-        s = DGP_ReplDialog(i, &replreq[i], &rep);
-        replreq[i].header.msglen = 0;                   // clear msg. length
-      }
-    }
   }
 #else
   for (;;)
@@ -884,7 +873,6 @@ int Net_Daemon(int slot, int vol)			// start a daemon
 #ifdef MV1_DGP
   for (i = 0; i < MAX_REPLICAS; i++)
   { partab.dgp_repl[i] = DGP_REPL_DISCONNECTED;         // clear repl. socket
-    replreq[i].header.msglen = 0;                       // clear repl. slot
   }
 #endif
 
