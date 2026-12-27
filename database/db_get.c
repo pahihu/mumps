@@ -140,6 +140,8 @@ Found:    if ((X_NE(ptr->mem->global,
             if (LB_DISABLED == gbd_local_state)
 	      GBD_TOUCH(blk[level]);	// accessed
             REFD_MARK(blk[level]);
+            if (db_cache_scan && LB_DISABLED == gbd_local_state)
+              DB_CacheRingTouch(blk[level]);
             for (i = 0; i < level; blk[i++] = NULL);	// zot these
 	    if (!s)					// if ok
 	    { s = record->len;				// get the dbc

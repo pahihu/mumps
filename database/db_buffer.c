@@ -251,8 +251,182 @@ void Release_GBDs(int stopat)
 
 extern pid_t mypid;
 
-static
-gbd *GetGBDEx(void);
+/*
+ * Optional scan-resistant replacement ring. This is a soft admission policy,
+ * not a partition: all descriptors remain in the shared hash and global
+ * CLOCK allocator. A job that has filled its ring preferentially recycles its
+ * own recently loaded, still-cold data pages. Dirty or busy pages and upper
+ * tree levels never become ring victims. The normal allocator is the fallback.
+ *
+ * Only process-local state is added. A ring entry is an index and block number,
+ * not a retained pointer, and is revalidated under the exclusive DB lock.
+ * No disk or shared-memory layout change.
+ */
+#define CACHE_RING_MAX 512
+#define CACHE_RING_PROBES 32
+typedef struct
+{ int slot;
+  u_int block, own_refs;
+} cache_ring_entry;
+typedef struct
+{ const vol_def *volume;
+  const gbd *head;
+  int nbuf, size, count, next, hand, reuse_slot, last_leaf;
+  cache_ring_entry entry[CACHE_RING_MAX];
+  unsigned long long fills, local, fallback, probes, dirty, hot;
+} cache_ring;
+static cache_ring cache_rings[MAX_VOL];
+static pid_t cache_ring_pid;
+static int cache_ring_mode = -2;   // -2: not initialized, -1: auto, 0: off
+static const char *cache_ring_report;
+int db_cache_scan;   // enabled after the first allocation in scan mode
+static int cache_ring_registered;
+
+static void CacheRingReport(void)
+{ int i;
+  FILE *fp;
+  char path[1024];
+
+  if (!cache_ring_report || cache_ring_pid != getpid()) return;
+  if (snprintf(path, sizeof(path), "%s/%ld.csv", cache_ring_report,
+               (long)cache_ring_pid) >= (int)sizeof(path)) return;
+  fp = fopen(path, "w");
+  if (!fp) return;
+  for (i = 0; i < MAX_VOL; i++)
+  { cache_ring *r = &cache_rings[i];
+    if (r->fills || r->local || r->fallback)
+      fprintf(fp, "%d,%d,%llu,%llu,%llu,%llu,%llu,%llu\n",
+              i+1, r->size, r->fills, r->local, r->fallback,
+              r->probes, r->dirty, r->hot);
+  }
+  fclose(fp);
+}
+
+static cache_ring *CacheRingForVolume(void)
+{ cache_ring *r;
+  vol_def *v = systab->vol[volnum-1];
+  int size;
+  pid_t pid = getpid();
+
+  if (cache_ring_pid != pid || cache_ring_mode == -2)
+  { const char *opt = getenv("MUMPS_CACHE_RING");
+    char *end;
+    long n;
+    memset(cache_rings, 0, sizeof(cache_rings));
+    cache_ring_pid = pid;
+    cache_ring_mode = 0;                          // experimental, opt-in
+    db_cache_scan = opt && (!strcmp(opt, "scan") || !strncmp(opt, "scan:", 5));
+    if (opt && (!strcmp(opt, "scan") || !strcmp(opt, "auto")))
+      cache_ring_mode = -1;
+    else if (opt && *opt)
+    { n = strtol(db_cache_scan ? opt+5 : opt, &end, 10);
+      if (!*end && n > 0 && n <= CACHE_RING_MAX)
+        cache_ring_mode = (int)n;
+    }
+    if (!cache_ring_mode) db_cache_scan = 0;
+    cache_ring_report = getenv("MUMPS_CACHE_RING_REPORT");
+    if (cache_ring_report && !cache_ring_registered)
+    { atexit(CacheRingReport);
+      cache_ring_registered = 1;
+    }
+  }
+  // Daemons have no client working set. Retain the normal policy.
+  if (!cache_ring_mode || !partab.jobtab ||
+      (db_cache_scan && (writing || wanna_writing))) return NULL;
+  r = &cache_rings[volnum-1];
+  if (r->volume != v || r->head != v->gbd_head || r->nbuf != v->num_gbd)
+  { memset(r, 0, sizeof(*r));
+    r->volume = v;
+    r->head = v->gbd_head;
+    r->nbuf = v->num_gbd;
+    size = cache_ring_mode;
+    if (size == -1)
+    { size = v->num_gbd / (2 * systab->maxjob);
+      if (size < 8) size = 8;
+      if (size > 256) size = 256;
+    }
+    if (size > v->num_gbd / 4) size = v->num_gbd / 4;
+    r->size = size;
+    r->reuse_slot = -1;
+    r->last_leaf = -1;
+  }
+  return r->size ? r : NULL;
+}
+
+static gbd *CacheRingVictim(cache_ring *r, time_t now)
+{ int i, k, pos, limit;
+  gbd *p;
+  cache_ring_entry *e;
+
+  if (!r || r->count < r->size) return NULL;
+  limit = r->size < CACHE_RING_PROBES ? r->size : CACHE_RING_PROBES;
+  for (i = 0; i < limit; i++)
+  { pos = r->hand;
+    r->hand = (r->hand + 1) % r->size;
+    e = &r->entry[pos];
+    if (e->slot < 0 || e->slot >= r->nbuf || !e->block) continue;
+    p = &systab->vol[volnum-1]->gbd_head[e->slot];
+    r->probes++;
+    if (p->block != e->block || p->hash < 0 || p->hash >= GBD_HASH)
+      continue;
+    if (p->dirty != NULL || p->rsvd || p->last_accessed <= 0 ||
+        p->last_accessed >= now)
+    { r->dirty++; continue; }
+    // Scan mode discounts consecutive references to the same admitted leaf
+    // by this job (several records may occupy a page). Other references are
+    // evidence of reuse, subject to normal GCLOCK aging.
+    if (REFD_VALUE(p) > (db_cache_scan ? e->own_refs : 1) ||
+        p->mem->type <= 64 ||
+        !memcmp(p->mem->global.buf, "$GLOBAL", 8))
+    { r->hot++; continue; }
+    for (k = 0; k <= level && k < MAXTREEDEPTH; k++)
+      if (blk[k] == p) break;
+    if (k <= level && k < MAXTREEDEPTH) continue;
+    r->reuse_slot = pos;
+    r->local++;
+    return p;
+  }
+  return NULL;
+}
+
+static void CacheRingRemember(cache_ring *r, gbd *p)
+{ int pos;
+  if (!r) return;
+  r->fills++;
+  if (r->reuse_slot >= 0)
+    pos = r->reuse_slot;                           // replace the same slot
+  else
+  { pos = r->next;
+    r->next = (r->next + 1) % r->size;
+    if (r->count < r->size) r->count++;
+  }
+  r->entry[pos].slot = (int)(p - r->head);
+  r->entry[pos].block = p->block;
+  r->entry[pos].own_refs = 1;
+  if (db_cache_scan && p->mem->type > 64 &&
+      memcmp(p->mem->global.buf, "$GLOBAL", 8))
+    r->last_leaf = pos;
+  else if (r->last_leaf == pos)
+    r->last_leaf = -1;
+  r->reuse_slot = -1;
+}
+
+// Only consecutive hits on the last admitted leaf are discounted. Looking
+// up every ring entry on a cache hit would penalize the shared-reader path.
+void DB_CacheRingTouch(gbd *p)
+{ cache_ring *r;
+  cache_ring_entry *e;
+  if (!db_cache_scan || writing || wanna_writing) return;
+  r = &cache_rings[volnum-1];
+  if (r->volume != systab->vol[volnum-1] || r->last_leaf < 0 ||
+      r->head != systab->vol[volnum-1]->gbd_head) return;
+  e = &r->entry[r->last_leaf];
+  if (e->block == p->block && e->slot == p-r->head &&
+      e->own_refs != (u_int)-1)
+    e->own_refs++;
+}
+
+static gbd *GetGBDEx(cache_ring **ring_out);
 
 static short GetBlockEx(u_int blknum,char *file,int line)      // Get block
 { int i;
@@ -261,6 +435,7 @@ static short GetBlockEx(u_int blknum,char *file,int line)      // Get block
   gbd *ptr;
   int refd_inited = 0;
   int upgraded = 0;
+  cache_ring *ring;
 
   ATOMIC_INCREMENT(systab->vol[volnum-1]->stats.logrd);
   if (LB_ENABLED == gbd_local_state)
@@ -311,7 +486,7 @@ static short GetBlockEx(u_int blknum,char *file,int line)      // Get block
     }
   }
 
-  ptr = GetGBDEx();
+  ptr = GetGBDEx(&ring);
   if (!ptr)
   { if (!upgraded) mv1_panic("GetBlock: insufficient preflight cache space");
     s = DB_RESTART;
@@ -338,6 +513,7 @@ static short GetBlockEx(u_int blknum,char *file,int line)      // Get block
   REFD_TYPED_INIT(blk[level]);
   blk[level]->last_accessed = MTIME(0);
   Link_GBD(blk[level]);
+  CacheRingRemember(ring, blk[level]);
   goto exit;
 read_error:
   if (upgraded) SemOp(SEM_GLOBAL, WR_TO_R);
@@ -352,6 +528,7 @@ exit:
   GBD_TOUCH(blk[level]);                              // set access time
   if (!refd_inited)
   { REFD_MARK(blk[level]);
+    if (db_cache_scan) DB_CacheRingTouch(blk[level]);
   }
   if (upgraded) SemOp(SEM_GLOBAL, WR_TO_R);
 exitP:
@@ -402,12 +579,15 @@ short New_block()					// get new block
   u_char *c;						// character ptr
   u_char *end;						// end of map
   int hash;
+  cache_ring *ring;
 
 // NEED TO ADD A CHECK FOR A DIRTY MAP SCAN IN PROGRESS HERE
 
   ASSERT(WRITE == curr_lock);                           // need WRITE lock
 
-  Get_GBD();						// get a GBD
+  blk[level] = GetGBDEx(&ring);
+  if (!blk[level])
+    mv1_panic("New_block: insufficient cache space under exclusive lock");
 
   Index = LOW_INDEX;					// first one
   c = (u_char *)systab->vol[volnum-1]->first_free;	// look at first_free  
@@ -426,6 +606,7 @@ short New_block()					// get new block
 	blk[level]->last_accessed = MTIME(0);		// accessed
         REFD_NEW_INIT(blk[level]);                      // mark referenced
         Link_GBD(blk[level]);
+        CacheRingRemember(ring, blk[level]);
 	bzero(blk[level]->mem, systab->vol[volnum-1]->vollab->block_size);
         MEM_BARRIER;
 	systab->vol[volnum-1]->first_free = c;		// save this
@@ -606,7 +787,7 @@ start:
 //
 
 static
-gbd* GetGBDEx(void)				        // get a GBD
+gbd* GetGBDEx(cache_ring **ring_out)				        // get a GBD
 { int i, j;						// a handy int
   time_t now;						// current time
   gbd *ptr;						// loop gbd ptr
@@ -615,7 +796,10 @@ gbd* GetGBDEx(void)				        // get a GBD
   int num_gbd = systab->vol[volnum-1]->num_gbd;         // local var
   int oldpos, k;
   u_int oldval;
+  cache_ring *ring = CacheRingForVolume();
 
+  if (ring_out) *ring_out = ring;
+  if (ring) ring->reuse_slot = -1;
   ASSERT(WRITE == curr_lock);                           // need WRITE lock
 
 #ifdef MV1_CACHE_DEBUG
@@ -638,6 +822,10 @@ gbd* GetGBDEx(void)				        // get a GBD
   }
 
   now = MTIME(0) + 1;				        // get current time
+
+  oldptr = CacheRingVictim(ring, now);
+  if (oldptr) goto unlink_gbd;                     // leave global CLOCK hand alone
+  if (ring) ring->fallback++;
 
   i = (systab->vol[volnum-1]->hash_start + 1) % num_gbd;// where to start
   for (j = 0; j < num_gbd; j++, i = (i + 1) % num_gbd)  // for each GBD
@@ -706,7 +894,8 @@ unlink_gbd:
   fprintf(stderr,"%d %20lld C %d(%d)\r\n",mypid,monotonic_time(),oldptr->block,oldptr->refd);
   fflush(stderr);
 #endif
-  systab->vol[volnum-1]->hash_start = oldpos;
+  if (!ring || ring->reuse_slot < 0)
+    systab->vol[volnum-1]->hash_start = oldpos;
 
   // fprintf(stderr,"Get_GBD(): before Unlink_GBD\r\n"); fflush(stderr);
   if (oldptr->hash != -1)
@@ -734,7 +923,7 @@ exit:
 }
 
 void Get_GBD(void)                                      // get a GBD
-{ blk[level] = GetGBDEx();				// store where reqd
+{ blk[level] = GetGBDEx(NULL);				// store where reqd
   if (!blk[level])
     mv1_panic("Get_GBD: insufficient cache space under exclusive lock");
 #ifdef MV1_CACHE_DEBUG

@@ -251,6 +251,8 @@ extern int gbd_expired;
 extern mvar db_var;					// local copy of var
 extern int volnum;					// current volume
 
+extern int db_cache_scan;
+void DB_CacheRingTouch(gbd *p);
 extern gbd *blk[MAXTREEDEPTH];				// current tree
 extern int level;					// level in above
 							// 0 = global dir
