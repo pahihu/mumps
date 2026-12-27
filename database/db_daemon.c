@@ -136,6 +136,82 @@ u_int MSLEEP(u_int mseconds)
   return usleep(1000 * mseconds);                       // sleep
 }
 
+/*
+ * The existing ZRestTime remains the batching budget. Only daemon 0
+ * checks the dirty-chain backlog during its sleep. Other daemons retain
+ * their original adaptive sleep, avoiding a polling/wakeup herd.
+ *
+ * The queue is shared by all volumes. Use a conservative high-water
+ * mark based on the smallest mounted local cache and queue capacity.
+ * A queue entry may contain several blocks; this is only an advisory
+ * indication of pressure, not a GBD availability guarantee.
+ */
+#define WB_QUEUE_PERCENT 75
+#define WB_QUEUE_POLL_US 25000
+
+static int QueueDepthHint(void)
+{
+#ifdef MV1_CKIT
+  return DirtyQ_Len();
+#else
+  // A concurrent producer and consumer can otherwise make an old tail
+  // and a newer head look like an almost full, wrapped ring.
+  vol_def *v = systab->vol[0];
+  int r, w, attempt;
+  for (attempt = 0; attempt < 2; attempt++)
+  { r = __atomic_load_n(&v->dirtyQr, __ATOMIC_ACQUIRE);
+    w = __atomic_load_n(&v->dirtyQw, __ATOMIC_ACQUIRE);
+    if (r == __atomic_load_n(&v->dirtyQr, __ATOMIC_ACQUIRE))
+      return (w - r + NUM_DIRTY) & (NUM_DIRTY - 1);
+  }
+  return 0;                                             // try next poll
+#endif
+}
+
+static u_int64 RestClock(void)
+{ struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts)) return 0;
+  return (u_int64)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
+static void RestUntilPressure(void)
+{ int i, capacity, high, left;
+  u_int64 now, deadline, usecs;
+  left = min(systab->ZRestTime, 1000);
+  if (left <= 0) return;
+  if (myslot)
+  { MSLEEP(left);
+    return;
+  }
+  capacity = NUM_DIRTY;
+  for (i = 0; i < MAX_VOL; i++)
+  { vol_def *v = systab->vol[i];
+    if (!v->vollab) break;
+    if (!v->local_name[0] && v->num_gbd > 0 && v->num_gbd < capacity)
+      capacity = v->num_gbd;
+  }
+  high = capacity * WB_QUEUE_PERCENT / 100;
+  if (high < 2 * MAXTREEDEPTH) high = 2 * MAXTREEDEPTH;
+
+  // Update the shared wall clock as the original MSLEEP did. Use a
+  // monotonic deadline for the split sleep, so scheduling slippage does
+  // not cumulatively extend the requested rest interval.
+  systab->Mtime = time(0);
+  now = RestClock();
+  if (!now)
+  { MSLEEP(left);
+    return;
+  }
+  deadline = now + (u_int64)left * 1000000;
+  while (now < deadline)
+  { if (QueueDepthHint() >= high) return;
+    usecs = (deadline - now + 999) / 1000;
+    if (usleep((useconds_t)min(usecs, WB_QUEUE_POLL_US))) return;
+    now = RestClock();
+    if (!now) return;
+  }
+}
+
 #ifdef MV1_MAXDBOPS
 
 static int old_stalls;
@@ -753,7 +829,7 @@ int DB_Daemon(int slot, int vol)			// start a daemon
       MEM_BARRIER;
     }
 
-    i = MSLEEP(min(systab->ZRestTime, 1000));           // rest
+    RestUntilPressure();                                // adaptive, queue-aware rest
     do_daemon();					// do something
   }
   return 0;						// never gets here
