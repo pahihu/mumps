@@ -614,6 +614,10 @@ ReSend:
   if (DGP_SER == rep->header.code)			// error reply ?
   { if (-(ERRZ85+ERRMLAST) == rep->data.len)		// server (re)START ?
     { int do_drop = 0;					// assume no drop
+      if (vol < 0)					// socket call (mount) ?
+      { Sleep(1);
+        goto ReSend;
+      }
       if (0 == do_restart)				// skip RESTART ?
       { Sleep(1);					//   just wait a bit
       }
