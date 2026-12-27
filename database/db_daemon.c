@@ -381,14 +381,14 @@ void AddNetFD(netfd *fds, int fd, int repl, int to)
 }
 
 
-void MarkReplBroken(netfd *fds, const char *msg, int i, int j)
+void MarkReplBroken(netfd *fds, const char *msg, int i, int j, int client)
                                                    // i - fds[], j - dgp_repl[]
 { ASSERT(0 <= i && i < MAX_NETFD);
   ASSERT(0 <= j && j < MAX_REPLICAS);
 
   partab.dgp_repl[j] = DGP_REPL_BROKEN;                 // mark broken
   do_log("Replication: connection to client system %d is broken (%s)\n",
-                       systab->dgp_repl_clients[j], msg);
+                       client, msg);
   systab->dgp_repl_lastclnchk[j] = MTIME(0);            // mark checked
   if (fds) fds[i].fd = -1;                              // clear slot
 
@@ -473,7 +473,8 @@ void do_netdaemon(void)
     { if (-1 != fds[i].fd)                              // not empty?
       { if (fds[i].to && fds[i].to < t)                 // handle timeout
         { j = fds[i].repl - 1;                          // get replica index
-          MarkReplBroken(fds, "timeout", i, j);         // mark broken
+          MarkReplBroken(fds, "timeout", i, j,          // mark broken
+                         systab->dgp_repl_clients[j]);
           continue;
         }
         pfd[npfd].fd = fds[i].fd;
@@ -499,8 +500,9 @@ void do_netdaemon(void)
           else
           { s = DGP_ReplPingRecv(fds[j].repl-1);        // get PING reply
             if (s < 0)                                  // failed?
-            { DGP_ReplDisconnect(fds[j].repl-1);        // disconnect
-              MarkReplBroken(fds, "DGP_ReplPingRecv", i, fds[j].repl-1);
+            { int client = systab->dgp_repl_clients[fds[j].repl-1];
+              DGP_ReplDisconnect(fds[j].repl-1);        // disconnect
+              MarkReplBroken(fds, "DGP_ReplPingRecv", i, fds[j].repl-1, client);
                                                         // mark broken
             }
             infds[fds[j].repl] = 0;                     // remove from FDs
@@ -539,14 +541,16 @@ void do_netdaemon(void)
           { if (partab.dgp_repl[i] < 0)                 // not connected/broken?
             { s = DGP_ReplConnect(i, 0);                // connect!
               if (s < 0)                                // failed?
-              { MarkReplBroken(NULL, "DGP_ReplConnect", 0, i);// mark broken
+              { MarkReplBroken(NULL, "DGP_ReplConnect", 0, i, // mark broken
+                               systab->dgp_repl_clients[i]);
               }
               continue;
             }
             s = DGP_ReplPingSend(i);                    // ping it!
             if (s < 0)                                  // failed?
-            { DGP_ReplDisconnect(i);                    // disconnect
-              MarkReplBroken(NULL, "DGP_ReplPingSend", 0, i);// mark broken
+            { int client = systab->dgp_repl_clients[i];
+              DGP_ReplDisconnect(i);                    // disconnect
+              MarkReplBroken(NULL, "DGP_ReplPingSend", 0, i, client);// mark broken
               continue;
             }
             AddNetFD(fds, partab.dgp_repl[i], i+1, t + systab->dgpREPCLNTO);
