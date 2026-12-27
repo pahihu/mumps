@@ -284,6 +284,7 @@ short GetBlockRaw(u_int blknum,char *file,int line);	// Get block, raw
 #define Get_block_raw(u)    GetBlockRaw(u,__FILE__,__LINE__)
 short New_block();					// get new block
 void Get_GBD();				                // get a GBD
+short DB_WriteGuard(void);
 ssize_t DB_ReadFull(int fd, void *buf, size_t len);
 ssize_t DB_WriteFull(int fd, const void *buf, size_t len);
 void Get_GBDs(int greqd);				// get n free GBDs

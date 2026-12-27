@@ -1575,7 +1575,7 @@ short Dview(u_char *ret_buffer, int chan, int loc,
 { int i;					// a handy int
   u_char *vb;					// view buffer address
 
-  if (chan > -1) return -(ERRMLAST+ERRZ63);	// must be negative for now
+  if (chan > -1 || chan < -MAX_VOL) return -(ERRMLAST+ERRZ63);	// must be negative for now
   chan = (-chan) - 1;				// negate it and 0 base
   if (partab.jobtab->view[chan] == NULL)	// got a block
     return -(ERRMLAST+ERRZ63);			// no - die

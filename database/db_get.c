@@ -83,6 +83,10 @@ static short Get_data_once(int dir)		                        // locate a record
     { s = SemOp(SEM_GLOBAL, WRITE);
       if (s < 0) return logit(1,s);
       Get_GBDsEx(MAXTREEDEPTH + 2, 1);
+      if (writing || wanna_writing)
+      { s = DB_WriteGuard();
+        if (s < 0) return s;
+      }
     }
     else
     { s = SemOp(SEM_GLOBAL, READ);
@@ -96,6 +100,8 @@ static short Get_data_once(int dir)		                        // locate a record
   if (systab->vol[db_var.volset-1]->local_name[0])      // remote VOL?
   { return logit(21,-(ERRZ91 + ERRMLAST));
   }
+  if (systab->vol[volnum-1]->flags & VOL_PROTECT)
+    return -(ERRZ92 + ERRMLAST);
   // Check the deadline after acquiring the real read lock; a waiting job
   // must not use a snapshot which expired while it was waiting.
   if (gbd_local_state == LB_ENABLED && !LB_Valid())

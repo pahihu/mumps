@@ -325,8 +325,7 @@ short DB_GetEx(mvar *var, 				// get global data
   if (wrlock)
   { LB_Clear();
     writing = 1;
-    while (systab->vol[volnum - 1]->writelock ||	// check for write lock
-           systab->delaywt)                             //   or delay WRITEs
+    while (!curr_lock && systab->delaywt)                             //   or delay WRITEs
     { i = Sleep(5);					// wait a bit
       if (partab.jobtab->attention)
       { if (curr_lock) SemOp( SEM_GLOBAL, -curr_lock);
@@ -334,6 +333,8 @@ short DB_GetEx(mvar *var, 				// get global data
       }
     }							// end writelock check
     Ensure_GBDs(0);
+    s = DB_WriteGuard();
+    if (s < 0) { SemOp(SEM_GLOBAL, -curr_lock); return s; }
   }
 
   s = Get_data(0);			                // attempt to get it
@@ -566,8 +567,7 @@ short DB_SetEx(mvar *var, cstring *data, int has_wrlock)// set global data
   writing = 1;						// say we are writing
   ATOMIC_INCREMENT(systab->vol[volnum-1]->stats.dbset); // update stats
   if (!has_wrlock)                                      // has no WRITE lock ?
-  { while (systab->vol[volnum - 1]->writelock ||	// check for write lock
-           systab->delaywt)                               //   or delay WRITEs
+  { while (!curr_lock && systab->delaywt)                               //   or delay WRITEs
     { i = Sleep(5);					// wait a bit
       if (partab.jobtab->attention)
       { if (curr_lock) SemOp( SEM_GLOBAL, -curr_lock);
@@ -736,8 +736,7 @@ short DB_KillEx(mvar *var, int what)                   	// remove sub-tree
     return DGP_Kill(volnum - 1, &db_var, what);
   }
    
-  while (systab->vol[volnum - 1]->writelock ||	        // check for write lock
-         systab->delaywt)                               //   or delay WRITEs
+  while (!curr_lock && systab->delaywt)                               //   or delay WRITEs
   { (void)Sleep(5);					// wait a bit
     if (partab.jobtab->attention)
     { return -(ERRMLAST+ERRZ51);			// for <Control><C>
@@ -1323,6 +1322,8 @@ short DB_Expand(int vol, u_int vsiz)
   { volnum = saved_volnum;
     return s;
   }
+  s = DB_WriteGuard();
+  if (s < 0) goto done;
   label = systab->vol[vol]->vollab;
   // Block zero occupies a bitmap bit too. Never grow beyond the
   // existing allocation bitmap, including the final partial byte.
@@ -1376,11 +1377,16 @@ int DB_Dismount(int volume)	                       	// dismount a volume
     volnum = volume;                                    // set volnum
     while (SemOp( SEM_GLOBAL, WRITE))
       ;
+    if (systab->vol[volume-1]->bkprunning)
+    { SemOp(SEM_GLOBAL, -curr_lock);
+      volnum = old_volnum;
+      return -ERRM38;
+    }
     DB_StopJournal(volume, JRN_ESTOP);
+    systab->vol[volume-1]->dismount_flag = 1;
     SemOp( SEM_GLOBAL, -curr_lock);
     volnum = old_volnum;
   }
-  systab->vol[volume-1]->dismount_flag = 1;		// set the flag
   return 0;						// that's all for now
 }
 
@@ -1464,14 +1470,15 @@ int DB_SetFlags(mvar *var, int flags)                  	// Set flags
   }
   writing = 1;						// say we are writing
   ATOMIC_INCREMENT(systab->vol[volnum-1]->stats.dbset); // update stats
-  while (systab->vol[volnum - 1]->writelock ||		// check for write lock
-         systab->delaywt)                               //   or delay WRITEs
+  while (!curr_lock && systab->delaywt)                               //   or delay WRITEs
   { i = Sleep(5);					// wait a bit
     if (partab.jobtab->attention)
     { return -(ERRMLAST+ERRZ51);			// for <Control><C>
     }
   }							// end writelock check
   Ensure_GBDs(0);						// ensure this many
+  s = DB_WriteGuard();
+  if (s < 0) { SemOp(SEM_GLOBAL, -curr_lock); return s; }
   s = Get_data(0);                                      // try to find that
   if (s < 0)                         // check for errors
   { if (curr_lock)					// if locked
@@ -1537,13 +1544,6 @@ short DB_Compress(mvar *var, int flags)			// Compress global
   { bcopy(var, &db_var, sizeof(mvar));			// get next key
     writing = 0;					// flag we are reading
 
-    while (systab->vol[volnum - 1]->writelock ||	// check for write lock
-           systab->delaywt)                             //   or delay WRITEs
-    { i = Sleep(5);					// wait a bit
-      if (partab.jobtab->attention)
-      { return -(ERRMLAST+ERRZ51);			// for <Control><C>
-      }
-    }							// end writelock check
     if (partab.jobtab->attention)
     { return -(ERRMLAST+ERRZ51);			// for <Control><C>
     }

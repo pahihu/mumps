@@ -77,9 +77,14 @@ struct GBD *DB_ViewGet(int volume, int block)		// return gbd for blk
   s = SemOp(SEM_GLOBAL, WRITE);
   if (s < 0) return NULL;
   Get_GBDsEx(1, 1);
+  if (systab->vol[volume-1]->bkprunning ||
+      systab->vol[volume-1]->writelock ||
+      (systab->vol[volume-1]->flags & (VOL_RDONLY | VOL_PROTECT)))
+  { SemOp(SEM_GLOBAL, -curr_lock); return NULL; }
   s = GetBlockRaw(block,__FILE__,__LINE__);             // get it
   if (s >= 0)
-  { blk[level]->last_accessed = MTIME(0)+86400;		// push last access
+  { partab.jobtab->view[volume-1] = blk[level]; // publish under volume lock
+    blk[level]->last_accessed = MTIME(0)+86400;		// push last access
   }
   if (curr_lock)
   { SemOp( SEM_GLOBAL, -curr_lock);			// unlock the globals
@@ -112,6 +117,10 @@ short DB_ViewPut(int volume, struct GBD *ptr)		// que block for write
   if (s < 0)						// check error
   { return s;						// quit if so
   }
+  if (systab->vol[volume-1]->bkprunning ||
+      systab->vol[volume-1]->writelock ||
+      (systab->vol[volume-1]->flags & (VOL_RDONLY | VOL_PROTECT)))
+  { SemOp(SEM_GLOBAL, -curr_lock); return -ERRM38; }
   ptr->last_accessed = MTIME(0);			// reset access
   if (ptr->mem->type)					// if used
   { Used_block(volnum-1, ptr->block);			// mark it so

@@ -68,8 +68,7 @@ short DB_UCISet(int volume, int uci, var_u name)	// set uci name
   { return (-ERRM26);					// too big
   }
 
-  while (systab->vol[volume - 1]->writelock ||		// check for write lock
-         systab->delaywt)                               //   or delay WRITEs
+  while (!curr_lock && systab->delaywt)                               //   or delay WRITEs
   { (void)Sleep(5);					// wait a bit
     if (partab.jobtab->attention)
     { return -(ERRMLAST+ERRZ51);			// for <Control><C>
@@ -85,6 +84,8 @@ short DB_UCISet(int volume, int uci, var_u name)	// set uci name
     return (-ERRM26);					// no - error
   }
   Ensure_GBDs(1);
+  s = DB_WriteGuard();
+  if (s < 0) { SemOp(SEM_GLOBAL, -curr_lock); return s; }
   if (!systab->vol[volnum-1]->vollab->uci[uci-1].global)// if no GD
   { s = New_block();					// get a new block
     if (s < 0)						// if failed
@@ -115,7 +116,8 @@ short DB_UCISet(int volume, int uci, var_u name)	// set uci name
   //systab->vol[vol-1]->vollab->uci[uci-1].name.var_qu
   //  = name.var_qu;					// set the new name
   systab->vol[volnum-1]->vollab->uci[uci-1].name.var_xu
-    = name.var_xu;					// set the new name
+    = name.var_xu;
+  systab->vol[volnum-1]->map_dirty_flag |= VOLLAB_DIRTY; // persist UCI name					// set the new name
   SemOp( SEM_GLOBAL, -curr_lock);
   return 0;						// and exit
 }
@@ -139,8 +141,7 @@ short DB_UCIKill(int volume, int uci)			// kill uci entry
   if ((uci > UCIS) || (uci < 1))
   { return (-ERRM26);					// too big
   }
-  while (systab->vol[volume - 1]->writelock ||		// check for write lock
-         systab->delaywt)                               //   or delay WRITEs
+  while (!curr_lock && systab->delaywt)                               //   or delay WRITEs
   { (void)Sleep(5);					// wait a bit
     if (partab.jobtab->attention)
     { return -(ERRMLAST+ERRZ51);			// for <Control><C>
@@ -155,12 +156,16 @@ short DB_UCIKill(int volume, int uci)			// kill uci entry
   { SemOp( SEM_GLOBAL, -curr_lock);
     return (-ERRM26);					// no - error
   }
+  s = DB_WriteGuard();
+  if (s < 0) { SemOp(SEM_GLOBAL, -curr_lock); return s; }
   if (systab->vol[volnum-1]->vollab->
       uci[uci-1].name.var_cu[0] == '\0')		// does uci exits?
   { SemOp( SEM_GLOBAL, -curr_lock);
     return 0;						// no - just return
   }
   Ensure_GBDs(1);
+  s = DB_WriteGuard();
+  if (s < 0) { SemOp(SEM_GLOBAL, -curr_lock); return s; }
   gb = systab->vol[volnum-1]->vollab->uci[uci-1].global;// get global directory
   s = Get_block(gb);					// get the block
   if (s < 0)

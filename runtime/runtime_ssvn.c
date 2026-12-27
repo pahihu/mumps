@@ -441,22 +441,22 @@ short SS_Get(mvar *var, u_char *buf)            // get ssvn data
       if ((nsubs == 1) &&
 	  (strncasecmp( (char *) subs[0]->buf, "backup_type\0", 12) == 0))
       { static char *bkptypes[] = {"full","cumulative","serial"};
-        strcpy((char *) buf, bkptypes[systab->bkptyp]);
+        strcpy((char *) buf, bkptypes[partab.bkptyp]);
         return strlen((char *) buf);		// return length
       }
       if ((nsubs == 1) &&
 	  (strncasecmp( (char *) subs[0]->buf, "backup_volumes\0", 15) == 0))
       { return itocstring(buf,
-      	       (systab->bkpvolmask)); 		// return the value
+        partab.bkpvolmask ? partab.bkpvolmask : 1);
       }
       if ((nsubs == 1) &&
 	  (strncasecmp( (char *) subs[0]->buf, "backup_file\0", 12) == 0))
-      { strcpy((char *) buf, systab->bkpfile);
+      { strcpy((char *) buf, partab.bkpfile);
         return strlen((char *) buf);		// return the length
       }
       if ((nsubs == 1) &&
 	  (strncasecmp( (char *) subs[0]->buf, "restore_file\0", 13) == 0))
-      { strcpy((char *) buf, systab->rstfile);
+      { strcpy((char *) buf, partab.rstfile);
         return strlen((char *) buf);		// return the length
       }
       if ((nsubs == 1) &&
@@ -464,7 +464,8 @@ short SS_Get(mvar *var, u_char *buf)            // get ssvn data
       { return itocstring(buf, LB_Timeout());
       }
       if (strncasecmp( (char *) subs[0]->buf, "vol\0", 4) == 0)
-      { i = cstringtoi(subs[1]) - 1;		// make an int of vol#
+      { if (nsubs < 3) return -ERRM38;
+        i = cstringtoi(subs[1]) - 1;		// make an int of vol#
 	if ((!(i < MAX_VOL)) || (i < 0))	// validate it
 	  return (-ERRM38);			// junk
 	if (nsubs < 3) return (-ERRM38);	// must be 3 subs
@@ -483,7 +484,7 @@ short SS_Get(mvar *var, u_char *buf)            // get ssvn data
         if (strncasecmp( (char *) subs[2]->buf, "track_changes\0", 14) == 0)
           return itocstring(buf, systab->vol[i]->track_changes);
         if (strncasecmp( (char *) subs[2]->buf, "backup_running\0", 15) == 0)
-          return itocstring(buf, systab->vol[i]->bkprunning);
+          return itocstring(buf, !!systab->vol[i]->bkprunning);
 	if (strncasecmp( (char *) subs[2]->buf, "writelock\0", 10) == 0)
 	  return itocstring(buf, systab->vol[i]->writelock);
 	if (strncasecmp( (char *) subs[2]->buf, "protected\0", 10) == 0)
@@ -811,7 +812,7 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
         else if (strncasecmp((char *) data->buf, "serial\0", 7) == 0)
           j = BKP_SERIAL;
 	if (j < 0) return -(ERRZ64 + ERRMLAST);
-        systab->bkptyp = j;
+        partab.bkptyp = j;
 	return 0;				// and exit
       }
 
@@ -819,15 +820,15 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
 	  (strncasecmp( (char *) subs[0]->buf, "backup_volumes\0", 15) == 0))
       { j = cstringtoi(data);
 	if ((j < 1) || (j > 65535)) return -ERRM28;
-        systab->bkpvolmask = j;
+        partab.bkpvolmask = j;
 	return 0;				// and exit
       }
 
       if ((nsubs == 1) &&
 	  (strncasecmp( (char *) subs[0]->buf, "restore_file\0", 13) == 0))
-      { if ((data->len < 1) || (data->len + 1 > VOL_FILENAME_MAX))
+      { if (data->len + 1 > VOL_FILENAME_MAX)
           return -ERRM28;
-	strcpy(systab->rstfile, (char *) data->buf);
+	strcpy(partab.rstfile, (char *) data->buf);
 	return 0;
       }
 
@@ -835,19 +836,19 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
 	  (strncasecmp( (char *) subs[0]->buf, "backup_file\0", 12) == 0))
       { if ((data->len < 1) || (data->len + 1 > VOL_FILENAME_MAX))
           return -ERRM28;
-	strcpy(systab->bkpfile, (char *) data->buf);
-	if (strlen(systab->rstfile))		// have RESTORE_FILE ?
-	{ s = DB_Restore(systab->bkpfile, 	//   do restore
-			 systab->bkpvolmask, 
-			 systab->rstfile);
-	  systab->rstfile[0] = '\0';		// reset RESTORE_FILE
+	strcpy(partab.bkpfile, (char *) data->buf);
+	if (strlen(partab.rstfile))		// have RESTORE_FILE ?
+	{ s = DB_Restore(partab.bkpfile, 	//   do restore
+			 (partab.bkpvolmask ? partab.bkpvolmask : 1),
+			 partab.rstfile);
+	  partab.rstfile[0] = '\0';		// reset RESTORE_FILE
 	}
 	else
-	{ s = DB_Backup(systab->bkpfile, 	//   do backup
-			systab->bkpvolmask, 
-			systab->bkptyp);
+	{ s = DB_Backup(partab.bkpfile, 	//   do backup
+			(partab.bkpvolmask ? partab.bkpvolmask : 1),
+			partab.bkptyp);
 	}
-	systab->bkpfile[0] = '\0';		// reset BACKUP_FILE
+	partab.bkpfile[0] = '\0';		// reset BACKUP_FILE
         return s;
       }
 
@@ -1011,84 +1012,40 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
 	return DB_UCISet(i + 1, j + 1, n);	// doit and return
       }
 
-      if ((nsubs == 3) &&
-          (strncasecmp( (char *) subs[0]->buf, "vol\0", 4) == 0) &&
-	  (strncasecmp( (char *) subs[2]->buf, "writelock\0", 10) == 0))
-      { i = cstringtoi(subs[1]) - 1;		// get vol#
-	if ((i < 0) || (i >= MAX_VOL)) return (-ERRM60); // out of range
-	if (NULL == systab->vol[i]->vollab)	// not mounted ?
-	  return -(ERRZ90 + ERRMLAST);
-        if (systab->vol[i]->bkprunning)		// backup running ?
-          return -(ERRM38);
-	while (SemOp( SEM_SYS, -systab->maxjob))// lock SYSTEM
-                ;
-	systab->vol[i]->writelock = 
-	  (cstringtob(data))
-	    ? -(MV1_PID + 1)			// set it
-	    : 0;				// clear it
-        if (systab->vol[i]->writelock)          // block writers
-        { inter_add(&systab->delaywt, 1);
-          MEM_BARRIER;
+      if (nsubs == 3 && !strcasecmp((char *)subs[0]->buf, "vol") &&
+          (!strcasecmp((char *)subs[2]->buf, "writelock") ||
+           !strcasecmp((char *)subs[2]->buf, "readonly") ||
+           !strcasecmp((char *)subs[2]->buf, "protected")))
+      { int oldvol = volnum, flag = 0, k;
+        vol_def *v;
+        i = cstringtoi(subs[1]) - 1;
+        if (i < 0 || i >= MAX_VOL) return -ERRM60;
+        v = systab->vol[i];
+        if (!v->vollab) return -(ERRZ90 + ERRMLAST);
+        if (v->local_name[0]) return -(ERRZ91 + ERRMLAST);
+        volnum = i + 1;
+        while (SemOp(SEM_GLOBAL, WRITE));
+        for (k = 0; k < systab->maxjob + systab->vol[0]->num_of_net_daemons; k++)
+          if (systab->jobtab[k].view[i]) break;
+        if (v->bkprunning || !v->vollab ||
+            (cstringtob(data) && k < systab->maxjob + systab->vol[0]->num_of_net_daemons))
+          s = -ERRM38;
+        else
+        { if (!strcasecmp((char *)subs[2]->buf, "readonly")) flag = VOL_RDONLY;
+          if (!strcasecmp((char *)subs[2]->buf, "protected")) flag = VOL_PROTECT;
+          if (!flag) v->writelock = !!cstringtob(data);
+          else if (cstringtob(data)) v->flags |= flag;
+          else v->flags &= ~flag;
+          s = 0;
         }
-	SemOp( SEM_SYS, systab->maxjob);	// unlock SYSTEM
-	return 0;				// return OK
+        SemOp(SEM_GLOBAL, -curr_lock);
+        volnum = oldvol;
+        return s;
       }
 
-      if ((nsubs == 3) &&
-          (strncasecmp( (char *) subs[0]->buf, "vol\0", 4) == 0) &&
-	  (strncasecmp( (char *) subs[2]->buf, "protected\0", 10) == 0))
-      { i = cstringtoi(subs[1]) - 1;		// get vol#
-	if ((i < 0) || (i >= MAX_VOL)) return (-ERRM60); // out of range
-	if (NULL == systab->vol[i]->vollab)	// not mounted ?
-	  return -(ERRZ90 + ERRMLAST);
-        if (systab->vol[i]->bkprunning)		// backup running ?
-          return -(ERRM38);
-	while (SemOp( SEM_SYS, -systab->maxjob))// lock SYSTEM
-                ;
-        if (cstringtob(data))
-    	{ systab->vol[i]->flags |= VOL_PROTECT;
-	}
-	else
-	{ systab->vol[i]->flags &= ~VOL_PROTECT;
-	}
-	SemOp( SEM_SYS, systab->maxjob);	// unlock SYSTEM
-	return 0;				// return OK
-      }
-
-      if ((nsubs == 3) &&
-          (strncasecmp( (char *) subs[0]->buf, "vol\0", 4) == 0) &&
-	  (strncasecmp( (char *) subs[2]->buf, "readonly\0", 9) == 0))
-      { i = cstringtoi(subs[1]) - 1;		// get vol#
-	if ((i < 0) || (i >= MAX_VOL)) return (-ERRM60); // out of range
-	if (NULL == systab->vol[i]->vollab)	// not mounted ?
-	  return -(ERRZ90 + ERRMLAST);
-        if (systab->vol[i]->bkprunning)		// backup running ?
-          return -(ERRM38);
-	while (SemOp( SEM_SYS, -systab->maxjob))// lock SYSTEM
-                ;
-        if (cstringtob(data))
-    	{ systab->vol[i]->flags |= VOL_RDONLY;
-	}
-	else
-	{ systab->vol[i]->flags &= ~VOL_RDONLY;
-	}
-	SemOp( SEM_SYS, systab->maxjob);	// unlock SYSTEM
-	return 0;				// return OK
-      }
-
-      if ((nsubs == 3) &&
-          (strncasecmp( (char *) subs[0]->buf, "vol\0", 4) == 0) &&
-	  (strncasecmp( (char *) subs[2]->buf, "backup_running\0", 15) == 0))
-      { i = cstringtoi(subs[1]) - 1;		// get vol#
-	if ((i < 0) || (i >= MAX_VOL)) return (-ERRM60); // out of range
-	if (NULL == systab->vol[i]->vollab)	// not mounted ?
-	  return -(ERRZ90 + ERRMLAST);
-        while (SemOp( SEM_GLOBAL, -systab->maxjob))
-                ;
-        systab->vol[i]->bkprunning = cstringtob(data);
-        SemOp( SEM_GLOBAL, systab->maxjob);
-	return 0;				// return OK
-      }
+      if (nsubs == 3 && !strcasecmp((char *)subs[0]->buf, "vol") &&
+          !strcasecmp((char *)subs[2]->buf, "backup_running"))
+        return -ERRM38; // status is maintained by DB_Backup
 
       if ((nsubs == 3) &&
           (strncasecmp( (char *) subs[0]->buf, "vol\0", 4) == 0) &&
@@ -1192,6 +1149,7 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
           return s;
         }
 
+        if (systab->vol[i]->bkprunning) return -ERRM38;
         if (systab->vol[i]->local_name[0])		// remote VOL ?
         { return -(ERRZ91 + ERRMLAST);			// don't do anything
         }						// below
@@ -1202,25 +1160,28 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
           volnum = i + 1;
           while (SemOp( SEM_GLOBAL, -systab->maxjob)) // lock GLOBAL
                 ;
+          if (systab->vol[i]->bkprunning || !systab->vol[i]->vollab)
+          { SemOp(SEM_GLOBAL, -curr_lock); volnum = old_volnum; return -ERRM38; }
 	  ClearJournal(partab.jnl_fds[i], i);	// do it
 	  SemOp( SEM_GLOBAL, systab->maxjob);	// unlock global
           volnum = old_volnum;
 	  return 0;				// done
 	}
-	if (strncasecmp( (char *) subs[2]->buf, "journal_requested\0", 18) == 0)
-	{ systab->vol[i]->vollab->journal_requested = cstringtob(data);
-	  if (!systab->vol[i]->vollab->journal_requested)
-	  { int old_volnum = volnum;
-            volnum = i + 1;                     // set volnum
-            while (SemOp( SEM_GLOBAL, WRITE))
-              ;
-            DB_StopJournal(i + 1, 2);		// JRN_STOP
-            SemOp( SEM_GLOBAL, -curr_lock);
-            volnum = old_volnum;
-	  }
-	  systab->vol[i]->map_dirty_flag |= VOLLAB_DIRTY;// tell to write it
-	  return 0;
-	}
+        if (!strcasecmp((char *)subs[2]->buf, "journal_requested"))
+        { int oldvol = volnum;
+          if (!systab->vol[i]->vollab) return -(ERRZ90 + ERRMLAST);
+          volnum = i + 1;
+          while (SemOp(SEM_GLOBAL, WRITE));
+          if (systab->vol[i]->bkprunning)
+          { SemOp(SEM_GLOBAL, -curr_lock); volnum = oldvol; return -ERRM38; }
+          systab->vol[i]->vollab->journal_requested = cstringtob(data);
+          if (!systab->vol[i]->vollab->journal_requested)
+            DB_StopJournal(i + 1, 2);
+          systab->vol[i]->map_dirty_flag |= VOLLAB_DIRTY;
+          SemOp(SEM_GLOBAL, -curr_lock);
+          volnum = oldvol;
+          return 0;
+        }
 	if ((strncasecmp( (char *) subs[2]->buf, "journal_file\0", 13) == 0))
 	{ int old_volnum = volnum;
           if (data->len > JNL_FILENAME_MAX)
@@ -1229,6 +1190,8 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
           volnum = i + 1;                       // set volnum
           while (SemOp( SEM_GLOBAL, WRITE))     // lock GLOBAL
             ;
+          if (systab->vol[i]->bkprunning || !systab->vol[i]->vollab)
+          { SemOp(SEM_GLOBAL, -curr_lock); volnum = old_volnum; return -ERRM38; }
           DB_StopJournal(i + 1, 2);             // write JRN_STOP
           if (partab.jnl_fds[i])                // close old jrn file
           { close( partab.jnl_fds[i]);
@@ -1301,6 +1264,8 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
 	  volnum = i + 1;
 	  while (SemOp( SEM_GLOBAL, -systab->maxjob))
                 ;
+          if (systab->vol[i]->bkprunning || !systab->vol[i]->vollab)
+          { SemOp(SEM_GLOBAL, -curr_lock); volnum = old_volnum; return -ERRM38; }
           systab->vol[i]->vollab->bkprevno = j;
           systab->vol[i]->map_dirty_flag |= VOLLAB_DIRTY;
 	  SemOp( SEM_GLOBAL, systab->maxjob);
@@ -1455,7 +1420,21 @@ short SS_Kill(mvar *var)                        // remove sub-tree
 	return 0;				// say it worked
       }
       if (!priv()) return -(ERRM29);		// SET or KILL on ssvn not on
-      systab->start_user = -1;			// Say 'shutting down'
+      { int oldvol = volnum, olduser = systab->start_user, active = 0;
+        systab->start_user = -1;
+        for (i = 0; i < MAX_VOL; i++)
+          if (systab->vol[i]->vollab && !systab->vol[i]->local_name[0])
+          { volnum = i + 1;
+            while (SemOp(SEM_GLOBAL, WRITE));
+            if (systab->vol[i]->bkprunning &&
+                kill(systab->vol[i]->bkprunning, 0) < 0 && errno == ESRCH)
+              systab->vol[i]->bkprunning = 0;
+            active |= !!systab->vol[i]->bkprunning;
+            SemOp(SEM_GLOBAL, -curr_lock);
+          }
+        volnum = oldvol;
+        if (active) { systab->start_user = olduser; return -ERRM38; }
+      }
       i = shmctl(systab->vol[0]->shm_id, (IPC_RMID), &sbuf); // remove the share
       LCK_Remove(DGP_SYSJOB);			// remove remote LOCKs
       for (i = 0; i < systab->maxjob; i++)	// for each job

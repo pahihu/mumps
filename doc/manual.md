@@ -357,39 +357,79 @@ and write access returns an error.
 	SET ^$S("VOL",1,"PROTECTED")=1	;protected
 
 
+The flags are independent; protection takes precedence over read-only,
+which takes precedence over write lock. Clear each flag by setting it to
+zero. Setting a write lock repeatedly is harmless. It stops new database
+writes, not background flushing of previously accepted writes. State changes
+and backups are rejected while a privileged VIEW buffer is held.
+
 ### Online backup
 
-While the database is running, you could back up the volumes.
-MUMPS supports three types of backups: `FULL`, `CUMULATIVE` and `SERIAL`.
-Full backup saves all the blocks in the volume then increments the
-`BACKUP_REVISION_NUMBER` of the volume. Cumulative backup saves all the
-blocks, whose `BACKUP_REVISION_NUMBER` is the same as the volume 
-`BACKUP_REVISION_NUMBER`. Serial backup works like cumulative backup,
-except it increments the `BACKUP_REVISION_NUMBER` at the end of the
-backup.
+While the database is running, one or more local volumes can be backed up.
+MUMPS supports three types: `FULL`, `CUMULATIVE` and `SERIAL`.
+Full backup saves all allocated blocks and their allocation map, then increments
+the volume's `BACKUP_REVISION_NUMBER`. Cumulative backup saves all allocated
+blocks whose revision matches the volume revision, together with the complete
+allocation map. Serial backup works like cumulative backup but increments
+the revision after successful completion. Failed backups do not advance it.
 
-The volumes to back up is specified as a bitmask
-where 1 corresponds to volume 1, 2 corresponds to volume 2,
-4 corresponds to volume 3, etc.
+The volume selection is a bitmask: 1 corresponds to volume 1, 2 to volume 2,
+4 to volume 3, etc. Archives contain volumes in ascending volume number order.
 
-	SET ^$S("BACKUP_VOLUMES")=5              ;save VOL1 and VOL4
+	SET ^$S("BACKUP_VOLUMES")=5              ;save VOL1 and VOL3
 	SET ^$S("BACKUP_TYPE")="FULL"            ;or "CUMULATIVE" or "SERIAL"
 	SET ^$S("BACKUP_FILE")="/path/to/backup" ;output backup file
 
+Issue the settings in the same job. They are job-local (defaults: volume 1
+and FULL). Setting BACKUP_FILE starts the operation synchronously.
+The read-only status `^$S("VOL",n,"BACKUP_RUNNING")` is 1 during backup.
+
+Backup briefly delays writers while draining the shared write and garbage
+queues, then keeps writers to the selected volumes waiting until the archive
+is complete. Readers can continue and unrelated volumes can accept new writes
+after the drain. Existing administrator write locks and other flags are
+preserved. The snapshot is consistent at the database block level, not a
+transaction spanning multiple independent writes; coordinate applications
+that require a transaction-consistent snapshot.
+
+Output is staged in a temporary file in the same directory and replaces the
+destination only after the archive has been completely written and synced.
+New archives use a distinct format magic and end-of-archive marker. The database
+disk format is unchanged. Older versions cannot restore new archives; the
+archive remains native-format (byte order, database version and time
+representation). There is no payload checksum. If the job or machine is
+forcibly terminated, restart the environment and take a new full backup before
+relying on further incremental backups.
 
 ### Volume restore from backup
 
-Using a backup file you could restore a volume. The volume is restored
-to a specified file. `BACKUP_VOLUMES` should be set to the 
-index of the volume in the backup file, `RESTORE_FILE` should be set
-to the output file name. When the `RESTORE_FILE` exists, then it is
-used as is, so you could restore cumulative and serial backups to the
-same file. When `RESTORE_FILE` does not exists it is created.
+Restore to an offline file (not mounted in any environment).
+`BACKUP_VOLUMES` is the one-based index of the volume in the archive, not a
+bitmask. `RESTORE_FILE` is the destination. A full backup creates or replaces
+the destination; incremental backups require the matching existing offline
+volume. Apply a full backup first, then the desired cumulative backup or
+serial backups in revision order. Cumulative restore does not advance the
+revision; full and serial restore advance it to the source revision after
+backup. Volume name, block geometry and expected revision are checked. The
+eight-bit revision wraps, so keep archives in the correct sequence; it is not
+a globally unique chain identifier.
 
 	SET ^$S("RESTORE_FILE")="/path/to/volume" ;output volume file
 	SET ^$S("BACKUP_VOLUMES")=2               ;restore 2nd volume from backup
 	SET ^$S("BACKUP_FILE")="/path/to/backup"  ;input backup file
 
+All settings must be issued in the same job. RESTORE_FILE is cleared after the
+operation, or explicitly with an empty string. Restore stages the result in
+a temporary file and publishes the complete volume by renaming it over the
+destination. The previous file is unchanged if validation or writing fails.
+Allow space for a second copy during incremental restore. The restored volume
+is marked clean with journaling disabled; configure a new journal if required.
+Reopen and run the integrity checker before production use.
+
+Legacy archives can still be read; because they had no end marker, truncation
+exactly at a record boundary cannot always be detected for legacy incrementals.
+A full archive must contain every allocated block. A new archive must contain
+its end marker and no trailing data.
 
 ### Routine object size
 
@@ -830,7 +870,7 @@ Additional `^$SYSTEM` variables or changed behavior.
 | ZOTDATA   	     | Zero free blocks          | set with priv |
 | VOL,n,FILE         | file for volset n         | set with priv  (to mount volset) |
 | VOL,n,BACKUP_REVISION_NUMBER | Backup revision number | set with priv |
-| VOL,n,BACKUP_RUNNING      | Volume backup is running | set with priv |
+| VOL,n,BACKUP_RUNNING      | Volume backup is running | read-only |
 | VOL,n,BLOCKS_CHANGED	    | Number of blocks changed | set with priv |
 | VOL,n,GLOBAL_BUFFER_SIZE  | Global buffer (in MB)    | set with priv |
 | VOL,n,GLOBAL_BUFFER_SYNC  | Volume sync in seconds   | set with priv |

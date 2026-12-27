@@ -91,6 +91,8 @@ short Kill_data_ex(int what)				// remove tree
 
   writing = 1;						// say we are killing
   Ensure_GarbQ();                                       // ensure this many
+  s = DB_WriteGuard();
+  if (s < 0) return s;
 
   TX_NEXT;
   level = 0;						// reset level

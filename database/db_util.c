@@ -44,6 +44,7 @@
 #include <ctype.h>                                      // for gbd stuff
 #include <sys/types.h>                                  // for semaphores
 #include <sys/ipc.h>                                    // for semaphores
+#include <sys/shm.h>
 #include <sys/sem.h>                                    // for semaphores
 #include <sys/stat.h>                                   // for fchmod
 #include "mumps.h"                                      // standard includes
@@ -691,6 +692,8 @@ short Compress1()
 
   writing = 1;                                          // flag writing
   Ensure_GarbQ();                                       // ensure this many
+  s = DB_WriteGuard();
+  if (s < 0) return s;
 
   curlevel = level;
   s = Get_data(curlevel);                               // get the data
@@ -1350,774 +1353,367 @@ u_int DB_GetDirty(int vol)
   return cnt;
 }
 
-static
-short bkp_read(int fd, void *buf, size_t n)
-{ ssize_t bytes;
-
-  bytes = read(fd, buf, n);
-  if (bytes < 0)
-  { return -(errno + ERRMLAST + ERRZLAST);
+// Called with the volume write lock, before touching any tree pointers.
+// Return with the lock held, also on error.
+short DB_WriteGuard(void)
+{ vol_def *v = systab->vol[volnum - 1];
+  ASSERT(curr_lock == WRITE);
+  for (;;)
+  { if (!v->vollab) return -(ERRZ90 + ERRMLAST);
+    if (v->flags & VOL_PROTECT) return -(ERRZ92 + ERRMLAST);
+    if (v->flags & VOL_RDONLY) return -(ERRZ93 + ERRMLAST);
+    if (!v->writelock && !v->bkprunning) return 0;
+    SemOp(SEM_GLOBAL, -curr_lock);
+    Sleep(5);
+    while (SemOp(SEM_GLOBAL, WRITE));
+    if (partab.jobtab && partab.jobtab->attention) return -(ERRZ51 + ERRMLAST);
   }
-  else if (0 == bytes)
-  { return -(ERRZ38 + ERRMLAST);
-  }
-  else if (bytes != n)
-  { return -(EIO + ERRMLAST + ERRZLAST);
-  }
-  return 0;
 }
 
-static
-short bkp_write(int fd, const void *buf, size_t n)
-{ ssize_t bytes;
-
-  bytes = write(fd, buf, n);
-  if (bytes < 0)
-  { return -(errno + ERRMLAST + ERRZLAST);
-  }
-  else if (bytes != n)
-  { return -(EIO + ERRMLAST + ERRZLAST);
-  }
-  return 0;
-}
-
-static
-short bkp_lseek(int fd, off_t offset, int whence)
-{ off_t new_offset;
-
-  new_offset = lseek(fd, offset, whence);
-  if (new_offset < 0)
-  { return -(errno + ERRMLAST + ERRZLAST);
-  }
-  return 0;
-}
-
-typedef struct __attribute__((__packed__))  __BKPBLK__
-{ u_int block;
-  DB_Block mem;
-} bkpblk_t;
-
-typedef struct __attribute__((__packed__))  __BKPHDR__
-{ u_int magic;		// inverted MUMPS_MAGIC
-  time_t time;		// backup UNIX time stamp
-  int   type;		// backup type
-  u_int nvols;		// no. of VOLs in backup
-  var_u volnams[MAX_VOL]; // VOL names
+// Legacy archives ended at EOF, making truncation at a record boundary
+// undetectable. Require an explicit terminal record in new archives.
+#define BKP_MAGIC_V2 ((u_int)~MUMPS_MAGIC ^ 1U)
+#define BKP_INVALID (-(ERRZ74 + ERRMLAST))
+typedef struct __attribute__((__packed__)) __BKPHDR__
+{ u_int magic;
+  time_t time;
+  int type;
+  u_int nvols;
+  var_u volnams[MAX_VOL];
 } bkphdr_t;
 
-static const char* bkptypes[] =			// backup types
-{ "FULL",
-  "CUMULATIVE",
-  "SERIAL"
-};
+static short bkp_error(void)
+{ return -(errno + ERRMLAST + ERRZLAST); }
 
-static
-void DB_DumpHeader(u_char *hdr, int header_bytes)
-{
-  label_block *vollab;
-  u_char tmp[MAX_NAME_BYTES + 1];
-  u_char *map, *c, *end;
-  u_int blkoff, blknum;
-  int i;
-
-  vollab = (label_block *) hdr;
-  fprintf(stderr,"        magic = %08X\r\n", vollab->magic);
-  fprintf(stderr,"    max_block = %u\r\n", vollab->max_block);
-  fprintf(stderr," header_bytes = %d\r\n", vollab->header_bytes);
-  fprintf(stderr,"   block_size = %d\r\n", vollab->block_size);
-  UTIL_Cat_VarU(&tmp[0], &vollab->volnam);
-  fprintf(stderr,"       volnam = [%s]\r\n", tmp);
-  fprintf(stderr,"       db_ver = %d\r\n", vollab->db_ver);
-  fprintf(stderr,"jrn_available = %d\r\n", vollab->journal_available);
-  fprintf(stderr,"jrn_requested = %d\r\n", vollab->journal_requested);
-  fprintf(stderr,"        clean = %d\r\n", vollab->clean);
-  fprintf(stderr,"     jrn_file = [%s]\r\n", &vollab->journal_file[0]);
-  fprintf(stderr,"         txid = %lld\r\n", vollab->txid);
-  fprintf(stderr,"     bkprevno = %d\r\n", vollab->bkprevno);
-  fprintf(stderr,"UCI table:\r\n");
-  for (i = 0; i < UCIS; i++)
-  { if (0 == vollab->uci[i].name.var_cu[0])
-      break;
-    UTIL_Cat_VarU(&tmp[0], &vollab->uci[i].name);
-    fprintf(stderr,"\t%2d) %s %u\r\n", i+1, (char *) &tmp[0], vollab->uci[i].global);
-  }
-  fflush(stderr);
-
-  fprintf(stderr,"allocated blocks:\r\n");
-  blkoff = 0;
-  map = hdr + SIZEOF_LABEL_BLOCK;
-  c   = map;
-  end = map + vollab->max_block / 8;
-  for (; c <= end; c++, blkoff += 8)
-  { if (0 == *c)
-      continue;
-    for (i = 0; i < 8; i++)
-    { if (*c & (1 << i))
-      { blknum = blkoff + i;
-	if (blknum &&
-	    (blknum <= vollab->max_block))
-        { fprintf(stderr, " %u", blknum);
-        } // for all bits
-      } // end of SCAN map
-    }
-  }
-  fprintf(stderr,"\r\n");
-  fflush(stderr);
+static int bkp_valid_label(const label_block *l)
+{ return l->magic == MUMPS_MAGIC && l->db_ver == DB_VER &&
+    l->block_size >= 4096 && l->block_size <= 256 * 1024 &&
+    l->block_size % 1024 == 0 &&
+    l->header_bytes > SIZEOF_LABEL_BLOCK &&
+    l->header_bytes <= MAX_MAP_BYTES &&
+    l->max_block > 0 && l->max_block <= BLKNO(~0U) &&
+    l->max_block / 8 < (u_int)(l->header_bytes - SIZEOF_LABEL_BLOCK);
 }
-//-----------------------------------------------------------------------------
-// Function: DB_Backup
-// Descript: Backup volumes
-// Input(s): path - output file
-// 	     volmask - volumes to backup
-//	     typ - type of backup, 0 - FULL, 1 - CUMULATIVE, 2 - SERIAL
-// Return:   None
-//
 
+static off_t bkp_offset(const label_block *l, u_int block)
+{ return (off_t)l->header_bytes + (off_t)(block - 1) * l->block_size; }
+
+static int bkp_allocated(const label_block *l, u_int block)
+{ const u_char *map = (const u_char *)l + SIZEOF_LABEL_BLOCK;
+  return !!(map[block / 8] & (1U << (block % 8)));
+}
+
+static int bkp_same_file(const struct stat *a, const char *path)
+{ struct stat b;
+  return path[0] && stat(path, &b) == 0 &&
+    a->st_dev == b.st_dev && a->st_ino == b.st_ino;
+}
+
+// Never replace a mounted database or journal, including hard links.
+static int bkp_destination_ok(const char *path)
+{ struct stat st;
+  int i;
+  key_t key;
+  if (!path || !*path) { errno = EINVAL; return 0; }
+  if (lstat(path, &st) < 0) return errno == ENOENT;
+  if (!S_ISREG(st.st_mode)) { errno = EINVAL; return 0; }
+  for (i = 0; i < MAX_VOL; i++)
+  { vol_def *v = systab->vol[i];
+    if (v->vollab && !v->local_name[0] &&
+        (bkp_same_file(&st, v->file_name) ||
+         bkp_same_file(&st, v->vollab->journal_file)))
+    { errno = EBUSY; return 0; }
+  }
+  key = ftok(path, MUMPS_SYSTEM);
+  if (key != (key_t)-1 && (shmget(key, 0, 0) >= 0 || errno == EACCES))
+  { errno = EBUSY; return 0; }
+  return 1;
+}
+
+// Stage in the destination directory: failures never truncate the destination.
+static int bkp_temp(const char *path, char **tmp)
+{ size_t len = strlen(path) + sizeof(".tmp.XXXXXX");
+  int fd;
+  *tmp = malloc(len);
+  if (!*tmp) return -1;
+  snprintf(*tmp, len, "%s.tmp.XXXXXX", path);
+  fd = mkstemp(*tmp);
+  if (fd < 0) { free(*tmp); *tmp = NULL; }
+  return fd;
+}
+
+static int bkp_publish(int *fd, const char *tmp, const char *path)
+{ int rc, saved_errno;
+  if (SyncFD(*fd) < 0) return -1;
+  rc = close(*fd);
+  *fd = -1;
+  if (rc < 0) return -1;
+  while (SemOp(SEM_SYS, -systab->maxjob));
+  rc = bkp_destination_ok(path) ? rename(tmp, path) : -1;
+  saved_errno = errno;
+  SemOp(SEM_SYS, systab->maxjob);
+  errno = saved_errno;
+  return rc;
+}
+
+// Selected volume gates freeze the snapshot, independently of manual locks.
 short DB_Backup(const char *path, u_int volmask, int typ)
-{ int fd;					// backup file
-  short s;					// status
-  int pass;					// current WRITE pass
-  int done;					// done flag
-  int dolock;					// lock VOL?
-  int dowrite;					// do backup write flag
-  int i, j;					// handy ints
-  label_block *vollabs[MAX_VOL];		// VOL labels
-  label_block *vollab;				// current VOL label
-  label_block *labbufs[MAX_VOL];		// label blk buffer
-  off_t headoffs[MAX_VOL];			// header offsets in backup file
-  u_char *chgbufs[MAX_VOL];			// change map buffer
-  bkpblk_t *blkbuf;				// backup block
-  u_char *map, *c, *end;			// map block and ptrs
-  u_int blknum;					// current blk number
-  u_int blkoff;					// block offset
-  u_int nwritten;				// no. of written blocks
-  int vol;					// current VOL
-  int vols[MAX_VOL];				// VOLs to backup
-  int nvols;					// no. of VOLs
-  int max_blkbuf;				// max. of block buffers
-  bkphdr_t bheader;				// backup file header
-  int jfd;					// jrn file descriptor
-  off_t offs;					// file offset
-  int old_volnum;				// old volnum
+{ bkphdr_t h;
+  int vols[MAX_VOL], n = 0, owned = 0, j, k, fd = -1, src = -1;
+  int oldvol = volnum, delayed = 0;
+  char *tmp = NULL;
+  label_block *labels[MAX_VOL] = {NULL};
+  u_char *buf = NULL;
+  u_int block, rec;
+  short s = BKP_INVALID;
 
-  if ((typ < BKP_FULL) || (typ > BKPLAST))
-  { fprintf(stderr,"-E-BACKUP: unknown backup type (%d)\r\n", typ); 
-    fflush(stderr);
-    return -(ERRZ74 + ERRMLAST);
-  }
-  if (!path || !strlen(path))
-  { fprintf(stderr,"-E-BACKUP: empty path\r\n");
-    fflush(stderr);
-    return -(ERRZ74 + ERRMLAST);
-  }
+  if (!volmask || (volmask >> MAX_VOL) || typ < BKP_FULL || typ > BKPLAST)
+    return s;
+  if (!bkp_destination_ok(path)) return bkp_error();
+  memset(&h, 0, sizeof(h));
+  h.magic = BKP_MAGIC_V2;
+  h.type = typ;
+  for (j = 0; j < MAX_VOL; j++)
+    if (volmask & (1U << j)) vols[n++] = j;
+  h.nvols = n;
+  fd = bkp_temp(path, &tmp);
+  if (fd < 0) { s = bkp_error(); goto done; }
+  buf = malloc(256 * 1024);
+  if (!buf) { s = bkp_error(); goto done; }
 
-  fprintf(stderr,"-I-BACKUP: start %s backup...\r\n", bkptypes[typ]);
-  fflush(stderr);
-  nvols = 0;
-  for (j = 0; j < 16; j++)
-  { if (volmask & (1 << j))			// VOL masked
-    { if (NULL == systab->vol[j]->vollab)	// not mounted ?
-      { return -(ERRZ90 + ERRMLAST);		//   return error
-      }
-      if (systab->vol[j]->local_name[0])	// remote VOL ?
-      { return -(ERRZ91 + ERRMLAST);		//   return error
-      }
-      if (systab->vol[j]->bkprunning)		// backup is running ?
-      { fprintf(stderr,"-E-BACKUP: backup is running on VOL%d\r\n", j+1);
-        fflush(stderr);
-        return -(ERRZ74 + ERRMLAST);
-      }
-      vols[nvols++] = j;
+  // Acquire gates first, then drain queues with no volume lock held.
+  for (j = 0; j < n; j++)
+  { vol_def *v = systab->vol[vols[j]];
+    volnum = vols[j] + 1;
+    if (!v->vollab) { s = -(ERRZ90 + ERRMLAST); goto done; }
+    if (v->local_name[0]) { s = -(ERRZ91 + ERRMLAST); goto done; }
+    while (SemOp(SEM_GLOBAL, WRITE));
+    if (!v->vollab || v->dismount_flag || v->bkprunning || v->upto ||
+        systab->start_user == -1 || !bkp_valid_label(v->vollab))
+    { SemOp(SEM_GLOBAL, -curr_lock); goto done; }
+    // A held VIEW buffer can be edited outside the database lock.
+    for (k = 0; k < systab->maxjob + systab->vol[0]->num_of_net_daemons; k++)
+      if (systab->jobtab[k].view[vols[j]]) break;
+    if (k != systab->maxjob + systab->vol[0]->num_of_net_daemons)
+    { SemOp(SEM_GLOBAL, -curr_lock); goto done; }
+    v->bkprunning = getpid();
+    owned++;
+    SemOp(SEM_GLOBAL, -curr_lock);
+  }
+  inter_add(&systab->delaywt, 1);
+  delayed = 1;
+  do_queueflush(0);
+  inter_add(&systab->delaywt, -1);
+  delayed = 0;
+  h.time = time(NULL);
+  for (j = 0; j < n; j++)
+  { vol_def *v = systab->vol[vols[j]];
+    volnum = vols[j] + 1;
+    while (SemOp(SEM_GLOBAL, WRITE));
+    labels[j] = malloc(v->vollab->header_bytes);
+    if (labels[j]) memcpy(labels[j], v->vollab, v->vollab->header_bytes);
+    SemOp(SEM_GLOBAL, -curr_lock);
+    if (!labels[j]) { s = bkp_error(); goto done; }
+    memcpy(&h.volnams[j], (const void *)&labels[j]->volnam, sizeof(var_u));
+  }
+  if (DB_WriteFull(fd, &h, sizeof(h)) < 0) { s = bkp_error(); goto done; }
+  for (j = 0; j < n; j++)
+    if (DB_WriteFull(fd, labels[j], labels[j]->header_bytes) < 0)
+    { s = bkp_error(); goto done; }
+  for (j = 0; j < n; j++)
+  { label_block *l = labels[j];
+    src = open(systab->vol[vols[j]]->file_name, O_RDONLY);
+    if (src < 0) { s = bkp_error(); goto done; }
+    for (block = 1; block <= l->max_block; block++)
+    { if (partab.jobtab->attention) { s = -(ERRZ51 + ERRMLAST); goto done; }
+      if (!bkp_allocated(l, block)) continue;
+      if (lseek(src, bkp_offset(l, block), SEEK_SET) < 0 ||
+          DB_ReadFull(src, buf, l->block_size) < 0)
+      { s = bkp_error(); goto done; }
+      if (typ != BKP_FULL && ((DB_Block *)buf)->bkprevno != l->bkprevno)
+        continue;
+      rec = VOLBLK(j, block);
+      if (DB_WriteFull(fd, &rec, sizeof(rec)) < 0 ||
+          DB_WriteFull(fd, buf, l->block_size) < 0)
+      { s = bkp_error(); goto done; }
     }
+    close(src);
+    src = -1;
   }
-  fprintf(stderr, "-I-BACKUP: Backup volumes");
-  for (j = 0; j < nvols; j++)
-    fprintf(stderr, " %d", vols[j] + 1);
-  fprintf(stderr, "\r\n");
-  fflush(stderr);
+  rec = 0;
+  if (DB_WriteFull(fd, &rec, sizeof(rec)) < 0 ||
+      bkp_publish(&fd, tmp, path) < 0)
+  { s = bkp_error(); goto done; }
+  s = 0;
 
-  s  = 0;					// init vars
-  fd = 0;
-  max_blkbuf = 0;
-  for (j = 0; j < nvols; j++)
-  { labbufs[j] = NULL;
-    chgbufs[j] = NULL;
-  }
-
-  old_volnum = volnum;				// save old VOL number
-
-  for (j = 0; j < nvols; j++)
-  { vol    = vols[j];
-    volnum = vol + 1;
-    while (SemOp( SEM_GLOBAL, WRITE));
-    if (systab->vol[vol]->bkprunning)		// check BACKUP state
-    { fprintf(stderr,"-E-BACKUP: backup is running on VOL%d\r\n", j+1);
-      fflush(stderr);
-      s = -(ERRZ74 + ERRMLAST);			//   already running
+done:
+  // Advance revisions only after publication and before releasing writers.
+  for (j = 0; j < owned; j++)
+  { vol_def *v = systab->vol[vols[j]];
+    volnum = vols[j] + 1;
+    while (SemOp(SEM_GLOBAL, WRITE));
+    if (!s && typ != BKP_CUMULATIVE)
+    { v->vollab->bkprevno++;
+      v->map_dirty_flag |= VOLLAB_DIRTY;
     }
-    else 
-      systab->vol[vol]->bkprunning = 1;		// set BACKUP state
-    SemOp( SEM_GLOBAL, -WRITE);
-    if (s) goto ErrOut;				// failed ?, bail out
-
-    vollab = systab->vol[vol]->vollab;		// current VOL label
-    vollabs[j] = vollab;			// save VOL label
-    headoffs[j] = (off_t) -1;			// header offset unkown
-
-    labbufs[j] = (label_block *) malloc(vollab->header_bytes);
-    if (NULL == labbufs[j])
-    { s = -(errno + ERRMLAST + ERRZLAST);
-      goto ErrOut;
-    }
-    chgbufs[j] = (u_char *) malloc(vollab->header_bytes - SIZEOF_LABEL_BLOCK);
-    if (NULL == chgbufs[j])
-    { s = -(errno + ERRMLAST + ERRZLAST);
-      goto ErrOut;
-    }
-    if (sizeof(u_int) + vollab->block_size > max_blkbuf)
-      max_blkbuf = sizeof(u_int) + vollab->block_size;
-  }
-
-  blkbuf = (bkpblk_t *) malloc(max_blkbuf);	// allocate blkbuf
-  if (NULL == blkbuf)				// failed?
-  { s = -(errno + ERRMLAST + ERRZLAST);		//   return error
-    goto ErrOut;
-  }
-
-  fprintf(stderr,"-I-BACKUP: opening file %s...\r\n", path); fflush(stderr);
-  fd = open(path, O_TRUNC | O_WRONLY | O_CREAT, 0644); // open backup file
-  if (fd < 0)					// failed?
-  { s = -(errno + ERRMLAST + ERRZLAST);		//   return error
-    goto ErrOut;
-  }
-
-  for (pass = 1; pass <= 5; pass++)
-  { fprintf(stderr,"-I-BACKUP: PASS %d...\r\n", pass); fflush(stderr);
-    done   = 1;					// assume done
-    dolock = 1;					// assume do VOL lock
-
-    for (j = 0; j < nvols; j++)
-    { volnum = vols[j] + 1;
-      while (SemOp( SEM_GLOBAL, READ));		// acquire READ locks
-    }
-
-    for (j = 0; j < nvols; j++)
-    { vol    = vols[j];				// set current VOL
-      vollab = vollabs[j];
-
-      bcopy(vollab, labbufs[j], vollab->header_bytes);// copy VOL label
-      if (1 == pass)				// always do 1 pass
-      { done   = 0;
-        dolock = 0;
-      }
-      else
-      { bcopy(systab->vol[vol]->chgmap, chgbufs[j],// copy chg map
-              vollab->header_bytes - SIZEOF_LABEL_BLOCK);
-        done   = done &&
-	         (0 == systab->vol[vol]->blkchanged);// done if nothing changed
-        dolock = dolock &&
-                 ((5 == pass) || 			// last pass
-	          (systab->vol[vol]->blkchanged < 300));// OR not much changed
-        fprintf(stderr, "-I-BACKUP: VOL%d has %d modified blocks\r\n",
-                	vol + 1, systab->vol[vol]->blkchanged); fflush(stderr);
+    if (!s && v->vollab->journal_available)
+    { int jfd = attach_jrn(vols[j], partab.jnl_fds, partab.jnl_seq);
+      if (jfd > 0)
+      { jrnrec jj;
+        memset(&jj, 0, sizeof(jj));
+        jj.action = JRN_BACKUP;
+        jj.time = MTIME(0);
+        DoJournal(&jj, 0);
+        FlushJournal(vols[j], jfd, 0);
+        SyncFD(jfd);
       }
     }
-
-    for (j = 0; j < nvols; j++)
-    { vol = vols[j];
-      if (done || dolock)			// done OR need to lock ?
-      { systab->vol[vol]->writelock = 1;	//   inhibit write
-      }
-      if (!done)				// not done ?
-      { if (!dolock)				// VOL not locked ?
-        { bzero(systab->vol[vol]->chgmap, 	// track changes
-	        vollab->header_bytes - SIZEOF_LABEL_BLOCK);
-          systab->vol[vol]->blkchanged = 0;
-          systab->vol[vol]->track_changes = 1;
-        }
-      }
-    }
-
-    // dolock done
-    // false  false	write headers, WRITE phase
-    //			release global locks
-    // false  true	#changed > 300, and 5 != pass, headers are OK
-    //			writelock + release global locks
-    // true   false	#changed < 300 OR 5 == pass, write headers, WRITE phase
-    //			VOLs are writelocked, cannot be changed
-    //			release global locks
-    // true   true	5 == pass, headers are OK
-    //			writelock, release global locks
-
-    if (done || dolock)
-    { fprintf(stderr, "-I-BACKUP: write lock volumes...\r\n");
-      fflush(stderr);
-    }
-
-    for (j = 0; j < nvols; j++)
-    { volnum = vols[j] + 1;
-      SemOp( SEM_GLOBAL, -READ);		// release READ locks
-    }
-
-    // NB. The allocated blocks are marked in the map, 
-    //     but the KILLs run in the background, which 
-    //	   clear bits in the map.
-    //     Wait for the queues to be emtpy, the map block
-    //     won't change then.
-    if (done || dolock)
-      do_queueflush(1);                         // flush daemon queues
-
-    if (done) break;
-
-    if (1 == pass)				// on 1st pass
-    { bzero(&bheader, sizeof(bkphdr_t));	// write dummy BACKUP header
-      s = bkp_write(fd, &bheader, sizeof(bkphdr_t)); // write out
-      if (s < 0) goto ErrOut;			
-    }
-    for (j = 0; j < nvols; j++)
-    { vollab = vollabs[j];			// VOL label
-      if ((off_t) -1 == headoffs[j])		// headoffs[] not set ?
-      { headoffs[j] = lseek(fd, 0, SEEK_CUR);	// query current offset
-        if ((off_t) -1 == headoffs[j]) 		// failed ?
-        { s = -(errno + ERRMLAST + ERRZLAST);
-          goto ErrOut;
-        }
-      }
-      else
-      { s = bkp_lseek(fd, headoffs[j], SEEK_SET);// seek to there
-        if (s < 0) goto ErrOut;
-      }
-      s = bkp_write(fd, vollab, vollab->header_bytes);
-      if (s < 0) goto ErrOut;
-    }
-
-						// save changed blocks
-    s = bkp_lseek(fd, 0, SEEK_END);		// go to EOF
-    if (s < 0) goto ErrOut;
-
-    for (j = 0; j < nvols; j++)
-    { vol    = vols[j];
-      vollab = vollabs[j];
-      fprintf(stderr,"-I-BACKUP: saving VOL%d...", vol+1);
-      if (1 == pass)				// 1st pass ?
-      { map = (u_char *) ((void*) labbufs[j] + SIZEOF_LABEL_BLOCK);
-      }
-      else					// on subsequent passes
-      { map = chgbufs[j];			// use chgbuf
-      }
-
-      blkoff = 0;				// clear blkoff
-      nwritten = 0;				// clear nwritten
-      // NB. in the map bit 0 is always set, bit 1 is set
-      //     because block 1 is allocated. Block 1 is stored
-      //     physically just after the map.
-      c = map; 					// range setup
-      end = map + vollab->max_block / 8;
-      for (; c <= end; c++, blkoff += 8)	// scan current map
-      { if (0 == *c)				// empty ?
-          continue;
-        for (i = 0; i < 8; i++)			// check blocks
-        { if (*c & (1 << i))			// changed? (allocated?)
-          { blknum = blkoff + i;
-	    if (blknum && 			// NB. block 0 does not exists!
-		(blknum <= vollab->max_block))	// valid block ?
-            { volnum = vol + 1;
-              while (SemOp( SEM_GLOBAL, READ));	//   read block
-              level = 0;
-	      // NB. the block may be deleted
-              s = GetBlockRaw(blknum, __FILE__, __LINE__);
-              if (s < 0) goto ErrOut;
-              bcopy(blk[level]->mem, 
-		    &blkbuf->mem, 
-		    vollab->block_size);
-              SemOp( SEM_GLOBAL, -READ);
-
-	      dowrite = (BKP_FULL == typ) ||	// FULL backup ?
-		(vollab->bkprevno == blkbuf->mem.bkprevno); // OR match BRN ?
-	      if (dowrite)
-              { blkbuf->block = VOLBLK(j,blknum); // set blknum
-                s = bkp_write(fd, blkbuf, sizeof(u_int) + vollab->block_size);
- 	        if (s < 0) goto ErrOut;
-	        nwritten++;
-	      }
-            } // block in range
-	  } // bit set
-        } // for all bits
-      } // end of SCAN map
-      fprintf(stderr," %u blocks\r\n", nwritten); fflush(stderr);
-    } // end of VOLs
-    
-    if (dolock)					// writelocked VOLs ?
-      break;					//   done
-
-  } // end of WRITE pass
-
-  // NB. backed up VOLs are writelock-ed here!
-
-ErrOut:
-  if (0 == s)					// no error ?
-  { offs = lseek(fd, 0, SEEK_SET);		// write BACKUP header
-    if ((off_t) -1 == offs)
-    { s = -(errno + ERRMLAST + ERRZLAST);
-    }
-    if (0 == s)					// no error ?
-    { bheader.magic = ~MUMPS_MAGIC;		// construct BACKUP header
-      bheader.time  = time(0);			// current UNIX time
-      bheader.type  = typ;			// backup type
-      bheader.nvols = nvols;			// no. of VOLs in backup
-      for (j = 0; j < nvols; j++)
-      { bheader.volnams[j] = vollabs[j]->volnam;// VOL names
-      }
-      s = bkp_write(fd, &bheader, sizeof(bkphdr_t)); // write header
-      if (0 == s)				// no error ?
-      { s = close(fd);				//   close backup file
-        if (s < 0)				//   failed ?
-        { s = -(errno + ERRMLAST + ERRZLAST);	// make error code
-        }
-      }
-    }
+    v->bkprunning = 0;
+    SemOp(SEM_GLOBAL, -curr_lock);
   }
-
-  for (j = 0; j < nvols; j++)
-  { vol = vols[j];
-    volnum = vol + 1;
-    while (SemOp( SEM_GLOBAL, WRITE));		// acquire WRITE locks
-  }
-
-  for (j = 0; j < nvols; j++)
-  { vol    = vols[j];				// current VOL
-    vollab = vollabs[j];			// current VOL label
-    systab->vol[vol]->track_changes = 0;	// do NOT track changes
-    systab->vol[vol]->bkprunning = 0;		// clear backup state
-    systab->vol[vol]->writelock = 0;		// enable write
-    if (0 == s)
-    { if ((BKP_FULL == typ) || (BKP_SERIAL == typ))// FULL or SERIAL?
-      { vollab->bkprevno++;			//   increment BRN
-        systab->vol[vol]->map_dirty_flag |= VOLLAB_DIRTY;// mark LABEL blk dirty
-      }
-    }
-  }
-
-  if (0 == s)					// no error ?
-  { for (j = 0; j < nvols; j++)
-    { vol = vols[j];				// current VOL
-      if (systab->vol[vol]->vollab->journal_available) // journal available ?
-      { jfd = attach_jrn(vol, &partab.jnl_fds[0],// attach JRN file
-			      &partab.jnl_seq[0]);
-        if (jfd > 0)
-        { jrnrec jj;                            // write BACKUP record
-          jj.action = JRN_BACKUP;
-          jj.time = MTIME(0);
-          jj.uci = 0;
-          volnum = vol + 1;
-          DoJournal(&jj, 0);                    // do journal
-          FlushJournal(vol, jfd, 0);            // flush journal
-          SyncFD(jfd);                          // sync to disk
-        }
-      }
-    }
-  }
-
-  for (j = 0; j < nvols; j++)
-  { vol = vols[j];
-    volnum = vol + 1;
-    SemOp( SEM_GLOBAL, -WRITE);			// release WRITE locks
-  }
-
-  inter_add(&systab->delaywt, -1);              // release WRITEs
-  MEM_BARRIER;
-
-  for (j = 0; j < nvols; j++)
-  { if (labbufs[j]) free(labbufs[j]);		// release mem
-    if (chgbufs[j]) free(chgbufs[j]);
-  }
-  if (blkbuf) free(blkbuf);
-  if (fd) 					// fd open ?
-  { close(fd);					//   close it
-    if (s) unlink(path);			//   when error delete it
-  }
-
-  if (s)
-  { fprintf(stderr, "-E-BACKUP: failed with error code %d\r\n", s);
-  }
-  else
-  { fprintf(stderr,"-I-BACKUP: completed\r\n");
-  }
-  fflush(stderr);
-
-  volnum = old_volnum;				// restore old VOL number
-
+  if (delayed) inter_add(&systab->delaywt, -1);
+  if (src >= 0) close(src);
+  if (fd >= 0) close(fd);
+  if (tmp) { if (s) unlink(tmp); free(tmp); }
+  for (j = 0; j < n; j++) free(labels[j]);
+  free(buf);
+  volnum = oldvol;
+  fprintf(stderr, s ? "-E-BACKUP: failed (%d)\n" : "-I-BACKUP: completed\n", s);
   return s;
 }
-
-
-//-----------------------------------------------------------------------------
-// Function: DB_Restore
-// Descript: Restore a single volume from the backup file.
-// Input(s): bkp_path - input backup file
-// 	     bkp_vol - index of volume to restore in the backup file
-//	     vol_path - output volume file
-// Return:   None
-//
 
 short DB_Restore(const char *bkp_path, int bkp_vol, const char *vol_path)
-{ int bkp_fd, vol_fd;				// backup/volume file descriptor
-  short s;					// status
-  int i;					// handy int
-  label_block *volbuf;				// target VOL label
-  u_char *blkbuf;				// target block buffer
-  u_int copied;					// copy block from backup to tgt
-  u_int nwritten;				// no. of blocks written
-  bkphdr_t bheader;				// backup file header
-  off_t offs;					// file offset
-  u_char tmp[64];				// temporary string
-  char volnam[MAX_NAME_BYTES + 1];		// target volume name
-  union {
-    label_block vollab;				// label block
-    u_char tmp[SIZEOF_LABEL_BLOCK];		// storage for label block
-  } u;
-  u_int volblk;					// combined volume + block no.
-  int vol;					// backup volume number
-  u_int blknum;					// block number
-  int block_sizes[MAX_VOL];			// volume block sizes
-  int new_vol;					// new volume file flag
-  time_t tmp_time;				// temp storage
+{ bkphdr_t h;
+  union { label_block l; u_char bytes[SIZEOF_LABEL_BLOCK]; } head;
+  label_block *labels[MAX_VOL] = {NULL}, *l, *base = NULL;
+  u_char *seen[MAX_VOL] = {NULL}, *buf = NULL;
+  int src = -1, dst = -1, old = -1, j, v, legacy;
+  char *tmp = NULL;
+  struct stat st, ost;
+  u_int rec, block;
+  ssize_t got;
+  off_t remaining;
+  short s = BKP_INVALID;
 
-  bkp_fd = 0;					// init vars
-  vol_fd = 0;
-  volbuf = NULL;
-  blkbuf = NULL;
-  tmp_time = 0;
-
-  if (!bkp_path || !strlen(bkp_path))		// check backup file path
-  { fprintf(stderr,"-E-RESTORE: empty backup file path\r\n");
-    fflush(stderr);
-    return -(ERRZ74 + ERRMLAST);
+  if (!bkp_destination_ok(vol_path)) return bkp_error();
+  src = open(bkp_path, O_RDONLY);
+  if (src < 0) return bkp_error();
+  if (fstat(src, &st) < 0) goto io;
+  if (!S_ISREG(st.st_mode) || bkp_same_file(&st, vol_path)) goto done;
+  if (DB_ReadFull(src, &h, sizeof(h)) < 0) goto io;
+  legacy = h.magic == (u_int)~MUMPS_MAGIC;
+  if ((!legacy && h.magic != BKP_MAGIC_V2) ||
+      h.type < BKP_FULL || h.type > BKPLAST ||
+      !h.nvols || h.nvols > MAX_VOL || bkp_vol < 1 ||
+      (u_int)bkp_vol > h.nvols) goto done;
+  bkp_vol--;
+  for (j = 0; j < h.nvols; j++)
+  { if (DB_ReadFull(src, head.bytes, sizeof(head.bytes)) < 0) goto io;
+    if (!bkp_valid_label(&head.l) ||
+        memcmp((const void *)&head.l.volnam, &h.volnams[j], sizeof(var_u)))
+      goto done;
+    labels[j] = malloc(head.l.header_bytes);
+    seen[j] = calloc(head.l.max_block / 8 + 1, 1);
+    if (!labels[j] || !seen[j]) goto io;
+    memcpy(labels[j], head.bytes, sizeof(head.bytes));
+    if (DB_ReadFull(src, (u_char *)labels[j] + sizeof(head.bytes),
+                   head.l.header_bytes - sizeof(head.bytes)) < 0) goto io;
+    if (!bkp_allocated(labels[j], 0) || !bkp_allocated(labels[j], 1)) goto done;
   }
-
-  if ((bkp_vol < 1) || (bkp_vol > MAX_VOL))	// check volume index
-  { fprintf(stderr,"-E-RESTORE: invalid volume index\r\n");
-    fflush(stderr);
-    return -(ERRZ74 + ERRMLAST);
-  }
-  bkp_vol--;					// adjust volume index
-
-
-  if (!vol_path || !strlen(vol_path))
-  { fprintf(stderr,"-E-RESTORE: empty volume file path\r\n");
-    fflush(stderr);
-    return -(ERRZ74 + ERRMLAST);
-  }
-
-  fprintf(stderr,"-I-RESTORE: start restore...\r\n");
-  fflush(stderr);
-
-  fprintf(stderr,"-I-RESTORE: opening backup file %s...\r\n", bkp_path);
-  fflush(stderr);
-  bkp_fd = open(bkp_path, O_RDONLY); 		// open backup file
-  if (bkp_fd < 0)				// failed?
-  { s = -(errno + ERRMLAST + ERRZLAST);		//   return error
-    goto ErrOut;
-  }
-
-  fprintf(stderr,"-I-RESTORE: reading backup header...\r\n");
-  fflush(stderr);
-  s = bkp_read(bkp_fd, &bheader, sizeof(bkphdr_t));
-  if (s < 0) goto ErrOut;
-
-  if (bheader.magic != ~MUMPS_MAGIC)
-  { fprintf(stderr, "-E-RESTORE: not a backup file...\r\n");
-    fflush(stderr);
-    s = -(ERRZ74 + ERRMLAST);
-    goto ErrOut;
-  }
-
-  if ((bheader.type < BKP_FULL) || (bheader.type > BKPLAST))
-  { fprintf(stderr,"-E-RESTORE: unknown backup type (%d)\r\n", bheader.type); 
-    fflush(stderr);
-    s = -(ERRZ74 + ERRMLAST);
-    goto ErrOut;
-  }
-
-  strftime((char *) &tmp[0], sizeof(tmp), "%F %T", gmtime(&tmp_time));
-  bheader.time = tmp_time;
-  fprintf(stderr,"-I-RESTORE: backup type is %s\r\n",  bkptypes[bheader.type]);
-  fprintf(stderr,"-I-RESTORE: saved on %s\r\n", (char *) &tmp[0]);
-
-  fprintf(stderr, "-I-RESTORE: contains %d volume(s):\r\n", bheader.nvols);
-  for (i = 0; i < bheader.nvols; i++)
-  { UTIL_Cat_VarU(tmp, &bheader.volnams[i]);
-    fprintf(stderr, "\t%2d) %s", i+1, (char *) &tmp[0]);
-    if (i == bkp_vol)
-    { fprintf(stderr, " <==");
-      strcpy(volnam, (char *) &tmp[0]);
-    }
-    fprintf(stderr, "\r\n");
-  }
-  fflush(stderr);
-
-  if (bkp_vol + 1 > bheader.nvols)
-  { fprintf(stderr,"-E-RESTORE: invalid volume index\r\n");
-    fflush(stderr);
-    s = -(ERRZ74 + ERRMLAST);
-    goto ErrOut;
-  }
-
-  for (i = 0; i < bheader.nvols; i++)
-  { s = bkp_read(bkp_fd, &u.tmp, SIZEOF_LABEL_BLOCK);// read std volume LABEL
-    if (s < 0) goto ErrOut;
-    block_sizes[i] = u.vollab.block_size;	// save block size
-    if (i == bkp_vol)				// volume to restore ?
-    { volbuf = (label_block *) malloc(u.vollab.header_bytes);
-      if (NULL == volbuf)			// allocate buffers
-      { s = -(errno + ERRMLAST + ERRZLAST);
-	goto ErrOut;
-      }
-      blkbuf = (u_char *) malloc(block_sizes[i]);
-      if (NULL == blkbuf)
-      { s = -(errno + ERRMLAST + ERRZLAST);
-	goto ErrOut;
-      }
-      bcopy(&u.tmp, volbuf, SIZEOF_LABEL_BLOCK);// save volume header
-      s = bkp_read(bkp_fd, 
-		   SIZEOF_LABEL_BLOCK + (void *) volbuf,
-		   u.vollab.header_bytes - SIZEOF_LABEL_BLOCK);
-    }
-    else
-    { s = bkp_lseek(bkp_fd, 			// skip header bytes
-		    u.vollab.header_bytes - SIZEOF_LABEL_BLOCK,
-		    SEEK_CUR);
-
-    }
-    if (s < 0) goto ErrOut;			// return on error
-  }
-
-  fprintf(stderr,"-I-RESTORE: opening volume file %s...\r\n", vol_path);
-  fflush(stderr);
-  // NB. target volume may exists, if not create it
-  new_vol = 0;					// assume volume exists
-  vol_fd = open(vol_path, O_WRONLY);		// open volume file
-  if (vol_fd < 0)				// failed?
-  { if (BKP_FULL == bheader.type)		// FULL backup ?
-    { fprintf(stderr,"-W-RESTORE: creating volume file %s...\r\n", vol_path);
-      fflush(stderr);
-      vol_fd = open(vol_path, O_WRONLY | O_CREAT, 0644);// create it
-      if (vol_fd < 0)				// failed?
-      { s = -(errno + ERRMLAST + ERRZLAST);	//   return error
-        goto ErrOut;
-      }
-      new_vol = 1;				// new volume file
-    }
-    else
-    { fprintf(stderr, "-E-RESTORE: volume file not found\r\n");
-      fflush(stderr);
-      s = -(errno + ERRMLAST + ERRZLAST);
-      goto ErrOut;
+  l = labels[bkp_vol];
+  buf = malloc(256 * 1024);
+  if (!buf) goto io;
+  dst = bkp_temp(vol_path, &tmp);
+  if (dst < 0) goto io;
+  if (h.type != BKP_FULL)
+  { old = open(vol_path, O_RDONLY);
+    if (old < 0) goto io;
+    if (fstat(old, &ost) < 0 ||
+        DB_ReadFull(old, head.bytes, sizeof(head.bytes)) < 0) goto io;
+    if (!S_ISREG(ost.st_mode) || !bkp_valid_label(&head.l) || !head.l.clean ||
+        memcmp((const void *)&head.l.volnam, (const void *)&l->volnam, sizeof(var_u)) ||
+        head.l.block_size != l->block_size || head.l.header_bytes != l->header_bytes ||
+        head.l.max_block > l->max_block || head.l.bkprevno != l->bkprevno ||
+        ost.st_size != bkp_offset(&head.l, head.l.max_block + 1)) goto done;
+    base = malloc(head.l.header_bytes);
+    if (!base) goto io;
+    memcpy(base, head.bytes, sizeof(head.bytes));
+    if (DB_ReadFull(old, (u_char *)base + sizeof(head.bytes),
+                   head.l.header_bytes - sizeof(head.bytes)) < 0) goto io;
+    if (lseek(old, 0, SEEK_SET) < 0) goto io;
+    remaining = ost.st_size;
+    while (remaining)
+    { if (partab.jobtab->attention) { s = -(ERRZ51 + ERRMLAST); goto done; }
+      size_t len = remaining > 256 * 1024 ? 256 * 1024 : (size_t)remaining;
+      if (DB_ReadFull(old, buf, len) < 0 || DB_WriteFull(dst, buf, len) < 0)
+        goto io;
+      remaining -= len;
     }
   }
-
-  fprintf(stderr, "-I-RESTORE: writing volume header...\r\n");
-  fflush(stderr);
-  volbuf->journal_available = 0;		// clear journal settings
-  volbuf->journal_requested = 0;
-  bzero(&volbuf->journal_file[0], JNL_FILENAME_MAX + 1);
-  volbuf->clean = 1;				// mark volume as clean
-  s = bkp_write(vol_fd, volbuf, volbuf->header_bytes);// write VOL header
-  if (s < 0) goto ErrOut;
-
-  // DB_DumpHeader((u_char *) volbuf, volbuf->header_bytes);
-
-  if (new_vol)					// expand if new volume file
-  { fprintf(stderr, "-I-RESTORE: expanding volume...\r\n");
-    fflush(stderr);
-    bzero(blkbuf, volbuf->block_size);
-    for (i = 0; i < volbuf->max_block; i++)
-    { s = bkp_write(vol_fd, blkbuf, volbuf->block_size);
-      if (s < 0) goto ErrOut;
-    }
-  }
-
-  fprintf(stderr, "-I-RESTORE: restoring blocks...\r\n");
-  fflush(stderr);
-
-  nwritten = 0;					// no. of blocks written
+  if (ftruncate(dst, bkp_offset(l, l->max_block + 1)) < 0) goto io;
   for (;;)
-  { s = bkp_read(bkp_fd, &volblk, sizeof(u_int));// read block number
-    if (s < 0)					// failed?
-    { if (-(ERRZ38 + ERRMLAST) == s)		// EOF reached?
-      { s = 0;					//   clear status flag
-        break;					//   done
-      }
-      goto ErrOut;				// return error
+  { if (partab.jobtab->attention) { s = -(ERRZ51 + ERRMLAST); goto done; }
+    do { got = read(src, &rec, 1); } while (got < 0 && errno == EINTR);
+    if (got < 0) goto io;
+    if (!got && legacy) break;
+    if (!got) goto done;
+    if (DB_ReadFull(src, (char *)&rec + 1, sizeof(rec) - 1) < 0) goto io;
+    if (!rec && !legacy)
+    { do { got = read(src, buf, 1); } while (got < 0 && errno == EINTR);
+      if (got != 0) goto done;
+      break;
     }
-    ASSERT(VOLNORAW(volblk));                   // VOLNO valid
-    vol = VOLNO(volblk);			// get volume no.
-    blknum = BLKNO(volblk);			// get block no.
-    if (vol + 1 > bheader.nvols)		// check volume index
-    { fprintf(stderr,"-E-RESTORE: volume index out of range\r\n");
-      fflush(stderr);
-      s = -(ERRZ74 + ERRMLAST);
-      goto ErrOut;
-    }
-    if ((0 == blknum) ||
-        (blknum > volbuf->max_block))		// check block number
-    { fprintf(stderr,"-E-RESTORE: block number %u is out of range\r\n", blknum);
-      fflush(stderr);
-      s = -(ERRZ74 + ERRMLAST);
-      goto ErrOut;
-    }
-    copied = 0;					// assume no copy
-    if (vol == bkp_vol)				// restore?
-    { s = bkp_read(bkp_fd, blkbuf, volbuf->block_size);// read block
-      if (s < 0) goto ErrOut;
-      offs = (off_t) blknum - 1;		// NB. block 1 is stored
-						//   at offset 0
-      offs = (offs * (off_t) volbuf->block_size)// calc. target volume offset
-	     + (off_t) volbuf->header_bytes;
-      s = bkp_lseek(vol_fd,			// go to block in target
-		    offs,
-		    SEEK_SET);
-      if (s < 0) goto ErrOut;
-      // fprintf(stderr, " %u", blknum);
-      s = bkp_write(vol_fd, blkbuf, volbuf->block_size);// write out
-      copied = 1;
-    }
-    else
-    { s = bkp_lseek(bkp_fd, block_sizes[vol], SEEK_CUR);// skip it
-    }
-    if (s < 0) goto ErrOut;			// return on error
-
-    nwritten += copied;
-    if (0 == (nwritten % 1000))
-    { fprintf(stderr, "-I-RESTORE: #%u...\r\n", nwritten);
-      fflush(stderr);
-    }
+    v = VOLNO(rec);
+    block = BLKNO(rec);
+    if (v < 0 || (u_int)v >= h.nvols || !block ||
+        block > labels[v]->max_block) goto done;
+    if (DB_ReadFull(src, buf, labels[v]->block_size) < 0) goto io;
+    if (!legacy && (!bkp_allocated(labels[v], block) ||
+        (seen[v][block / 8] & (1U << (block % 8))))) goto done;
+    seen[v][block / 8] |= 1U << (block % 8);
+    if (v == bkp_vol && bkp_allocated(l, block) &&
+        (lseek(dst, bkp_offset(l, block), SEEK_SET) < 0 ||
+         DB_WriteFull(dst, buf, l->block_size) < 0)) goto io;
   }
-
-ErrOut:
-  if (volbuf) free(volbuf);			// release memory
-  if (blkbuf) free(blkbuf);
-
-  if (bkp_fd)					// backup file open?
-  { close(bkp_fd);				//   close it
+  // Full archives require all allocated blocks. Incrementals must at least
+  // supply blocks absent from the base's allocation map.
+  for (j = 0; j < h.nvols; j++)
+    for (block = 1; block <= labels[j]->max_block; block++)
+      if (bkp_allocated(labels[j], block) &&
+          !(seen[j][block / 8] & (1U << (block % 8))) &&
+          (h.type == BKP_FULL ||
+           (j == bkp_vol && base &&
+            (block > base->max_block || !bkp_allocated(base, block))))) goto done;
+  // Zero freed blocks so subsequent map recovery cannot resurrect them.
+  if (base)
+  { memset(buf, 0, l->block_size);
+    for (block = 1; block <= base->max_block; block++)
+      if (bkp_allocated(base, block) && !bkp_allocated(l, block) &&
+          (lseek(dst, bkp_offset(l, block), SEEK_SET) < 0 ||
+           DB_WriteFull(dst, buf, l->block_size) < 0)) goto io;
   }
-  if (vol_fd)					// volume file open?
-  { close(vol_fd);				//   close it
-    if (s)					// any error ?
-    { unlink(vol_path);				//   remove it
-    }
-  }
-
-  if (s)
-  { fprintf(stderr, "-E-RESTORE: failed with error code %d\r\n", s);
-  }
-  else
-  { fprintf(stderr, "-I-RESTORE: completed\r\n");
-  }
-  fflush(stderr);
+  l->clean = 1;
+  l->journal_available = l->journal_requested = 0;
+  memset(l->journal_file, 0, sizeof(l->journal_file));
+  if (h.type != BKP_CUMULATIVE) l->bkprevno++;
+  if (lseek(dst, 0, SEEK_SET) < 0 ||
+      DB_WriteFull(dst, l, l->header_bytes) < 0 ||
+      bkp_publish(&dst, tmp, vol_path) < 0) goto io;
+  s = 0;
+  goto done;
+io:
+  s = bkp_error();
+done:
+  if (src >= 0) close(src);
+  if (dst >= 0) close(dst);
+  if (old >= 0) close(old);
+  if (tmp) { if (s) unlink(tmp); free(tmp); }
+  for (j = 0; j < MAX_VOL; j++) { free(labels[j]); free(seen[j]); }
+  free(base);
+  free(buf);
+  fprintf(stderr, s ? "-E-RESTORE: failed (%d)\n" : "-I-RESTORE: completed\n", s);
   return s;
 }
-
 
 void TX_Set(gbd *ptr)
 { u_int64 txid;

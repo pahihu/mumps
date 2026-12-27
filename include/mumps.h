@@ -726,6 +726,9 @@ typedef struct __ALIGNED__ PARTAB              // define the partition table
   simple_mvar seqref;				// last SEQUENCE ref
   u_char *gbd_mem;				// local buffer memory
   int gbd_nlocal;				// no. of local buffers
+  char bkpfile[VOL_FILENAME_MAX], rstfile[VOL_FILENAME_MAX];
+  u_int bkpvolmask;
+  int bkptyp;
   struct GBD *gbd_local;			// local GBD table
 }partab_struct;        				// end of partab type
 						// sizeof(partab) = 339

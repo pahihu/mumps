@@ -867,13 +867,6 @@ start:
           (MTIME(0) != last_map_write[vol]))            //     not updated ?
       { do_map_write(vol);				// write map
       }							// end map write
-      if ((!myslot) && (systab->vol[vol]->writelock < 0)) // check wrtlck
-      { do_queueflush(0);                               // flush queues
-        inter_add(&systab->delaywt, -1);                // enable WRITEs
-        MEM_BARRIER;
-        // Set the writelock to a positive value when all quiet
-        systab->vol[vol]->writelock = abs(systab->vol[vol]->writelock);
-      }							// end wrtlock
       if ((SLOT_JRN == myslot) &&
           (systab->vol[vol]->vollab->journal_available) && // jrn available ?
           (systab->vol[vol]->lastdojrn < MTIME(0)) &&   // DoJrn is old ?
@@ -892,6 +885,7 @@ start:
     // within the same wall-clock second. The old MILLITIME gate used
     // second-resolution Mtime and could suppress work for nearly a second.
     {
+    while (SemOp(SEM_WD, WRITE));
 #ifdef MV1_CKIT
     if (ck_ring_dequeue_spmc(                           // any writes?
                 &systab->vol[0]->dirtyQ,
@@ -909,7 +903,6 @@ start:
       systab->vol[0]->wd_tab[myslot].doing = DOING_GARB;
     }
 #else
-    while (SemOp( SEM_WD, WRITE));			// lock WD
     dirtyQr = systab->vol[0]->dirtyQr;
     garbQr  = systab->vol[0]->garbQr;
     if (systab->vol[0]->dirtyQ[dirtyQr] != NULL)	// any writes?
@@ -926,8 +919,9 @@ start:
       systab->vol[0]->garbQ[garbQr] = 0;
       systab->vol[0]->garbQr = (garbQr+1) & (NUM_GARB-1); // increment ptr
     }
-    SemOp( SEM_WD, -WRITE);				// release WD lock
+
 #endif
+    SemOp(SEM_WD, -WRITE);
     }
   }							// end looking for work
 
@@ -1611,7 +1605,8 @@ void do_queueflush(int dodelay)
   // cannot empty garbage queue, if have a READ lock (needs WRITE lock)
 
   while (TRUE)					// loop
-  { 
+  {
+    while (SemOp(SEM_WD, WRITE));
 #ifdef MV1_CKIT
     i = (0 < ck_ring_size(&systab->vol[0]->dirtyQ));
     i = (i) ||
@@ -1623,9 +1618,10 @@ void do_queueflush(int dodelay)
 	 (systab->vol[0]->garbQ[systab->vol[0]->garbQr]
 	 != 0));				// and garbQ
 #endif
-    for (j = 1; j < systab->vol[0]->num_of_daemons; j++) // each one
+    for (j = partab.jobtab ? 0 : 1; j < systab->vol[0]->num_of_daemons; j++)
     { i = ((i) || (systab->vol[0]->wd_tab[j].doing != 0));
     }
+    SemOp(SEM_WD, -WRITE);
     if (!i)					// if all clear
     { break;					// leave loop
     }

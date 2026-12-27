@@ -75,7 +75,8 @@ void ic_map(int flag, int vol, int dbfd);		// check the map
 
 int DB_ic(int volume, int block)                  	 // integrity checker
 { 
-  if (volume > MAX_VOL)					// within limits?
+  if (block == -3) return -ERRM38; // reserved for daemon recovery
+  if (volume < 1 || volume > MAX_VOL)					// within limits?
   { return (-ERRM26);					// no - error
   }
   if (systab->vol[volume-1]->vollab == NULL)		// is it mounted?
@@ -556,7 +557,11 @@ void ic_map(int flag, int vol, int dbfd)		// check the map
   while (c <= e)					// scan the map
   { base = ((u_int) (c - (u_char *) systab->vol[vol]->map)) << 3;
 							// base block number
-    while (SemOp(SEM_GLOBAL, lock));			// grab a lock
+    while (SemOp(SEM_GLOBAL, lock));
+    if (flag != -1 && flag != -3)
+    { short s = DB_WriteGuard();
+      if (s < 0) { icerr = s; SemOp(SEM_GLOBAL, -curr_lock); return; }
+    }
 
     for (off = off+0; off < 8; off++)			// scan the byte
     { block = base + off;				// the block#
