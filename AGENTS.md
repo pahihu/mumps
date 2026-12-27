@@ -58,3 +58,60 @@
 - Prefer regression cases which fail before a fix and pass after it; run
   sanitizer checks when feasible. Report which platforms and checks were
   actually run, not merely expected to pass.
+
+## Layout
+- `init/` startup, `mumps` options, systab defaults
+- `database/` globals; `db_daemon.c` (write and network daemons), `dgp.c`
+  (client, mount), `dgp_main.c` (replication), `db_set.c`/`db_kill.c`
+  (journaling is also where replication is sent)
+- `runtime/` interpreter; `runtime_ssvn.c` holds `^$SYSTEM` settings
+- `util/`, `compile/`, `symbol/`, `seqio/`, `include/`
+- `doc/manual.md` user manual, `external/` vendored nanomsg
+- `utils` M utility routines (`^%...`)
+
+## Build (Linux, DGP on)
+nanomsg comes from `external/nanomsg-1.1.5.tar.gz`. Build it with cmake, or
+compile `src/**/*.c` by hand into `libnanomsg.a` and copy `src/*.h` to
+`$NN/include/nanomsg/`.
+
+    make OSTYPE=linux mumps \
+      EXTRA="-O -g -fsigned-char -Wall -Iinclude -Imv1api -I$NN/include -D_FILE_OFFSET_BITS=64 -DMV1_DGP=1" \
+      LIBS="-L$NN/lib -lnanomsg -lpthread -lm -lcrypt -lrt"
+
+The Makefile does not track headers well: `make clean` after changing one.
+
+## Test
+    tests/dgp_regress.py ./mumps [baseport]
+
+There is no broader automated test suite for DGP. Add a check there with each
+DGP or replication fix, and see it fail on the unfixed binary.
+
+## Running environments by hand
+    mumps -v DBV -b 4 -s 4000 db                   # create
+    mumps -j 20 -i 1 -n 3 -u tcp://127.0.0.1 -p 5000 db   # start, net daemons
+    echo 'W $ZV' | mumps db                        # a job (end with H)
+    echo 'K ^$J' | mumps db                        # shut down
+
+- Daemons refuse requests for a few seconds after start (RESTART phase).
+- Block size limits the value size (4KB blocks cannot hold 20KB strings).
+- After a crash or `kill -9`, remove leftover shared memory (`ipcs`/`ipcrm`).
+
+## Replication requirements
+- Primary and replica volumes have the same name.
+- Journaling is on for the volume (`JOURNAL_FILE`, `JOURNAL_REQUESTED`) and
+  for each global (`^$G(name,"JOURNAL")`; `^$G("$GLOBAL","JOURNAL")` sets the
+  default for new ones, per UCI).
+- `CASCADED` is set on the link into the server which forwards.
+- `TRANTAB` entries read `target=source`, e.g. `^DST=^SRC`.
+
+## Pitfalls
+- Replication is sent while the global write lock is held, so a slow replica
+  stalls all writers.
+- `DGP_RECV_TIMEOUT` defaults to -1: while a mounted server is down, client
+  jobs can hang, even at exit.
+- `Get_data()` returns the data length (>= 0) on success, not 0.
+- `mumps` prints DGP messages on stderr.
+
+## Style
+Match the surrounding code: 2 space indent, `{` opening the block's first
+line, trailing `//` comments. Keep diffs small; do not reformat.
