@@ -54,6 +54,7 @@ uint64_t NToHLL(uint64_t netlonglong);
 #define DGP_MAX_LOCKTO          60
 #define DGP_MAX_ROUAGE	        60
 #define DGP_MAX_REPCLNTO        60
+#define DGP_DEF_REPCLNTO        10
 #define DGP_MAX_REPSRVTO        60
 #define DGP_RESTARTTO	         5
 

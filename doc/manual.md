@@ -323,7 +323,8 @@ the liveness of the connection. Send and receive timeout could be
 specified on replication connections with the system parameter
 `DGP_REPCLIENT_TIMEOUT` which denotes the timeout for the replica
 (ie. the client) where the replication server sends updates it is
-checked on the replication server. The system parameter
+checked on the replication server (default 10 seconds, -1 waits forever
+and blocks writes while a replica is down). The system parameter
 `DGP_REPSERVER_TIMEOUT` denotes the replication server timeout
 which is checked on the replica (ie. the client). The timeouts are
 loggen in the netdaemon log files. The replication server sends the
