@@ -8,6 +8,23 @@ On macOS use the project's normal Darwin flags:
 
     make OSTYPE=darwin test-database
 
+To exercise the native shared-memory backend on Linux, without changing its
+default OS semaphore selection, clean first and explicitly set `MV1_SHSEM`:
+
+    make clean
+    make -j EXTRA='-O -fsigned-char -Wall -Iinclude -Imv1api -D_FILE_OFFSET_BITS=64 -DMV1_SHSEM' test-database
+
+Clean again before returning to the default backend. On macOS, the native
+shared-memory locks remain the default. Shut down all environments before
+switching binaries/backends; the shared-memory layouts differ.
+
+The single-job test uses a one-megabyte cache, repeated writes and KILL of
+a much larger tree, reads and reopen checks. The native shared lock must
+queue exclusive daemon requests promptly when READ and WRITE have the same
+value. The lock regression also tests nonblocking acquisition/backup
+rollback with a busy internal latch, the optional slim try-reader, and
+exclusive handoff to a queued daemon.
+
 The tests use disposable volumes in a temporary directory, including nonstandard
 but supported 5 KiB headers, a second mounted volume, a cache smaller than the
 data set, and concurrent jobs. They stop their test environments before deleting

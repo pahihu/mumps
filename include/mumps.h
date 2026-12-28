@@ -38,7 +38,7 @@
 #ifndef _MUMPS_MUMPS_H_                         // only do this once
 #define _MUMPS_MUMPS_H_
 
-#if defined(__linux)
+#if defined(__linux) && !defined(MV1_SHSEM)
 #define MV1_OSSEM
 #endif
 

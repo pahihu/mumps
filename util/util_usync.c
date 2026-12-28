@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <sched.h>
 #include <sys/types.h>
+#include <sys/time.h>
 
 #include "mumps.h"
 #include "proto.h"
@@ -65,10 +66,11 @@ int MV1LatchTryLock(MV1LATCH_T *latch)
   ret = AO_test_and_set_acquire_read(latch);
   return AO_TS_CLEAR == ret;
 #else
-  AO_t ret;
+  AO_t expected = LATCH_FREE;
 
-  ret = __sync_lock_test_and_set(latch, LATCH_FREE + 1);
-  return LATCH_FREE == ret;
+  // Acquire on success; a failed try need not write the busy cache line.
+  return __atomic_compare_exchange_n(latch, &expected, LATCH_FREE + 1,
+                                     0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
 #endif
 }
 
@@ -78,7 +80,7 @@ void MV1LatchUnlock(MV1LATCH_T *latch)
 #ifdef USE_LIBATOMIC_OPS
   AO_CLEAR(latch);
 #else
-  __sync_lock_release(latch);
+  __atomic_store_n(latch, LATCH_FREE, __ATOMIC_RELEASE);
 #endif
 }
 
@@ -226,24 +228,17 @@ void MV1LockWriter(MV1RWLOCK_T *lok)
 
 
 int MV1TryLockWriter(MV1RWLOCK_T *lok)
-{ int dowait, s;
-  char msg[128];
+{ int ok;
 
-  s = MV1LatchLock(&lok->g_latch);
-  if (s < 0)
-  { mv1_panic("TryLockWriter(): failed [g_latch]");
-  }
-  dowait = 0;
-  if (lok->readers || lok->writers)
-  { dowait = 1;
-  }
-  else
-    lok->writers++;
+  // A try operation must not wait for even the internal latch.
+  // In particular, backup calls this while holding SYS and WD.
+  if (!MV1LatchTryLock(&lok->g_latch)) return 0;
+  ok = !lok->readers && !lok->writers;
+  if (ok) lok->writers++;
   MV1LatchUnlock(&lok->g_latch);
 
-  return dowait ? 0 : 1;
+  return ok;
 }
-
 
 int MV1TryUpgradeReader(MV1RWLOCK_T *lok)
 { int ok;
@@ -322,24 +317,15 @@ void MV1LockReader(MV1RWLOCK_T *lok)
 
 
 int MV1TryLockReader(MV1RWLOCK_T *lok)
-{ int dowait;
-  int i, s;
+{ int ok;
 
-  s = MV1LatchLock(&lok->g_latch);
-  if (s < 0)
-  { mv1_panic("TryLockReader(): failed [g_latch]");
-  }
-  dowait = 0;
-  if (lok->writers)
-  { dowait = 1;
-  }
-  else
-    lok->readers++;
+  if (!MV1LatchTryLock(&lok->g_latch)) return 0;
+  ok = !lok->writers;
+  if (ok) lok->readers++;
   MV1LatchUnlock(&lok->g_latch);
 
-  return dowait ? 0 : 1;
+  return ok;
 }
-
 
 void MV1UnlockReader(MV1RWLOCK_T *lok)
 { int s;
@@ -439,18 +425,11 @@ void SRWLockShared(SRWLOCK_T *lok)
 }
 
 int SRWTryLockShared(SRWLOCK_T *lok)
-{ AO_t oldval, newval;
-  u_int count;
+{ AO_t oldval;
 
-  count = 0;
-  do
-  { if (0 == (++count & 3))
-      sched_yield();
-    MEM_BARRIER;
-    oldval = *lok;
-  } while (SRWLOCK_EXCLUSIVE == oldval);
-  newval = oldval + 1;
-  return CAS(lok, oldval, newval);
+  oldval = __atomic_load_n(lok, __ATOMIC_RELAXED);
+  if (SRWLOCK_EXCLUSIVE == oldval) return 0;
+  return CAS(lok, oldval, oldval + 1);
 }
 
 #undef CAS

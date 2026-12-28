@@ -76,6 +76,41 @@ int main(void)
     assert(semctl(test_sem, SEM_SYS, SETVAL, systab->maxjob) == 0);
     assert(semctl(test_sem, SEM_WD, SETVAL, systab->maxjob) == 0);
 #endif
+#if defined(MV1_SHSEM) && !defined(MV1_CKIT) && !defined(MV1_SRWLOCK)
+    /* Backup holds SYS and WD while trying the global lock. A busy
+       internal latch must mean "try again", not wait for that latch. */
+    assert(SemOp(SEM_GLOBAL, WRITE) == 0);
+    assert(SemOp(SEM_GLOBAL, -WRITE) == 0);
+    assert(MV1LatchTryLock(&systab->glorw[0].g_latch));
+    alarm(2);
+    assert(!TryLockReader(&systab->glorw[0]));
+    assert(!TryLockWriter(&systab->glorw[0]));
+    assert(!SemTryBackupLocks(backup_vols, 2));
+    alarm(30);
+    assert(!curr_locks[1] && !curr_locks[2]);
+    assert(LatchTryLock(&systab->shsem[SEM_SYS]));
+    LatchUnlock(&systab->shsem[SEM_SYS]);
+    assert(LatchTryLock(&systab->shsem[SEM_WD]));
+    LatchUnlock(&systab->shsem[SEM_WD]);
+    MV1LatchUnlock(&systab->glorw[0].g_latch);
+    puts("BUSY INTERNAL LATCH NONBLOCKING BACKUP ROLLBACK PASS");
+#endif
+#if defined(MV1_SHSEM) && !defined(MV1_CKIT)
+    {
+        SRWLOCK_T slim;
+        SRWInit(&slim);
+        SRWLockExclusive(&slim);
+        alarm(2);
+        assert(!SRWTryLockShared(&slim));
+        alarm(30);
+        SRWUnlockExclusive(&slim);
+        assert(SRWTryLockShared(&slim));
+        assert(SRWTryUpgradeShared(&slim));
+        SRWDowngradeExclusive(&slim);
+        SRWUnlockShared(&slim);
+        puts("SLIM TRY READER NONBLOCKING PASS");
+    }
+#endif
     assert(SemOp(SEM_GLOBAL, WRITE) == 0);
     for (i = 0; i < NBUF; i++)
     {
@@ -160,6 +195,54 @@ int main(void)
     assert(Get_block(3) == DB_RESTART && curr_lock == READ);
     assert(SemOp(SEM_GLOBAL, -curr_lock) == 0);
     puts("CACHE EXHAUSTION UPGRADE RETRY PASS");
+#endif
+#if defined(MV1_SHSEM) && !defined(MV1_CKIT) && !defined(MV1_SRWLOCK)
+    /* In single-job mode daemon READ == WRITE. A contending daemon must
+       register as a waiting writer and receive the handoff before a new
+       foreground acquisition can succeed. */
+    {
+        extern int curr_sem_init;
+        RWLOCK_T *lock = &systab->glorw[0];
+        systab->maxjob = 1;
+        assert(READ == WRITE);
+        assert(SemOp(SEM_GLOBAL, WRITE) == 0);
+        assert(pipe(ready) == 0 && pipe(release) == 0);
+        child = fork();
+        assert(child >= 0);
+        if (!child)
+        {
+            close(ready[0]); close(release[1]);
+            curr_lock = 0;
+            curr_sem_init = 1;
+            assert(write(ready[1], &token, 1) == 1);
+            assert(SemOp(SEM_GLOBAL, READ) == 0);
+            assert(write(ready[1], &token, 1) == 1);
+            assert(read(release[0], &token, 1) == 1);
+            assert(SemOp(SEM_GLOBAL, -READ) == 0);
+            _exit(0);
+        }
+        close(ready[1]); close(release[0]);
+        assert(read(ready[0], &token, 1) == 1);
+        for (;;)
+        {
+            int queued;
+            assert(MV1LatchLock(&lock->g_latch) == 0);
+            queued = lock->writers == 2;
+            MV1LatchUnlock(&lock->g_latch);
+            if (queued) break;
+            usleep(1000);
+        }
+        assert(SemOp(SEM_GLOBAL, -WRITE) == 0);
+        assert(!TryLockWriter(lock));
+        assert(read(ready[0], &token, 1) == 1);
+        assert(!TryLockWriter(lock));
+        assert(write(release[1], &token, 1) == 1);
+        assert(waitpid(child, &status, 0) == child && status == 0);
+        close(ready[0]); close(release[1]);
+        assert(SemOp(SEM_GLOBAL, WRITE) == 0);
+        assert(SemOp(SEM_GLOBAL, -WRITE) == 0);
+        puts("SINGLE-JOB EXCLUSIVE DAEMON HANDOFF PASS");
+    }
 #endif
 #ifndef MV1_SHSEM
     assert(semctl(test_sem, SEM_GLOBAL, GETVAL) == systab->maxjob);

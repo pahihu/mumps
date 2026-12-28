@@ -760,6 +760,28 @@ start:
     }
   }
 
+  // If writeback cannot make progress, report the actual descriptor
+  // state while it is still protected by the global lock. A timeout
+  // otherwise cannot distinguish queued writes from leaked reservations.
+  if (pass >= GBD_TRIES)
+  { int reserved = 0, dirty = 0, pinned = 0;
+    char msg[256];
+    for (j = 0; j < num_gbd; j++)
+    { ptr = &systab->vol[volnum-1]->gbd_head[j];
+      if (GBD_HASH == ptr->hash) continue;
+      if (DIRTY_RESERVED(ptr)) reserved++;
+      else if (ptr->dirty) dirty++;
+      else if (ptr->block && ptr->last_accessed <= 0) pinned++;
+    }
+    snprintf(msg, sizeof(msg),
+             "Get_GBDs: Can't get enough GBDs after 60 seconds: "
+             "VOL%d requested=%d available=%d total=%d "
+             "reserved=%d dirty=%d pinned/zotted=%d dirtyQ=%d",
+             volnum, greqd, curr, num_gbd, reserved, dirty, pinned, DirtyQ_Len());
+    SemOp(SEM_GLOBAL, -curr_lock);
+    mv1_panic(msg);
+    return;
+  }
   if (0 == (pass & 3))                                  // will wait ?
     systab->vol[volnum - 1]->stats.gbswait++;           //   update stats
   SemOp(SEM_GLOBAL, -curr_lock);			// release our lock
@@ -769,9 +791,6 @@ start:
   { MSleep(GBD_SLEEP);                                  // wait
   }
   pass++;						// increment a pass
-  if (pass > GBD_TRIES)					// this is crazy!
-  { mv1_panic("Get_GBDs: Can't get enough GBDs after 60 seconds");
-  }
   // fprintf(stderr,"Get_GBDs(): greqd = %d, curr = %d, clean = %d, freelst = %d [", greqd, curr, clean, freelst);
   // for (i = 1; i < 5; i++) fprintf(stderr, " %d", locked[i]);
   // fprintf(stderr, "]\r\n");

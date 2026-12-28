@@ -115,6 +115,16 @@ void SpinLockWriter(RWLOCK_T *lok)
 {
   int i, j;
 
+#if !defined(MV1_CKIT) && !defined(MV1_SRWLOCK)
+  // In single-job mode a daemon's READ is also WRITE. Register a
+  // contending writer immediately, rather than repeatedly losing to the
+  // foreground job during spin/sleep rounds. The native lock then hands
+  // ownership to a queued writer before permitting a fresh acquisition.
+  if (systab->maxjob == 1)
+  { LockWriter(lok);
+    return;
+  }
+#endif
   for (i = 0; i < SPINNUM; i++)
   { for (j = 0; j < SPINTRY; j++)
     { if (TryLockWriter(lok))
@@ -186,12 +196,12 @@ short TrySemLock(int sem_num, int numb)
     }
   }
   else {
-    // s = LatchLock(&systab->shsem[sem_num]);
-    LatchLock(&systab->shsem[sem_num]);
-    s = 0;
-    if (s < 0)
-    { mv1_panic("TrySemLock: failed");
-    }
+#ifdef MV1_CKIT
+    LatchLock(&systab->shsem[sem_num]); // CK has a void blocking operation
+#else
+    // Do not report ownership if the shared latch timed out.
+    s = LatchLock(&systab->shsem[sem_num]);
+#endif
   }
 #else
   if (SEM_GLOBAL == sem_num)                    // adjust sem_num
@@ -256,11 +266,7 @@ short SemLock(int sem_num, int numb)
   semop_time = 0;
   s = TrySemLock(sem_num, numb);
   semop_time_sav = semop_time; 
-#ifdef MV1_SHSEM
-  if (s < 0)
-  { mv1_panic("TrySemLock: failed");
-  }
-#else
+#ifndef MV1_SHSEM
   if (s != 0)
   { if (SEM_GLOBAL == sem_num)                  // adjust sem_num
     { sem_num += volnum - 1;                    //   take volume into account
