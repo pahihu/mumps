@@ -69,6 +69,7 @@ uint32_t gethash(var_u *var)
 
 short UTIL_TTFindIdx(trantab *tt, mvar *src)
 { int i, j, x;                                          // handy ints
+  int plain = -1;                                       // unqualified match
   uint32_t h;                                           // hash value
   size_t matchlen;                                      // matching name length
 
@@ -80,15 +81,20 @@ short UTIL_TTFindIdx(trantab *tt, mvar *src)
       matchlen = sizeof(var_u) + (tt->hash[x].from_uci ? 2 : 0);
       if (0 == bcmp(src, &tt->hash[x].from_global, matchlen)) // if a match
       { j = tt->hash[x].tti - 1;                        // check trantab[] index
-        if (0 == tt->tab[j].to_vol)
-        { return (j+1);					// flag routine proc
+        if (tt->hash[x].from_uci)                       // [UCI,VOL] entry
+        { plain = j;                                    //   wins over ^GLO
+          break;
         }
-        return -(j+1);                                  // flag as found
+        plain = j;                                      // keep looking
       }
     }
     x = (x + 1) & TRANTAB_HASH_MASK;                    // next hash entry
   }
-  return 0;                                             // not found
+  if (plain < 0)
+    return 0;                                           // not found
+  if (0 == tt->tab[plain].to_vol)
+    return (plain + 1);                                 // flag routine proc
+  return -(plain + 1);                                  // flag as found
 }
 
 
@@ -244,6 +250,7 @@ void UTIL_TTDelete(trantab *tt, int i)
     for (i = MAX_TRANTAB; i; i--)
     { if (0 != tt->tab[i - 1].to_uci)                   // not empty?
       { tt->ntab = i;                                   //   update ntab
+        break;                                          //   highest used
       }
     }
     rehash(tt);                                         // rehash TRANTAB

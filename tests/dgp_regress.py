@@ -72,6 +72,19 @@ try:
         journal(e)
     check('default replica client timeout', m('P', 'W $G(^$S("DGP_REPCLIENT_TIMEOUT"))'), '10')
 
+    def systt(n, entry):
+        m('P', f'S ^$SYSTEM("TRANTAB",{n})={q(entry)}')
+    systt(1, '^["MGR"]TA=^TQ')
+    systt(3, '^["MGR"]TB=^TS')
+    systt(5, '^["MGR"]TC=^TT')
+    m('P', 'S ^$SYSTEM("TRANVAR")=1')
+    systt(5, '')
+    m('P', 'S ^TQ=1,^TS=1')
+    check('deleting a TRANTAB entry keeps the others', m('P', 'W $D(^TA),$D(^TB)'), '11')
+    for n in (1, 3):
+        systt(n, '')
+    m('P', 'S ^$SYSTEM("TRANVAR")=0')
+
     check('$O(,-1,var) node with descendants',
           m('P', 'S ^o(1)="a",^o(2)="b",^o(2,1)="c" S s=$O(^o(""),-1,v) W s,"=",$G(v)'), '2=b')
     check('$O(,-1,var) node without data',
