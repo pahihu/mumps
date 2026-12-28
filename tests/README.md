@@ -14,9 +14,13 @@ default OS semaphore selection, clean first and explicitly set `MV1_SHSEM`:
     make clean
     make -j EXTRA='-O -fsigned-char -Wall -Iinclude -Imv1api -D_FILE_OFFSET_BITS=64 -DMV1_SHSEM' test-database
 
-For the CPU-scaled spin variant, add `-DMV1_DEVSYS` to those same
-build flags (clean first). It performs bounded spin rounds based on
-`systab->numcpu2` and periodically yields. Ordinary multi-job global
+The CPU-scaled spin policy is the default with `MV1_SHSEM` (including
+macOS builds). It performs bounded spin rounds based on
+`systab->numcpu2` and yields during the spin budget. Explicit
+`-DMV1_DEVSYS` or `-DMV1_DEVSYS=1` selects the same policy.
+For comparison with the former fixed spin/sleep policy, clean first
+and add `-DMV1_DEVSYS=0` to the build flags. This option does not
+disable spinning entirely; it restores four fixed rounds with sleeps. Ordinary multi-job global
 lock probes wait/back off for the short internal latch but do not
 register as queued readers or writers until the spin budget expires.
 In contrast, backup and atomic read-to-write conversion use strictly

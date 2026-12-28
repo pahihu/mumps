@@ -100,9 +100,15 @@ static struct timeval sem_start[SEM_MAX];
 
 #ifdef MV1_SHSEM
 
+// The CPU-scaled spin/yield policy is the default for shared semaphores.
+// Build with -DMV1_DEVSYS=0 to retain the former fixed spin/sleep policy.
+#ifndef MV1_DEVSYS
+#define MV1_DEVSYS 1
+#endif
+
 #define SPINSLEEP 100
 
-#ifdef MV1_DEVSYS
+#if MV1_DEVSYS
 #define SPINNUM   systab->numcpu2
 #define SPINTRY   (16*1024)
 #else
@@ -139,12 +145,12 @@ void SpinLockWriter(RWLOCK_T *lok)
   { for (j = 0; j < SPINTRY; j++)
     { if (SpinTryWriter(lok))
         return;
-#ifdef MV1_DEVSYS
+#if MV1_DEVSYS
       if (0 == (i & 3))
         SchedYield();
 #endif
     }
-#ifndef MV1_DEVSYS
+#if !MV1_DEVSYS
     MSleep(SPINSLEEP);
 #endif
   }
@@ -160,12 +166,12 @@ void SpinLockReader(RWLOCK_T *lok)
   { for (j = 0; j < SPINTRY; j++)
     { if (SpinTryReader(lok))
         return;
-#ifdef MV1_DEVSYS
+#if MV1_DEVSYS
       if (0 == (i & 3))
         SchedYield();
 #endif
     }
-#ifndef MV1_DEVSYS
+#if !MV1_DEVSYS
     MSleep(SPINSLEEP);
 #endif
   }

@@ -485,6 +485,19 @@ environment code is not thread-safe, thus do not use MV1 connect API from
 multiple threads. The code is not tested against a multi-volume set environment yet.
 
 
+### Shared semaphore spin policy
+
+When built with `MV1_SHSEM` (the default on macOS), ordinary global
+reader and writer lock acquisition uses CPU-scaled bounded spin/yield
+rounds before falling back to blocking acquisition. Explicit
+`-DMV1_DEVSYS=1` remains compatible; use `-DMV1_DEVSYS=0` in the
+compiler flags and clean rebuild to compare with the former fixed
+spin/sleep policy. The OS semaphore backend is unchanged.
+
+This is an acquisition policy only: shared-memory layouts, atomic
+lock upgrades, nonblocking backup lock groups and single-job
+writer handoff are not changed.
+
 ## User defined commands and functions
 
 You could extend the command and function set of MUMPS with
