@@ -107,13 +107,15 @@ DGP or replication fix, and see it fail on the unfixed binary.
   for each global (`^$G(name,"JOURNAL")`; `^$G("$GLOBAL","JOURNAL")` sets the
   default for new ones, per UCI).
 - `CASCADED` is set on the link into the server which forwards.
-- `TRANTAB` entries read `target=source`, e.g. `^DST=^SRC`.
+- `TRANTAB` entries read `target=source`, e.g. `^DST=^SRC`. In the system
+  `TRANTAB` qualify the target (`^["MGR"]DST=^SRC`); plain sources match only
+  with `^$SYSTEM("TRANVAR")`.
 
 ## Journal and OPTIONAL replicas
 - `JRN_CREATE` carries a journal ID, `JRN_NEXT` links files, `JRN_GAP` marks
   places where updates may be missing.
-- `SET`/`KILL` records end with `[kill type][origin]`; origin decides what is
-  forwarded. A change to the record format needs `utils` `%JOURNLST` too.
+- `SET`/`KILL` records end with `[kill type][origin]`, after the optional `ZJU`
+  data; origin decides what is forwarded. `ZJU` data is not sent to replicas. A change to the record format needs `utils` `%JOURNLST` too.
 - The sender takes no semaphores and reads only flushed records.
 - Every apply message names the replica run (`repl_epoch`) it is meant for.
 - Use `systab->crashed`, not `vol->upto`, for "not dismounted properly": a
@@ -132,9 +134,9 @@ DGP or replication fix, and see it fail on the unfixed binary.
   still NULL) with `SEM_SYS` held, and may talk to remote volumes.
 - `DGP_RECV_TIMEOUT` defaults to -1: while a mounted server is down, client
   jobs can hang, even at exit.
-- With `MV1_SHSEM` (see `Makefile.dev`) a killed job does not release its
+- With `MV1_SHSEM` a killed job does not release its
   semaphores; kill -9 during replication leaves `SEM_REPL` locked.
-- A build without `MV1_DGP` currently fails in `db_daemon.c`.
+- Stable's default build has no `MV1_DGP`: check both builds after a change.
 - `Get_data()` returns the data length (>= 0) on success, not 0.
 - `mumps` prints DGP messages on stderr.
 
