@@ -61,6 +61,7 @@
 
 ## Layout
 - `init/` startup, `mumps` options, systab defaults
+- `database/dgp_sender.c` OPTIONAL replicas: journal sender and apply handlers
 - `database/` globals; `db_daemon.c` (write and network daemons), `dgp.c`
   (client, mount), `dgp_main.c` (replication), `db_set.c`/`db_kill.c`
   (journaling is also where replication is sent)
@@ -81,7 +82,11 @@ compile `src/**/*.c` by hand into `libnanomsg.a` and copy `src/*.h` to
 The Makefile does not track headers well: `make clean` after changing one.
 
 ## Test
-    tests/dgp_regress.py ./mumps [baseport]
+    tests/dgp_regress.py ./mumps [baseport]              # mandatory replicas
+    PART=1 tests/repl_optional.py ./mumps [baseport]     # optional: catch-up
+    PART=2 tests/repl_optional.py ./mumps [baseport]     # optional: cascading
+
+Run them one after the other; each takes a few minutes.
 
 There is no broader automated test suite for DGP. Add a check there with each
 DGP or replication fix, and see it fail on the unfixed binary.
@@ -103,6 +108,16 @@ DGP or replication fix, and see it fail on the unfixed binary.
   default for new ones, per UCI).
 - `CASCADED` is set on the link into the server which forwards.
 - `TRANTAB` entries read `target=source`, e.g. `^DST=^SRC`.
+
+## Journal and OPTIONAL replicas
+- `JRN_CREATE` carries a journal ID, `JRN_NEXT` links files, `JRN_GAP` marks
+  places where updates may be missing.
+- `SET`/`KILL` records end with `[kill type][origin]`; origin decides what is
+  forwarded. A change to the record format needs `utils` `%JOURNLST` too.
+- The sender takes no semaphores and reads only flushed records.
+- Every apply message names the replica run (`repl_epoch`) it is meant for.
+- Use `systab->crashed`, not `vol->upto`, for "not dismounted properly": a
+  write daemon clears `upto`.
 
 ## Pitfalls
 - Updates are sent to replicas before taking the global write lock. `SEM_REPL`

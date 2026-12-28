@@ -352,6 +352,43 @@ The replica should be enabled, to start replicate the globals.
 	SET ^$S("REPLICA",2,"ENABLED")=1
 
 
+### OPTIONAL replicas
+
+A replica is MANDATORY by default: the update waits for it and fails when it
+does not answer. An OPTIONAL replica is fed from the journal instead, by a
+separate sender process. Writers never wait for it, it may lag behind, and it
+catches up after it was down.
+
+    S ^$S("REPLICA",1,"TYPE")="OPTIONAL"    ; before CONNECTION
+    S ^$S("REPLICA",1,"CASCADED")=1         ; if it has to forward, likewise
+    S ^$S("REPLICA",1,"CONNECTION")="tcp://host:port"
+    S ^$S("REPLICA",1,"ENABLED")=1
+
+The primary needs journaling on the volume and on each global, and its journal
+file must have been created by this version (journals carry a unique ID). The
+replica remembers its position in `^%REPL`. A replica without a position starts
+with the updates made after it was enabled. TRANTAB and CASCADED work as for
+mandatory replicas. Only local and cascaded updates are sent.
+
+`^$S("REPLICA",n,"STATUS")` is OFF, CONNECTING, SYNCING, CURRENT, DOWN, RESYNC
+or ERROR (see `replsender.log` next to the database).
+`^$S("REPLICA",n,"POSITION",vol)` is the offset and journal file which the
+replica has stored. Journal files are not removed automatically: keep them
+until every optional replica has passed them.
+
+RESYNC means that updates are missing: journaling was off, a journal file is
+gone or was recreated, or the primary or the replica was not dismounted
+properly. Bring the replica up to date from a backup, then set where to start:
+
+    S ^$S("REPLICA",n,"START")="BACKUP"     ; after the last backup record
+    S ^$S("REPLICA",n,"START")="END"        ; from now on
+
+A volume restored from a backup keeps the journal file name of the original,
+so on the same host use a relative name and a different directory.
+
+Note: if a replica crashes and is restarted and then restarted again cleanly
+before the primary reaches it, the loss is not detected.
+
 ### Volume states
 
 A volume can be in 4 different states. Normal, write locked, read-only and
