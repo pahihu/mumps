@@ -160,7 +160,7 @@ indexed GETs and GET/SET pairs against one hot key in a 30,000-node array.
 
 The existing $ZBIT encoding is unchanged: one tail-bit count byte,
 literal spans of 1–128 bytes and repeat spans of 2–128 bytes (0x80 is
-a no-op). All operands are still fully validated before use, including
+a no-op). All operands are still fully validated before any result is returned, including
 an unused operand of an empty AND/OR/XOR, truncated suffixes, expansion
 limits and unused tail bits. The runtime now walks validated spans instead
 of expanding whole bit strings. The streaming writer preserves the original
@@ -178,9 +178,11 @@ also runs these functions from a stored compiled routine.
 Run `make benchmark-bitvector` for CSV microbenchmarks (nanoseconds/call,
 best of three timed samples after calibration). For an apples-to-apples
 baseline, copy tests/bitvector-benchmark.c to a clean baseline checkout,
-build both with identical flags, then run each on the same host. The six
+build both with identical flags, then run each on the same host. The seven
 patterns cover all-zero, sparse, mixed, pseudorandom literals, short canonical
-three-byte runs and deliberately noncanonical fragmented two-byte repeats.
+three-byte runs, deliberately noncanonical fragmented two-byte repeats, and
+synthetic 5% set-bit density (aim-sparse). The benchmark also exercises
+last-byte modification, extension, last-bit GET and first-match FIND.
 Pass a pattern name to the benchmark executable to measure only that pattern. The three validation rows
 measure Dzbitlen, the unchecked RLE_Unpack on known valid data, and the sum
 of those calls. No unchecked decoder is introduced into production paths.
@@ -188,3 +190,18 @@ of those calls. No unchecked decoder is introduced into production paths.
 Expect the largest gains for long runs, but shorter strings and pathological
 fragmented streams can cost more to re-encode. These are warm-cache runtime
 microbenchmarks, not database or application throughput measurements.
+
+SET of the final byte or extension of a sufficiently large, canonical
+vector reuses the unchanged compressed prefix. The checked segment walk
+also proves canonicality and retains the final three segments for re-encoding
+so a change at the tail can never alter an already-copied literal/run
+boundary. Noncanonical or interior edits use the ordinary streaming writer.
+The output is still byte-for-byte identical to RLE_Pack; prefix and suffix
+are copied only after the combined encoded length has been checked.
+
+LEN, GET, COUNT and FIND share one checked scan. GET and FIND switch to
+validation-only processing after locating a provisional answer, so malformed
+suffixes, invalid padding and expansion limits take precedence over a
+successful lookup (or an invalid position). COUNT counts literals and
+multiplies repeated-byte populations in the same scan. No unchecked early
+return or cache of validation results is used.

@@ -1,5 +1,6 @@
 // Direct boundary and randomized tests for documented binary-value extensions.
 #include <assert.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/types.h>
@@ -253,6 +254,110 @@ static void test_bit_segments(void)
     }
 }
 
+// Exercise last-byte edits and appends around literal and repeat limits.
+// The old encoder is the oracle; a successful fast path must retain its
+// byte-for-byte representation, not just the same logical bitmap.
+static void test_bit_append(void)
+{
+    static const int runs[] = {1,2,3,4,126,127,128,129,130,255,256,257};
+    int t, i, j, count, n, bits, pos, len, flag, actual, mask;
+    for (t = 0; t < 900; t++)
+    {
+        n = 0;
+        for (i = 0; i < 12; i++)
+        {
+            count = runs[rnd(sizeof(runs)/sizeof(runs[0]))];
+            memset(raw_a+n, rnd(5) == 0 ? 255 : rnd(8), count);
+            n += count;
+        }
+        bits = n*8-rnd(8);
+        if (bits&7) raw_a[n-1] &= 255 << (8-(bits&7));
+        a.buf[0] = bits&7;
+        a.len = 1+RLE_Pack(raw_a,n,a.buf+1);
+        for (j = 0; j < 8; j++)
+        {
+            pos = j < 2 ? bits-j : bits + runs[rnd(sizeof(runs)/sizeof(runs[0]))]*8 + rnd(8);
+            flag = j&1;
+            len = pos > bits ? pos : bits;
+            memset(raw_r,0,raw_bytes(len));
+            memcpy(raw_r,raw_a,n);
+            mask = 1 << (7-((pos-1)&7));
+            if (flag) raw_r[(pos-1)/8] |= mask;
+            else raw_r[(pos-1)/8] &= ~mask;
+            expect_packed(Dzbitset(result.buf,&a,pos,flag),len);
+            b = a;
+            actual = Dzbitset(b.buf,&b,pos,flag);
+            assert(actual == result.len && !memcmp(b.buf,result.buf,actual));
+        }
+    }
+
+    // Valid but noncanonical prefixes, without NOPs in most cases. Append
+    // many canonical runs after them so the fast path would copy the prefix
+    // if it incorrectly accepted the malformed canonical structure.
+    for (t = 0; t < 8; t++)
+    {
+        static const unsigned char prefixes[][6] = {
+            {128},                 // no-op
+            {255,7},               // 2-byte repeat
+            {2,7,7,7},             // triple inside literal
+            {0,7,0,9},             // adjacent short literals
+            {254,7,254,7},         // short repeat followed by same byte
+            {0,7,254,7},           // triple across literal/repeat boundary
+            {1,7,7,254,7},         // triple starts two bytes before boundary
+        };
+        static const int sizes[] = {1,2,4,4,4,4,5};
+        a.buf[0] = 0;
+        a.len = 1;
+        if (t < 7)
+        { memcpy(a.buf+1,prefixes[t],sizes[t]); a.len += sizes[t]; }
+        else
+        { a.buf[a.len++] = 127;
+          for (i=0;i<127;i++) a.buf[a.len++] = i&1;
+          a.buf[a.len++] = 7; // full literal ends with 7
+          a.buf[a.len++] = 0; a.buf[a.len++] = 7;
+          a.buf[a.len++] = 254; a.buf[a.len++] = 7; // triple across 3 segments
+        }
+        for (i=0;i<20;i++)
+        { a.buf[a.len++] = 254; a.buf[a.len++] = 100+i; }
+        n = RLE_Unpack(a.buf+1,a.len-1,raw_a);
+        memcpy(raw_r,raw_a,n);
+        raw_r[n] = 0; raw_r[n+1] = 128;
+        expect_packed(Dzbitset(result.buf,&a,n*8+9,1),n*8+9);
+    }
+
+    // Fused reads cannot return early, even after finding the answer or
+    // when the requested position is outside the vector or invalid.
+    a.buf[0] = 0; a.buf[1] = 129; a.buf[2] = 255; a.buf[3] = 255;
+    a.len = 4;
+    for (i=0;i<4;i++)
+    {
+        static const int positions[] = {INT_MIN,0,1,INT_MAX};
+        pos = positions[i];
+        assert(Dzbitget(&a,pos) == -(ERRMLAST+ERRZ75));
+        assert(Dzbitfind3(&a,1,pos) == -(ERRMLAST+ERRZ75));
+        assert(Dzbitset(result.buf,&a,pos,1) == -(ERRMLAST+ERRZ75));
+    }
+    a.len = 3;
+    assert(Dzbitget(&a,0) == -(ERRMLAST+ERRZ74));
+    assert(Dzbitfind3(&a,1,INT_MIN) == -(ERRMLAST+ERRZ74));
+    assert(Dzbitget(&a,INT_MAX) == 0 && Dzbitfind3(&a,1,INT_MAX) == 0);
+    // A long canonical-looking prefix followed by an invalid segment must
+    // be rejected even by the SET tail path; do not touch aliased output.
+    a.buf[0] = 0; a.len = 1;
+    for (i=0;i<30;i++)
+    { a.buf[a.len++] = 254; a.buf[a.len++] = i; }
+    a.buf[a.len++] = 255;
+    b = a;
+    assert(Dzbitset(a.buf,&a,2000,1) == -(ERRMLAST+ERRZ75));
+    assert(!memcmp(a.buf,b.buf,a.len));
+    assert(Dzbitget(&a,1) == -(ERRMLAST+ERRZ75));
+    assert(Dzbitfind3(&a,0,1) == -(ERRMLAST+ERRZ75));
+    // Searching for zero must not report a zero padding bit.
+    a.len = 3; a.buf[0] = 1; a.buf[1] = 0; a.buf[2] = 128;
+    assert(Dzbitcount(&a) == 1 && Dzbitfind3(&a,0,1) == 0);
+    assert(Dzbitget(&a,2) == 0 && Dzbitfind3(&a,1,2) == 0);
+}
+
 static void test_lists(void)
 {
     // One-byte length header followed by a truncated body.
@@ -309,6 +414,7 @@ int main(void)
     Bits_Init();
     test_bits();
     test_bit_segments();
+    test_bit_append();
     test_lists();
     test_storage();
     puts("EXTENSION VALUE BOUNDARIES PASS");

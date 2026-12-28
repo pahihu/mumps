@@ -1750,35 +1750,138 @@ short BitPack(u_char *src, short len)
 
 #define MAX_BIT_LEN ((MAX_STR_LEN - 1) * 8)
 
-// Validate encoded size, every RLE segment and the unused tail bits before
-// any decoder touches the output. A cstring can hold at most MAX_STR_LEN bytes.
-int Dzbitlen(cstring *bstr)
-{ int i = 1, n = 0, count, last = 0;
+// Keep the final three canonical segments for re-encoding. An edit in the
+// final byte or an extension cannot change the run/literal boundaries before
+// these three segments, even when a short run becomes literal or vice versa.
+typedef struct {
+  int starts[3], offsets[3];
+  int last, prev, lastlit, prevlit, oldcount;
+} BitTail;
+
+// Validate canonicality, not structural validity: the caller has already
+// checked the segment bounds. A noncanonical segment is legal, but requires
+// the general writer to normalize the result. A short literal cannot be
+// followed by another literal, a short repeat cannot continue with the same
+// byte, and a triple cannot start in a literal (including across boundaries).
+static inline int BitCanonicalSpan(BitTail *t, int start, int n,
+                                    const u_char *literal, int count, int last)
+{ int first = literal ? literal[0] : last, j;
+  int second = literal && count > 1 ? literal[1] : first;
+  if (!literal && count == 2) return 0;
+  if (t->oldcount)
+  { if (t->lastlit && t->oldcount < 128 && literal) return 0;
+    if (!t->lastlit && t->oldcount < 128 && t->last == first) return 0;
+    if (t->prevlit && t->prev == t->last && t->last == first) return 0;
+    if (t->lastlit && count > 1 && t->last == first && first == second) return 0;
+  }
+  if (literal)
+  { for (j = 2; j < count; j++)
+      if (literal[j-2] == literal[j-1] && literal[j-1] == literal[j]) return 0;
+    if (count == 1) { t->prev = t->last; t->prevlit = t->lastlit; }
+    else { t->prev = literal[count-2]; t->prevlit = 1; }
+  }
+  else { t->prev = last; t->prevlit = 0; }
+  t->last = last;
+  t->lastlit = literal != NULL;
+  t->oldcount = count;
+  t->starts[0] = t->starts[1]; t->starts[1] = t->starts[2]; t->starts[2] = start;
+  t->offsets[0] = t->offsets[1]; t->offsets[1] = t->offsets[2]; t->offsets[2] = n;
+  return 1;
+}
+
+// Read-only operations and the SET tail fast path share validation.
+// A result is provisional until the
+// complete stream, expansion limit and final padding have been checked.
+enum { BIT_LENGTH, BIT_COUNT, BIT_GET, BIT_FIND, BIT_SET_TAIL };
+
+// Specialize the small operation-specific part at each call site even
+// with the default -O build. Other compilers may use ordinary inline.
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((always_inline))
+#endif
+static inline int BitScan(cstring *bstr, int op, int pos, int ff, BitTail *tail)
+{ int i = 1, n = 0, tag, count, last = 0, first, j, byte, answer = 0, start;
+  int index = pos > 0 ? (pos-1) >> 3 : -1;
+  int invert = ff ? 0 : 255, requested = op;
+  const u_char *literal;
   if (bstr->len < 1 || bstr->buf[0] > 7)
     return -(ERRMLAST+ERRZ75);
   while (i < bstr->len)
-  { count = bstr->buf[i++];
-    if (count == 128) continue;
-    if (count < 128)
-    { count++;
+  { start = i;
+    tag = bstr->buf[i++];
+    if (tag == 128)
+    { if (op == BIT_SET_TAIL) op = BIT_LENGTH;
+      continue;
+    }
+    if (tag < 128)
+    { count = tag + 1;
       if (count > bstr->len - i) return -(ERRMLAST+ERRZ75);
+      literal = bstr->buf + i;
       i += count;
       last = bstr->buf[i-1];
     }
     else
-    { count = 257 - count;
+    { count = 257 - tag;
       if (i == bstr->len) return -(ERRMLAST+ERRZ75);
+      literal = NULL;
       last = bstr->buf[i++];
     }
+    if (n + count >= MAX_STR_LEN) return -(ERRMLAST+ERRZ75);
+    if (op == BIT_SET_TAIL)
+    { // If the target is before the final byte of this span, it cannot
+      // be a tail edit. Continue structural validation only.
+      if (index < n + count - 1 ||
+          !BitCanonicalSpan(tail, start, n, literal, count, last))
+        op = BIT_LENGTH;
+    }
+    else if (op == BIT_COUNT)
+    { if (literal)
+        for (j = 0; j < count; j++) answer += Bits[literal[j]].bit1count;
+      else answer += count * Bits[last].bit1count;
+    }
+    else if (op == BIT_GET)
+    { if (index >= n && index < n + count)
+      { byte = literal ? literal[index-n] : last;
+        answer = (byte >> (7-((pos-1)&7))) & 1;
+        op = BIT_LENGTH; // continue validating without searching
+      }
+    }
+    else if (op == BIT_FIND && index >= 0 && n + count > index)
+    { first = index > n ? index-n : 0;
+      // A repeated byte needs at most two tests: the masked initial byte
+      // and the following full byte. A literal is scanned only as needed.
+      if (literal || (last ^ invert))
+        for (j = first; j < count; j++)
+        { byte = (literal ? literal[j] : last) ^ invert;
+          if (n+j == index) byte &= 255 >> ((pos-1)&7);
+          if (byte)
+          { answer = (n+j)*8 + Bits[byte].bit1pos;
+            op = BIT_LENGTH; // malformed suffixes must still be rejected
+            break;
+          }
+        }
+    }
     n += count;
-    if (n >= MAX_STR_LEN) return -(ERRMLAST+ERRZ75);
   }
   if (bstr->buf[0])
   { if (!n || (last & ~BitMask[bstr->buf[0]]))
       return -(ERRMLAST+ERRZ75);
-    return (n-1)*8 + bstr->buf[0];
+    n = (n-1)*8 + bstr->buf[0];
   }
-  return n*8;
+  else n *= 8;
+  if (requested == BIT_SET_TAIL)
+  { if (op != BIT_SET_TAIL) tail->starts[0] = 0;
+    return n;
+  }
+  if (requested == BIT_LENGTH) return n;
+  if (requested == BIT_COUNT) return answer;
+  if (pos < 1) return -(ERRMLAST+ERRZ74);
+  if (pos > n || answer > n) return 0;
+  return answer;
+}
+
+int Dzbitlen(cstring *bstr)
+{ return BitScan(bstr, BIT_LENGTH, 0, 0, NULL);
 }
 
 int DzbitlenP(cstring *zbstr, cstring *bstr)
@@ -1960,49 +2063,46 @@ short Dzbitstr(u_char *ret, int len)
 
 // $ZBITCOUNT(bstr)
 int Dzbitcount(cstring *bstr)
-{ int i, count = 0, len = Dzbitlen(bstr);
-  BitReader r;
-  if (len < 0) return len;
-  BitRead(&r, bstr);
-  while (r.count)
-  { if (r.literal)
-      for (i = 0; i < r.count; i++) count += Bits[r.literal[i]].bit1count;
-    else count += r.count * Bits[r.byte].bit1count;
-    BitNext(&r);
-  }
-  // Validation guarantees that unused tail bits are already zero.
-  return count;
+{ return BitScan(bstr, BIT_COUNT, 0, 0, NULL);
 }
 
 // $ZBITGET(bstr,pos)
 short Dzbitget(cstring *bstr, int pos)
-{ int len = Dzbitlen(bstr), byte, index;
-  BitReader r;
-  if (len < 0) return len;
-  if (pos < 1) return -(ERRMLAST+ERRZ74);
-  if (pos > len) return 0;
-  index = (pos-1) >> 3;
-  BitRead(&r, bstr);
-  while (index >= r.count)
-  { index -= r.count;
-    BitNext(&r);
-  }
-  byte = r.literal ? r.literal[index] : r.byte;
-  return (byte >> (7-((pos-1)&7))) & 1;
+{ return BitScan(bstr, BIT_GET, pos, 0, NULL);
 }
 
 // $ZBITSET(bstr,pos,ff)
 short Dzbitset(u_char *ret, cstring *bstr, int pos, int ff)
-{ int len = Dzbitlen(bstr), index, n, byte, mask, offset = 0, changed = 0;
+{ int len, index, n, byte, mask, prefix = 0, offset = 0, changed = 0;
   BitReader r;
   BitWriter w;
+  BitTail tail = {{1,1,1}, {0,0,0}, 0,0,0,0,0};
+  // Canonical prefix reuse pays for longer input; on small strings the
+  // ordinary validated writer is cheaper. Invalid positions still undergo
+  // complete validation before the argument error is returned.
+  if (bstr->len > 32 && pos > 0 && pos <= MAX_BIT_LEN &&
+      ((pos+7)>>3) >= (bstr->len-1)*3/4)
+  { len = BitScan(bstr, BIT_SET_TAIL, pos, 0, &tail);
+    prefix = tail.starts[0];
+    if (prefix > 1) offset = tail.offsets[0];
+  }
+  else len = Dzbitlen(bstr);
   if (len < 0) return len;
   if (pos < 1) return -(ERRMLAST+ERRZ74);
   if (pos > MAX_BIT_LEN) return -ERRM75;
   index = (pos-1) >> 3;
   mask = 1 << (7-((pos-1)&7));
   BitWrite(&w, (pos > len ? pos : len) & 7);
-  BitRead(&r, bstr);
+  if (prefix > 1)
+  { // Stage only the changed compressed suffix. Copy the unchanged prefix
+    // directly to the result after all size checks, including aliased output.
+    r.next = bstr->buf + prefix;
+    r.end = bstr->buf + bstr->len;
+    r.literal = NULL;
+    r.byte = 0;
+    BitNext(&r);
+  }
+  else BitRead(&r, bstr);
   while (r.count)
   { n = r.count;
     if (!changed && index < offset + n)
@@ -2030,39 +2130,21 @@ short Dzbitset(u_char *ret, cstring *bstr, int pos, int ff)
   { BitPut(&w, 0, index - offset);
     BitPut(&w, ff ? mask : 0, 1);
   }
+  if (prefix > 1)
+  { BitFlush(&w);
+    if (w.len < 0) return w.len;
+    if (prefix-1 > MAX_STR_LEN-w.len) return -ERRM75;
+    memmove(ret+1, bstr->buf+1, prefix-1);
+    ret[0] = w.buf[0];
+    memcpy(ret+prefix, w.buf+1, w.len-1);
+    return prefix-1+w.len;
+  }
   return BitFinish(&w, ret);
 }
 
 // $ZBITFIND(bstr,ff[,pos])
 int Dzbitfind3(cstring *bstr, int ff, int pos)
-{ int len = Dzbitlen(bstr), offset = 0, i, byte, invert = ff ? 0 : 255;
-  int first = (pos > 0 ? pos-1 : 0) >> 3;
-  BitReader r;
-  if (len < 0) return len;
-  if (pos < 1) return -(ERRMLAST+ERRZ74);
-  if (pos > len) return 0;
-  BitRead(&r, bstr);
-  while (r.count)
-  { if (offset + r.count > first)
-    { i = first > offset ? first - offset : 0;
-      if (!r.literal && !(r.byte ^ invert))
-      { offset += r.count;
-        BitNext(&r);
-        continue;
-      }
-      for (; i < r.count; i++)
-      { byte = (r.literal ? r.literal[i] : r.byte) ^ invert;
-        if (offset+i == first) byte &= 255 >> ((pos-1)&7);
-        if (byte)
-        { int found = (offset+i)*8 + Bits[byte].bit1pos;
-          return found <= len ? found : 0;
-        }
-      }
-    }
-    offset += r.count;
-    BitNext(&r);
-  }
-  return 0;
+{ return BitScan(bstr, BIT_FIND, pos, ff, NULL);
 }
 
 int Dzbitfind2(cstring *bstr, int ff)
