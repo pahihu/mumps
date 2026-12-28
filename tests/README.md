@@ -14,6 +14,14 @@ default OS semaphore selection, clean first and explicitly set `MV1_SHSEM`:
     make clean
     make -j EXTRA='-O -fsigned-char -Wall -Iinclude -Imv1api -D_FILE_OFFSET_BITS=64 -DMV1_SHSEM' test-database
 
+For the CPU-scaled spin variant, add `-DMV1_DEVSYS` to those same
+build flags (clean first). It performs bounded spin rounds based on
+`systab->numcpu2` and periodically yields. Ordinary multi-job global
+lock probes wait/back off for the short internal latch but do not
+register as queued readers or writers until the spin budget expires.
+In contrast, backup and atomic read-to-write conversion use strictly
+nonblocking probes. Single-job mode retains immediate writer queuing.
+
 Clean again before returning to the default backend. On macOS, the native
 shared-memory locks remain the default. Shut down all environments before
 switching binaries/backends; the shared-memory layouts differ.

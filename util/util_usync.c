@@ -227,17 +227,31 @@ void MV1LockWriter(MV1RWLOCK_T *lok)
 }
 
 
-int MV1TryLockWriter(MV1RWLOCK_T *lok)
-{ int ok;
+static inline int ProbeWriterHeld(MV1RWLOCK_T *lok)
+{ int ok = !lok->readers && !lok->writers;
 
-  // A try operation must not wait for even the internal latch.
-  // In particular, backup calls this while holding SYS and WD.
-  if (!MV1LatchTryLock(&lok->g_latch)) return 0;
-  ok = !lok->readers && !lok->writers;
   if (ok) lok->writers++;
   MV1LatchUnlock(&lok->g_latch);
-
   return ok;
+}
+
+int MV1TryLockWriter(MV1RWLOCK_T *lok)
+{
+  // Backup may hold SYS and WD. Never wait for the internal latch here.
+  if (!MV1LatchTryLock(&lok->g_latch)) return 0;
+  return ProbeWriterHeld(lok);
+}
+
+// Ordinary global-lock spinning may wait/back off for the short internal
+// latch, but does not register as a waiting writer until the spin budget
+// expires. This is the original high-contention acquisition policy.
+int MV1ProbeLockWriter(MV1RWLOCK_T *lok)
+{
+  if (MV1LatchLock(&lok->g_latch) < 0)
+  { mv1_panic("ProbeLockWriter(): failed [g_latch]");
+    return 0;
+  }
+  return ProbeWriterHeld(lok);
 }
 
 int MV1TryUpgradeReader(MV1RWLOCK_T *lok)
@@ -316,15 +330,27 @@ void MV1LockReader(MV1RWLOCK_T *lok)
 }
 
 
-int MV1TryLockReader(MV1RWLOCK_T *lok)
-{ int ok;
+static inline int ProbeReaderHeld(MV1RWLOCK_T *lok)
+{ int ok = !lok->writers;
 
-  if (!MV1LatchTryLock(&lok->g_latch)) return 0;
-  ok = !lok->writers;
   if (ok) lok->readers++;
   MV1LatchUnlock(&lok->g_latch);
-
   return ok;
+}
+
+int MV1TryLockReader(MV1RWLOCK_T *lok)
+{
+  if (!MV1LatchTryLock(&lok->g_latch)) return 0;
+  return ProbeReaderHeld(lok);
+}
+
+int MV1ProbeLockReader(MV1RWLOCK_T *lok)
+{
+  if (MV1LatchLock(&lok->g_latch) < 0)
+  { mv1_panic("ProbeLockReader(): failed [g_latch]");
+    return 0;
+  }
+  return ProbeReaderHeld(lok);
 }
 
 void MV1UnlockReader(MV1RWLOCK_T *lok)

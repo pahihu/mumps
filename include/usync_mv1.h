@@ -54,11 +54,13 @@ typedef struct _MV1RWLOCK_T
 int  MV1RWLockInit(MV1RWLOCK_T *lok, int maxjob);
 void MV1LockWriter(MV1RWLOCK_T *lok);
 int  MV1TryLockWriter(MV1RWLOCK_T *lok);
+int  MV1ProbeLockWriter(MV1RWLOCK_T *lok);
 int  MV1TryUpgradeReader(MV1RWLOCK_T *lok);
 void MV1UnlockWriter(MV1RWLOCK_T *lok);
 void MV1UnlockWriterToReader(MV1RWLOCK_T *lok);
 void MV1LockReader(MV1RWLOCK_T *lok);
 int  MV1TryLockReader(MV1RWLOCK_T *lok);
+int  MV1ProbeLockReader(MV1RWLOCK_T *lok);
 void MV1UnlockReader(MV1RWLOCK_T *lok);
 
 

@@ -94,6 +94,25 @@ int main(void)
     LatchUnlock(&systab->shsem[SEM_WD]);
     MV1LatchUnlock(&systab->glorw[0].g_latch);
     puts("BUSY INTERNAL LATCH NONBLOCKING BACKUP ROLLBACK PASS");
+
+    /* Ordinary spin probes use latch backoff but never queue for the
+       logical RW lock. Only the eventual blocking acquire may do that. */
+    {
+        RWLOCK_T *lock = &systab->glorw[0];
+        assert(MV1ProbeLockWriter(lock));
+        assert(!MV1ProbeLockWriter(lock) && !MV1ProbeLockReader(lock));
+        assert(lock->writers == 1 && !lock->readers && !lock->wait_to_read);
+        UnlockWriter(lock);
+        assert(MV1ProbeLockReader(lock));
+        assert(MV1ProbeLockReader(lock));
+        assert(!MV1ProbeLockWriter(lock));
+        assert(lock->readers == 2 && !lock->writers && !lock->wait_to_read);
+        UnlockReader(lock);
+        UnlockReader(lock);
+        assert(MV1ProbeLockWriter(lock));
+        UnlockWriter(lock);
+        puts("ORDINARY SPIN PROBES DO NOT QUEUE PASS");
+    }
 #endif
 #if defined(MV1_SHSEM) && !defined(MV1_CKIT)
     {

@@ -110,6 +110,16 @@ static struct timeval sem_start[SEM_MAX];
 #define SPINTRY   (256*1024)
 #endif
 
+// The native lock's ordinary spin probes back off while waiting for the
+// internal latch. Do not use these for a genuinely nonblocking lock group.
+#if !defined(MV1_CKIT) && !defined(MV1_SRWLOCK)
+#define SpinTryWriter(lok) MV1ProbeLockWriter(lok)
+#define SpinTryReader(lok) MV1ProbeLockReader(lok)
+#else
+#define SpinTryWriter(lok) TryLockWriter(lok)
+#define SpinTryReader(lok) TryLockReader(lok)
+#endif
+
 static
 void SpinLockWriter(RWLOCK_T *lok)
 {
@@ -127,7 +137,7 @@ void SpinLockWriter(RWLOCK_T *lok)
 #endif
   for (i = 0; i < SPINNUM; i++)
   { for (j = 0; j < SPINTRY; j++)
-    { if (TryLockWriter(lok))
+    { if (SpinTryWriter(lok))
         return;
 #ifdef MV1_DEVSYS
       if (0 == (i & 3))
@@ -148,7 +158,7 @@ void SpinLockReader(RWLOCK_T *lok)
 
   for (i = 0; i < SPINNUM; i++)
   { for (j = 0; j < SPINTRY; j++)
-    { if (TryLockReader(lok))
+    { if (SpinTryReader(lok))
         return;
 #ifdef MV1_DEVSYS
       if (0 == (i & 3))
