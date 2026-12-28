@@ -120,6 +120,15 @@ def main():
                          '$ZBO($ZBITSTR(0),$C(0,127))'):
                 error("W "+expr, "Z75")
             error('W $ZBITSTR(2147483647)', 'M75')
+            mode = '^$J($J,"trusted_bitvectors")'
+            check(f'W {mode} S {mode}=1 W ":",{mode} S {mode}=0 W ":",{mode}', '0:1:0')
+            check(f'S {mode}=1,a=$C(0,0,128,255) W $ZBG(a,1),":",$ZBF(a,1)', '1:1')
+            error(f'S {mode}=1 W $ZBG($C(0,0,128,255),9)', 'Z75')
+            error(f'S {mode}=1 W $ZBN($C(0,0,128,255))', 'Z75')
+            error(f'S {mode}=1 S {mode}=0 W $ZBG($C(0,0,128,255),1)', 'Z75')
+            error(f'S {mode}=2', 'M28')
+            check(f'W {mode}', '0')
+
 
             # Compile small class hierarchy and user extensions via MERGE
             # into the routine SSVN (the documented compiler entry).
@@ -145,6 +154,15 @@ def main():
                 ' S c=$ZBITNOT(b),d=$ZBITAND(b,c),e=$ZBITOR(b,c),f=$ZBITXOR(e,c)',
                 ' Q $ZBC(d)_":"_$ZBC(e)_":"_$ZBF(f,1)_":"_$ZBG(f,131073)_":"_$ZBL(f)'])
             check('W $$Run^BitTest()', '0:262128:131073:1:262128')
+            check(f'S {mode}=1 W $$Run^BitTest()', '0:262128:131073:1:262128')
+            routine("TrustedJob", ["TrustedJob", f'Run S ^trustedchild={mode} Q'])
+            check(f'K ^trustedchild S {mode}=1 J Run^TrustedJob '
+                  'F i=1:1:100 Q:$D(^trustedchild)  H .01', '')
+            check('W ^trustedchild', '0')
+            check(f'K ^trustedchild S {mode}=1,f=$&%FORK '
+                  f'X "I f<0 S ^trustedchild=^$J($J,""trusted_bitvectors"") H" '
+                  'X "F i=1:1:100 Q:$D(^trustedchild)  H .01" '
+                  f'W ^trustedchild,":",{mode}', '0:1')
 
 
             # Increment with concurrent interpreters. SEQ starts at zero

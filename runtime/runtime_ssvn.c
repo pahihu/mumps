@@ -215,7 +215,12 @@ short SS_Get(mvar *var, u_char *buf)            // get ssvn data
         }
       }
       if (nsubs == 2)				// two sub case
-      { if (strncasecmp( (char *) subs[1]->buf, "$io\0", 4) == 0)
+      { if (subs[1]->len == 18 &&
+            !strncasecmp((char *)subs[1]->buf, "trusted_bitvectors", 18))
+        { if (MV1_PID != i) return -ERRM38;
+          return itocstring(buf, BitTrusted());
+        }
+        if (strncasecmp( (char *) subs[1]->buf, "$io\0", 4) == 0)
 	  return itocstring(buf, systab->jobtab[i].io); // ^$J(n,"$io")
         if (strncasecmp( (char *) subs[1]->buf, "$reference\0", 11) == 0)
         { vp = &systab->jobtab[i].last_ref;	// addr of $R
@@ -662,6 +667,14 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
       if (systab->jobtab[i].pid == 0)		// process id?
 	return (-ERRM23);			// complain if no such
 
+      if (subs[1]->len == 18 &&
+          !strncasecmp((char *)subs[1]->buf, "trusted_bitvectors", 18))
+      { if (MV1_PID != i) return -ERRM29;
+        if (data->len != 1 || (data->buf[0] != '0' && data->buf[0] != '1'))
+          return -ERRM28;
+        BitSetTrusted(data->buf[0] == '1');
+        return 0;
+      }
       j = cstringtoi(data);			// convert to int
       if ((j < 1) || (j > 64)) j = 65;		// limit size
       if ((MV1_PID == i) && 			// same job?

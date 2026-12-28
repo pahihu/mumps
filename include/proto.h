@@ -298,6 +298,8 @@ short DSetextract(u_char *tmp, cstring *cptr, mvar *var,
 short Dzincrement1(cstring *ret, mvar *var);
 short Dzincrement2(cstring *ret, mvar *var, cstring *expr);
 
+int   BitTrusted(void);
+void  BitSetTrusted(int enabled);
 short Dzbitstr(u_char *ret, int len);
 short Dzbitstr2(u_char *ret, int len, int ff);
 int   Dzbitlen(cstring *bstr);

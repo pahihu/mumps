@@ -81,6 +81,10 @@ int main(int argc, char **argv)
     int j,p,o,i,rep,n,tr;
     double t, elapsed, best;
     Bits_Init();
+    if (argc > 2) {
+        if (strcmp(argv[2], "trusted")) return 2;
+        BitSetTrusted(1);
+    }
     puts("pattern,bytes,encoded_a,encoded_b,operation,ns_per_call");
     for (j=0; j<4; ++j) {
         n=lengths[j];

@@ -191,7 +191,8 @@ int ForkIt(int cft)				// Copy File Table True/False
 #endif
 
   if (!i)					// if the child
-  { LB_Clear();                                 // child starts without snapshots
+  { BitSetTrusted(0);                             // child starts in strict mode
+    LB_Clear();                                 // child starts without snapshots
     partab.lenseq = 0;                           // do not inherit reserved IDs
     partab.lastseq = 0;
     failed_tty = -1;				// don't attempt to restore

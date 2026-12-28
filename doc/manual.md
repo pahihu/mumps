@@ -744,7 +744,37 @@ operators the bit string arguments are not required to be equal in length.
 The *missing* tail parts are assumed to be zero. The bit string is stored
 in RLE encoded format. Both the encoded and decoded representation (including
 its one-byte header) must fit in the implementation string limit. Malformed
-bit strings generate an error; unused bits in the last byte are not searchable.
+bit strings generate an error in the default strict mode; unused bits in
+the last byte are not searchable.
+
+#### Trusted bit vectors
+
+For a job using only canonical RLE bit strings produced by `$ZBIT` functions,
+including unchanged values fetched from locals or globals, opt in with:
+
+```mumps
+SET ^$JOB($JOB,"trusted_bitvectors")=1
+; Perform bit vector operations
+SET ^$JOB($JOB,"trusted_bitvectors")=0
+```
+
+The setting is readable and writable only by the current job, accepts `0`
+(strict, the default) or `1` (trusted), and is reset to strict in new jobs,
+including `JOB` and `$&%FORK` children. No privilege is required for the
+current job. It does not change the stored representation or bytecode.
+
+Trusted mode assumes canonical, valid inputs. `$ZBITGET` and `$ZBITFIND`
+can return as soon as the answer is known, without inspecting unused
+suffixes; malformed data there may therefore go undetected. The SET tail
+fast path reuses the canonical prefix without checking canonicality again.
+Other writers combine structural checks with the actual operation instead
+of validating then scanning the input again. All consumed segments still
+have their encoded bounds and maximum decoded size checked, and all writers
+retain the output size limit, correct padding for valid inputs, and staged
+output on errors. `$ZBITLEN` and `$ZBITCOUNT` still scan the whole vector.
+Noncanonical inputs are outside the trusted contract; in particular a SET
+may preserve noncanonical prefix bytes. Use strict mode for arbitrary
+binary strings, external data, or data of unknown provenance.
 
 
 `$ZBITAND(bstr1,bstr2)`
@@ -898,6 +928,7 @@ Additional `^$JOB` variables or changed behavior.
 | Subscript          | Contains                  | Setable |
 | ------------------ | ------------------------- | ------- |
 | ZJU        | Journal user extra data          | yes |
+| trusted_bitvectors | Current job trusted `$ZBIT` mode (0 or 1) | yes, own job only |
 
 | Parameters | Contains |
 | ---------- | ------------------- |

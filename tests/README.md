@@ -205,3 +205,11 @@ suffixes, invalid padding and expansion limits take precedence over a
 successful lookup (or an invalid position). COUNT counts literals and
 multiplies repeated-byte populations in the same scan. No unchecked early
 return or cache of validation results is used.
+
+Trusted bit vectors: `make test-extensions` exercises both modes against the
+canonical encoder, including malformed/truncated inputs, expansion and output
+limits, aliasing, padding, new-job reset, and compiled routines. To compare
+strict and trusted mode for identical sparse inputs, run `make benchmark-bitvector`
+then `./tests/bitvector-benchmark aim-sparse` and
+`./tests/bitvector-benchmark aim-sparse trusted` (only canonical workloads
+belong in trusted mode).

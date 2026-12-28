@@ -1750,6 +1750,12 @@ short BitPack(u_char *src, short len)
 
 #define MAX_BIT_LEN ((MAX_STR_LEN - 1) * 8)
 
+// The opt-in is process-local, not part of the shared job table or a
+// stored string. INIT_Run and ForkIt reset it for each new M job.
+static int bit_trusted;
+int BitTrusted(void) { return bit_trusted; }
+void BitSetTrusted(int enabled) { bit_trusted = enabled != 0; }
+
 // Keep the final three canonical segments for re-encoding. An edit in the
 // final byte or an extension cannot change the run/literal boundaries before
 // these three segments, even when a short run becomes literal or vice versa.
@@ -1790,8 +1796,9 @@ static inline int BitCanonicalSpan(BitTail *t, int start, int n,
 }
 
 // Read-only operations and the SET tail fast path share validation.
-// A result is provisional until the
-// complete stream, expansion limit and final padding have been checked.
+// In strict mode a result is provisional until the complete stream,
+// expansion limit and final padding have been checked. Trusted scalar
+// reads may stop early, after checking every span they actually consume.
 enum { BIT_LENGTH, BIT_COUNT, BIT_GET, BIT_FIND, BIT_SET_TAIL };
 
 // Specialize the small operation-specific part at each call site even
@@ -1799,7 +1806,7 @@ enum { BIT_LENGTH, BIT_COUNT, BIT_GET, BIT_FIND, BIT_SET_TAIL };
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((always_inline))
 #endif
-static inline int BitScan(cstring *bstr, int op, int pos, int ff, BitTail *tail)
+static inline int BitScan(cstring *bstr, int op, int pos, int ff, BitTail *tail, int trusted)
 { int i = 1, n = 0, tag, count, last = 0, first, j, byte, answer = 0, start;
   int index = pos > 0 ? (pos-1) >> 3 : -1;
   int invert = ff ? 0 : 255, requested = op;
@@ -1831,8 +1838,14 @@ static inline int BitScan(cstring *bstr, int op, int pos, int ff, BitTail *tail)
     { // If the target is before the final byte of this span, it cannot
       // be a tail edit. Continue structural validation only.
       if (index < n + count - 1 ||
-          !BitCanonicalSpan(tail, start, n, literal, count, last))
+          (!trusted && !BitCanonicalSpan(tail, start, n, literal, count, last)))
         op = BIT_LENGTH;
+      else if (trusted)
+      { // Caller promises a canonical producer; still check every span's
+        // physical extent and expanded size before reusing its prefix.
+        tail->starts[0] = tail->starts[1]; tail->starts[1] = tail->starts[2]; tail->starts[2] = start;
+        tail->offsets[0] = tail->offsets[1]; tail->offsets[1] = tail->offsets[2]; tail->offsets[2] = n;
+      }
     }
     else if (op == BIT_COUNT)
     { if (literal)
@@ -1862,6 +1875,13 @@ static inline int BitScan(cstring *bstr, int op, int pos, int ff, BitTail *tail)
         }
     }
     n += count;
+    if (trusted && (requested == BIT_GET || requested == BIT_FIND) && op == BIT_LENGTH)
+    { // We have the answer. Only if this is the last data span do we
+      // need the final-byte bit count. Skip legal trailing NOPs.
+      while (i < bstr->len && bstr->buf[i] == 128) i++;
+      if (i < bstr->len) return answer;
+      break; // use the ordinary final-padding and logical-position checks
+    }
   }
   if (bstr->buf[0])
   { if (!n || (last & ~BitMask[bstr->buf[0]]))
@@ -1881,7 +1901,7 @@ static inline int BitScan(cstring *bstr, int op, int pos, int ff, BitTail *tail)
 }
 
 int Dzbitlen(cstring *bstr)
-{ return BitScan(bstr, BIT_LENGTH, 0, 0, NULL);
+{ return BitScan(bstr, BIT_LENGTH, 0, 0, NULL, 0);
 }
 
 int DzbitlenP(cstring *zbstr, cstring *bstr)
@@ -1931,6 +1951,65 @@ static inline void BitSkip(BitReader *r, int count)
 { if (r->literal) r->literal += count;
   r->count -= count;
   if (!r->count) BitNext(r);
+}
+
+// A checked cursor for one-pass trusted writers. Never advance an input
+// pointer or emit bytes until the complete current span fits both limits.
+// Discover the logical length when the final data span is loaded.
+typedef struct {
+  BitReader r;
+  int total, bits, tail;
+} BitChecked;
+
+static int BitNextChecked(BitChecked *c)
+{ BitReader *r = &c->r;
+  int tag, count, last;
+  r->count = 0;
+  while (r->next < r->end && *r->next == 128) r->next++;
+  if (r->next == r->end)
+  { if (!c->total && c->tail) return -(ERRMLAST+ERRZ75);
+    return 0;
+  }
+  tag = *r->next++;
+  count = tag < 128 ? tag + 1 : 257 - tag;
+  if (c->total + count >= MAX_STR_LEN ||
+      r->end - r->next < (tag < 128 ? count : 1))
+    return -(ERRMLAST+ERRZ75);
+  if (tag < 128)
+  { r->literal = r->next;
+    r->next += count;
+    last = r->next[-1];
+  }
+  else
+  { r->literal = NULL;
+    last = r->byte = *r->next++;
+  }
+  c->total += count;
+  while (r->next < r->end && *r->next == 128) r->next++;
+  if (r->next == r->end)
+  { if (c->tail && (last & ~BitMask[c->tail])) return -(ERRMLAST+ERRZ75);
+    c->bits = c->total*8 - (c->tail ? 8-c->tail : 0);
+  }
+  r->count = count;
+  return 0;
+}
+
+static int BitReadChecked(BitChecked *c, const cstring *s)
+{ if (s->len < 1 || s->buf[0] > 7) return -(ERRMLAST+ERRZ75);
+  c->r.next = s->buf + 1;
+  c->r.end = s->buf + s->len;
+  c->r.literal = NULL;
+  c->r.byte = 0;
+  c->total = c->bits = 0;
+  c->tail = s->buf[0];
+  return BitNextChecked(c);
+}
+
+static inline int BitSkipChecked(BitChecked *c, int count)
+{ BitReader *r = &c->r;
+  if (r->literal) r->literal += count;
+  r->count -= count;
+  return r->count ? 0 : BitNextChecked(c);
 }
 
 // Streaming equivalent of RLE_Pack: runs of >=3 bytes, capped at 128,
@@ -2063,12 +2142,46 @@ short Dzbitstr(u_char *ret, int len)
 
 // $ZBITCOUNT(bstr)
 int Dzbitcount(cstring *bstr)
-{ return BitScan(bstr, BIT_COUNT, 0, 0, NULL);
+{ return BitScan(bstr, BIT_COUNT, 0, 0, NULL, 0);
 }
 
 // $ZBITGET(bstr,pos)
 short Dzbitget(cstring *bstr, int pos)
-{ return BitScan(bstr, BIT_GET, pos, 0, NULL);
+{ return bit_trusted ? BitScan(bstr, BIT_GET, pos, 0, NULL, 1) :
+                       BitScan(bstr, BIT_GET, pos, 0, NULL, 0);
+}
+
+// General trusted SET: write while checking each span, not after a full
+// length prepass. Keep old padding zero and set the header once length is
+// known. BitFinish stages output so a late error never modifies the input.
+static short BitSetChecked(u_char *ret, cstring *bstr, int pos, int ff)
+{ BitChecked c;
+  BitReader *r = &c.r;
+  BitWriter w;
+  int s, offset = 0, index = (pos-1)>>3, mask = 1 << (7-((pos-1)&7));
+  int n, before, byte;
+  if ((s = BitReadChecked(&c, bstr)) < 0) return s;
+  BitWrite(&w, 0);
+  while (r->count)
+  { n = r->count;
+    if (index >= offset && index < offset + n)
+    { before = index - offset;
+      BitCopy(&w, r, before);
+      byte = r->literal ? r->literal[before] : r->byte;
+      BitPut(&w, ff ? byte | mask : byte & ~mask, 1);
+      if (r->literal) r->literal += before + 1;
+      BitCopy(&w, r, n-before-1);
+    }
+    else BitCopy(&w, r, n);
+    offset += n;
+    if ((s = BitNextChecked(&c)) < 0) return s;
+  }
+  if (index >= offset)
+  { BitPut(&w, 0, index-offset);
+    BitPut(&w, ff ? mask : 0, 1);
+  }
+  w.buf[0] = (pos > c.bits ? pos : c.bits) & 7;
+  return BitFinish(&w, ret);
 }
 
 // $ZBITSET(bstr,pos,ff)
@@ -2082,10 +2195,13 @@ short Dzbitset(u_char *ret, cstring *bstr, int pos, int ff)
   // complete validation before the argument error is returned.
   if (bstr->len > 32 && pos > 0 && pos <= MAX_BIT_LEN &&
       ((pos+7)>>3) >= (bstr->len-1)*3/4)
-  { len = BitScan(bstr, BIT_SET_TAIL, pos, 0, &tail);
+  { len = bit_trusted ? BitScan(bstr, BIT_SET_TAIL, pos, 0, &tail, 1) :
+                        BitScan(bstr, BIT_SET_TAIL, pos, 0, &tail, 0);
     prefix = tail.starts[0];
     if (prefix > 1) offset = tail.offsets[0];
   }
+  else if (bit_trusted && pos > 0 && pos <= MAX_BIT_LEN)
+    return BitSetChecked(ret, bstr, pos, ff);
   else len = Dzbitlen(bstr);
   if (len < 0) return len;
   if (pos < 1) return -(ERRMLAST+ERRZ74);
@@ -2144,19 +2260,45 @@ short Dzbitset(u_char *ret, cstring *bstr, int pos, int ff)
 
 // $ZBITFIND(bstr,ff[,pos])
 int Dzbitfind3(cstring *bstr, int ff, int pos)
-{ return BitScan(bstr, BIT_FIND, pos, ff, NULL);
+{ return bit_trusted ? BitScan(bstr, BIT_FIND, pos, ff, NULL, 1) :
+                       BitScan(bstr, BIT_FIND, pos, ff, NULL, 0);
 }
 
 int Dzbitfind2(cstring *bstr, int ff)
 { return Dzbitfind3(bstr, ff, 1);
 }
 
+static short BitNotChecked(u_char *ret, cstring *bstr)
+{ BitChecked c;
+  BitReader *r = &c.r;
+  BitWriter w;
+  u_char bytes[128];
+  int s, n, i, partial;
+  if ((s = BitReadChecked(&c, bstr)) < 0) return s;
+  BitWrite(&w, c.tail);
+  while (r->count)
+  { partial = r->next == r->end && c.tail;
+    n = r->count - !!partial;
+    if (!r->literal) BitPut(&w, r->byte ^ 255, n);
+    else
+    { for (i = 0; i < n; i++) bytes[i] = r->literal[i] ^ 255;
+      BitPutBytes(&w, bytes, n);
+    }
+    if (partial)
+      BitPut(&w, ((r->literal ? r->literal[n] : r->byte) ^ 255) & BitMask[c.tail], 1);
+    if ((s = BitNextChecked(&c)) < 0) return s;
+  }
+  return BitFinish(&w, ret);
+}
+
 // $ZBITNOT(bstr)
 short Dzbitnot(u_char *ret, cstring *bstr)
-{ int len = Dzbitlen(bstr), left, n, i, byte;
+{ int len, left, n, i, byte;
   u_char bytes[128];
   BitReader r;
   BitWriter w;
+  if (bit_trusted) return BitNotChecked(ret, bstr);
+  len = Dzbitlen(bstr);
   if (len < 0) return len;
   BitRead(&r, bstr);
   BitWrite(&w, len & 7);
@@ -2185,14 +2327,51 @@ static inline int BitOp(int a, int b, int op)
 { return op == BIT_AND ? a & b : op == BIT_OR ? a | b : a ^ b;
 }
 
+// Trusted binary operations merge checked spans directly. AND still
+// drains both inputs to enforce expansion bounds; it emits only their
+// common bytes. Valid partial bytes are already zero-padded, so all
+// bitwise results have correct padding without a separate length prepass.
+static short BitBinaryChecked(u_char *ret, cstring *a, cstring *b, int op)
+{ BitChecked ca, cb;
+  BitReader *x = &ca.r, *y = &cb.r;
+  BitWriter w;
+  u_char bytes[128];
+  int s, n, i, len;
+  if ((s = BitReadChecked(&ca, a)) < 0) return s;
+  if ((s = BitReadChecked(&cb, b)) < 0) return s;
+  BitWrite(&w, 0);
+  while (x->count || y->count)
+  { if (!x->count) n = y->count;
+    else if (!y->count) n = x->count;
+    else n = x->count < y->count ? x->count : y->count;
+    if (!x->count || !y->count)
+    { if (op != BIT_AND) BitCopy(&w, x->count ? x : y, n); }
+    else if (!x->literal && !y->literal) BitPut(&w, BitOp(x->byte, y->byte, op), n);
+    else
+    { for (i = 0; i < n; i++)
+        bytes[i] = BitOp(x->literal ? x->literal[i] : x->byte,
+                         y->literal ? y->literal[i] : y->byte, op);
+      BitPutBytes(&w, bytes, n);
+    }
+    if (x->count && (s = BitSkipChecked(&ca, n)) < 0) return s;
+    if (y->count && (s = BitSkipChecked(&cb, n)) < 0) return s;
+  }
+  len = op == BIT_AND ? (ca.bits < cb.bits ? ca.bits : cb.bits) :
+                        (ca.bits > cb.bits ? ca.bits : cb.bits);
+  w.buf[0] = len & 7;
+  return BitFinish(&w, ret);
+}
+
 // Merge two streams at segment boundaries. Missing bytes are zero for
 // OR/XOR; for AND, stop at the shorter bit length. Literal spans are
 // processed bytewise, repeated spans in one operation.
 static short BitBinary(u_char *ret, cstring *a, cstring *b, int op)
-{ int alen = Dzbitlen(a), blen, len, left, n, i, byte;
+{ int alen, blen, len, left, n, i, byte;
   BitReader x, y;
   BitWriter w;
   u_char bytes[128];
+  if (bit_trusted) return BitBinaryChecked(ret, a, b, op);
+  alen = Dzbitlen(a);
   if (alen < 0) return alen;
   blen = Dzbitlen(b);
   if (blen < 0) return blen;

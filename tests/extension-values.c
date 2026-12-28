@@ -152,8 +152,8 @@ static void test_bit_segments(void)
     {
         la = rnd(20000); lb = rnd(20000);
         if (t < 32) { la = t; lb = 31-t; }
-        make_bits(&a, raw_a, la, t%3);
-        make_bits(&b, raw_b, lb, (t/3)%3);
+        make_bits(&a, raw_a, la, t%(BitTrusted() ? 2 : 3));
+        make_bits(&b, raw_b, lb, (t/3)%(BitTrusted() ? 2 : 3));
         na = raw_bytes(la); nb = raw_bytes(lb);
         assert(Dzbitlen(&a) == la);
         expected = 0;
@@ -247,7 +247,7 @@ static void test_bit_segments(void)
             break;
         }
         assert(Dzbitlen(&a) < 0 && Dzbitcount(&a) < 0);
-        assert(Dzbitget(&a,1) < 0 && Dzbitfind2(&a,1) < 0);
+        if (!BitTrusted()) assert(Dzbitget(&a,1) < 0 && Dzbitfind2(&a,1) < 0);
         assert(Dzbitset(result.buf,&a,1,1) < 0 && Dzbitnot(result.buf,&a) < 0);
         assert(Dzbitand(result.buf,&b,&a) < 0 && Dzbitand(result.buf,&a,&b) < 0);
         assert(Dzbitor(result.buf,&b,&a) < 0 && Dzbitxor(result.buf,&a,&b) < 0);
@@ -291,6 +291,7 @@ static void test_bit_append(void)
         }
     }
 
+    if (BitTrusted()) return; // the trusted producer promises canonical RLE
     // Valid but noncanonical prefixes, without NOPs in most cases. Append
     // many canonical runs after them so the fast path would copy the prefix
     // if it incorrectly accepted the malformed canonical structure.
@@ -358,6 +359,80 @@ static void test_bit_append(void)
     assert(Dzbitget(&a,2) == 0 && Dzbitfind3(&a,1,2) == 0);
 }
 
+static void test_trusted_bits(void)
+{
+    int i, t;
+    unsigned char *p;
+    cstring *shortval;
+    BitSetTrusted(1);
+    test_bits();
+    test_bit_segments();
+    test_bit_append();
+    // Allocate just the encoded data, without the nominal cstring buffer.
+    // ASan will catch even a one-byte read beyond the supplied payload.
+    for (t = 0; t < 2; t++)
+    {
+        p = malloc(sizeof(short)+4);
+        assert(p);
+        shortval = (cstring *)p;
+        shortval->len = 4;
+        shortval->buf[0] = 0; shortval->buf[1] = 0;
+        shortval->buf[2] = 128; shortval->buf[3] = t ? 255 : 127;
+        assert(Dzbitget(shortval,1) == 1 && Dzbitfind2(shortval,1) == 1);
+        assert(Dzbitget(shortval,9) < 0 && Dzbitfind3(shortval,1,9) < 0);
+        assert(Dzbitlen(shortval) < 0 && Dzbitcount(shortval) < 0);
+        assert(Dzbitnot(result.buf,shortval) < 0);
+        assert(Dzbitset(result.buf,shortval,1,1) < 0);
+        b.len = Dzbitstr(b.buf,1);
+        assert(Dzbitand(result.buf,&b,shortval) < 0);
+        assert(Dzbitor(result.buf,shortval,&b) < 0);
+        assert(Dzbitxor(result.buf,&b,shortval) < 0);
+        assert(Dzbitset(shortval->buf,shortval,1,1) < 0);
+        assert(shortval->buf[2] == 128);
+        BitSetTrusted(0);
+        assert(Dzbitget(shortval,1) < 0 && Dzbitfind2(shortval,1) < 0);
+        BitSetTrusted(1);
+        free(p);
+    }
+    // Partial last byte and trailing legal NOPs: never search padding.
+    a.len = 5; a.buf[0] = 1; a.buf[1] = 0; a.buf[2] = 128;
+    a.buf[3] = a.buf[4] = 128;
+    assert(Dzbitget(&a,1) == 1 && Dzbitget(&a,2) == 0);
+    assert(Dzbitfind2(&a,0) == 0 && Dzbitfind3(&a,1,2) == 0);
+    assert(Dzbitnot(result.buf,&a) > 0);
+    // Trusted writers must reject late errors without publishing staged
+    // output, even on the large canonical-tail candidate path.
+    a.len = 1; a.buf[0] = 0;
+    for (i = 0; i < 30; i++)
+    { a.buf[a.len++] = 254; a.buf[a.len++] = i; }
+    a.buf[a.len++] = 255;
+    b = a;
+    assert(Dzbitset(a.buf,&a,2000,1) < 0 && !memcmp(a.buf,b.buf,a.len));
+    assert(Dzbitnot(a.buf,&a) < 0 && !memcmp(a.buf,b.buf,a.len));
+    b.len = Dzbitstr(b.buf,7);
+    result = a;
+    assert(Dzbitand(a.buf,&b,&a) < 0 && !memcmp(a.buf,result.buf,a.len));
+    assert(Dzbitor(a.buf,&a,&b) < 0 && !memcmp(a.buf,result.buf,a.len));
+    assert(Dzbitxor(a.buf,&b,&a) < 0 && !memcmp(a.buf,result.buf,a.len));
+    // Successful aliasing, including unequal partial byte lengths.
+    a.len = Dzbitstr2(a.buf,11,1); b.len = Dzbitstr2(b.buf,5,1);
+    a.len = Dzbitnot(a.buf,&a);
+    assert(Dzbitlen(&a) == 11 && Dzbitcount(&a) == 0);
+    b.len = Dzbitor(b.buf,&a,&b);
+    assert(Dzbitlen(&b) == 11 && Dzbitcount(&b) == 5);
+    a.len = Dzbitxor(a.buf,&a,&b);
+    assert(Dzbitlen(&a) == 11 && Dzbitcount(&a) == 5);
+    b.len = Dzbitand(b.buf,&a,&b);
+    assert(Dzbitlen(&b) == 11 && Dzbitcount(&b) == 5);
+    // Expansion limits when the requested bit requires reaching the bad span.
+    a.len = 1; a.buf[0] = 0;
+    for (i = 0; i < 256; i++)
+    { a.buf[a.len++] = 129; a.buf[a.len++] = 0; }
+    assert(Dzbitget(&a,262128) < 0 && Dzbitfind2(&a,1) < 0);
+    assert(Dzbitset(result.buf,&a,262128,1) < 0);
+    BitSetTrusted(0);
+}
+
 static void test_lists(void)
 {
     // One-byte length header followed by a truncated body.
@@ -415,6 +490,7 @@ int main(void)
     test_bits();
     test_bit_segments();
     test_bit_append();
+    test_trusted_bits();
     test_lists();
     test_storage();
     puts("EXTENSION VALUE BOUNDARIES PASS");

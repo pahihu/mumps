@@ -125,6 +125,7 @@ int INIT_Run( char *file,                       // database file
   char stderr_file[128];
 
 start:
+  BitSetTrusted(0);                             // new job: strict bit vectors
 #if defined(__APPLE__) || defined(__FreeBSD__)
   //srandomdev();					// randomize
   srandom(MUMPS_MAGIC);
