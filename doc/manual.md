@@ -218,20 +218,12 @@ daemons is 10. The connection interface is specified as a transport protocol
 base URL in the nanomsg library format and a base port number. Each network
 daemon constructs its connection point from the URL and the base port number.
 
-Example for TCP connection:
+Example:
 
     mumps -i 1 -n 5 -u tcp://192.168.1.23 -p 2000 datadb
 
-If both the server and the client environment is on the same machine,
-then you can use IPC connections.
-
-Example for IPC connection:
-
-    mumps -i 1 -n 5 -u ipc:///tmp/mv2dgp -p 2000 datadb
-
-The command above with the TCP protocol will start the MUMPS environment
-which ID is 1, with 5 network daemons, with the following connection
-point URLs:
+The command above will start the MUMPS environment which ID is 1, with 5 
+network daemons, with the following connection point URLs:
 
     tcp://192.168.1.23:2000
     tcp://192.168.1.23:2001
@@ -239,30 +231,16 @@ point URLs:
     tcp://192.168.1.23:2003
     tcp://192.168.1.23:2004
 
-The IPC protocol example will construct the following connection point URLs:
-
-    ipc:///tmp/mv2dgp.2000
-    ipc:///tmp/mv2dgp.2001
-    ipc:///tmp/mv2dgp.2002
-    ipc:///tmp/mv2dgp.2003
-    ipc:///tmp/mv2dgp.2004
-
 The client MUMPS systems can mount a volume from a server MUMPS system,
 with the following commands:
 
     SET ^$SYSTEM("VOL",2,"LOCAL_NAME")="AAA"
     SET ^$SYSTEM("VOL",2,"FILE")="tcp://192.168.1.23:2002/BBB"
 
-For the IPC protocol connection point URL:
-
-    SET ^$SYSTEM("VOL",2,"FILE")="ipc:///tmp/mv2dgp.2002/BBB"
-
 This commands specify that the local volume "AAA" stands for the remote
 volume "BBB" on the remote server. The client will connect using TCP/IP
-protocol to the IP address 192.168.1.23 on port 2002. If the server
-uses the IPC protocol then the client will connect to the local IPC
-endpoint /tmp/mv2dgp.2002. The remote volume "BBB" should be local
-on the server (ie. cannot be a remote volume set).
+protocol to the IP address 192.168.1.23 on port 2002. The remote volume 
+"BBB" should be local on the server (ie. cannot be a remote volume set).
 
 Using the volume "AAA" on the client system will transfer each database
 command to the remote system and the results are coming from there.
@@ -281,7 +259,7 @@ should have the same word length (32-32bits or 64-64bits) and the same
 byte order (eg. you cannot execute routines compiled on an IBM POWER
 server on x86_64 clients). In the client environment you should not
 compile routines on remote volumes. If you recompile a routine on the
-server the client still executes the old routine. The client on each
+sever the client still executes the old routine. The client on each
 routine attach checks the remote routine age in the routine cache, if
 it is greater than the system parameter `DGP_ROUTINE_AGE` it will
 reload the routine from the server.
@@ -330,17 +308,45 @@ client side.
 ### MUMPS environment replicas
 
 This requires the nanomsg library as for the remote volume sets.
-You could set upto 16 environment replicas. The journaling phase sends remote messages
-on SET and KILL commands to the specified replicas. If the replica is mandatory then
-any error got from the replica will stop the operation. If the replica is optional
-the replication errors are ignored.
+You could set upto 16 environment replicas. The journaling phase sends
+remote messages on SET and KILL commands to the specified replicas.
+
+If the replica is cascaded, then the replica will send replication
+messages too. Any error got from the replica will stop the operation. 
+With the help of cascaded replicas you could configure cascading
+replication where a server node replicates globals to client nodes
+and any client will be replicated to the server and the other clients.
+Beware of loops in the replication configuration.
+
+The replication server sends *PING* messages to the replicas checking
+the liveness of the connection. Send and receive timeout could be
+specified on replication connections with the system parameter
+`DGP_REPCLIENT_TIMEOUT` which denotes the timeout for the replica
+(ie. the client) where the replication server sends updates it is
+checked on the replication server. The system parameter
+`DGP_REPSERVER_TIMEOUT` denotes the replication server timeout
+which is checked on the replica (ie. the client). The timeouts are
+loggen in the netdaemon log files. The replication server sends the
+*PING* messages at the rate of half of the `DGP_REPCLIENT_TIMEOUT`
+system parameter.
 
 To set replicas issue the following commands:
 
-	SET ^$S("REPLICA",1,"TYPE")="MANDATORY"
+	SET ^$S("REPLICA",1,"CASCADED")=1
 	SET ^$S("REPLICA",1,"CONNECTION")="tcp://192.168.1.23:2000"
-	SET ^$S("REPLICA",2,"TYPE")="OPTIONAL"
+	SET ^$S("REPLICA",2,"CASCADED")=0
 	SET ^$S("REPLICA",2,"CONNECTION")="tcp://192.168.1.23:3000"
+
+By default all globals are replicated to the replicas. You could
+specify a translation table for each replica, if you want to restrict
+and/or translate the globals. If a replica has a translation table
+then only those globals are replicated which are in the table.
+
+	SET ^$S("REPLICA",2,"TRANTAB",1)="^[""DEV"",""DATA""]REMGLO=^LOCGLO"
+
+The replica should be enabled, to start replicate the globals.
+
+	SET ^$S("REPLICA",2,"ENABLED")=1
 
 
 ### Volume states
@@ -628,30 +634,32 @@ modify a sequence counter while jobs can still hold reserved IDs.
 
 `$ZSEND(obj,"tag"[,arg1,arg2...])`
 
-Calls dynamically `tag^class(obj,arg1,arg2...)`.
-*obj* should be in the form *value[@class]*. Note the class part
-is optional. When it is empty it will use `%Object` as routine
+Calls dynamically `tag^class(obj,arg1,arg2...)` in the routine
+named `class`.  The value of *obj* should be in the form
+*value[@class]*.  Note the class part is optional. When it is
+empty it will use `%Object` as the class and hence the routine
 name. For more information see README.OOP and see the example
 classes in oopex.rsa.
 
-The root of the example hierarchy is the `Animal` class. There
-are three subclasses: `Dog`, `Duck` and `Toad`.
+About the example: the root of the hierarchy is the `Animal`
+class. There are three subclasses: `Dog`, `Duck` and `Toad`.
 
 Run the `Example^Animal` routine. The subclasses can save and 
-load themselves from globals in about 20 lines.
+load themselves from globals in about 20 lines code.
 
-Every class resides in the an M routine which has the same name
+Every class resides in an M routine which has the same name
 as the class. The methods are labels/tags in the routine.
 The first parameter of every method is the object instance, which
 receives the message (you can call it whatever you want: this, self etc.)
-The methods parameters follow the instance parameter.
+The method parameters follow the instance parameter.
 
-The object instance contains a simple string in the form of *value@class*.
-Every class inherits from the `%Object` class. If you want to specify
-more superclasses, put a `%Parents` label in your routine, and after a `;;`
-separator, list the superclasses separated by commas.
-The inheritance order is from right to left: the rightmost superclass
-is searched first, then we are going to the left.
+The object instance contains a simple string in the form of
+*value@class*. Every class inherits from the `%Object` class.
+If you want to specify more superclasses, put a `%Parents`
+label in your routine, and after a `;;` separator, list the
+superclasses separated by commas.
+The inheritance order is from right to left: the rightmost
+superclass is searched first, then we are going to the left.
 
 If the method is not found in the class hierarchy, the `%Unknown`
 method is called with the object instace, the message name and
@@ -664,16 +672,16 @@ The method call is dynamic, it is actually a message send.
 We search for the specified label/tag in the routines according 
 to the specified class hierarchy.
 The method call is performed by `$ZSEND(instance,"message",param1,param2,...)`.
-The result of the method search is cached in the local array `%ZSEND`,
-to avoid the search when the same method is called on an instance of
-the same class.
+The result of the method search is cached in the local array
+`%ZSEND`, to avoid the search when the same method is called
+on an instance of the same class.
 
-There are no instance variables, in the example the `%zobj` local array
-contains them, indexed by the instance identifiers.
+There are no instance variables, in the example the `%zobj`
+local array contains them, indexed by the instance identifiers.
 
-This object-oriented extension is fully dynamic, uses message sends
-only, there are a few predefined things only. The predefined identifiers
-are:
+This object-oriented extension is fully dynamic, uses message
+sends only, there are only a few predefined things.
+The predefined identifiers are:
 
 * the name `%Object` which is the root class
 * the label `%Parents` which specify the superclasses
@@ -920,17 +928,22 @@ Additional `^$SYSTEM` variables or changed behavior.
 | BACKUP_TYPE        | Type of backup FULL, CUMULATIVE or SERIAL | set with priv |
 | BACKUP_VOLUMES     | Backup VOL masks OR VOL index to restore  | set with priv |
 | COMPMSG            | Last routine compilation message. | no |
+| COMPIDXLOC         | Compile indexed locals.           | set with priv |
 | DGP_ID             | Network ID of the MUMPS environment  | no |
 | DGP_LOCK_TIMEOUT   | LOCK timeout for network locks (0-60sec) | set with priv |
+| DGP_REPCLIENT_TIMEOUT | Timeout for replica connections (2-60sec) | set with priv |
+| DGP_REPSERVER_TIMEOUT | Timeout for replication server connections (0-60sec) | set with priv |
+| DGP_ROUTINE_AGE    | Max. remote routine age in routine cache (0-60sec) | set with priv |
 | DGP_PORT           | Base port number for network daemons | no |
 | DGP_RECV_TIMEOUT   | Client-side recv timeout in seconds  | set with priv |
-| DGP_ROUTINE_AGE    | Max. remote routine age in routine cache (0-60sec) | set with priv |
 | DGP_SEND_TIMEOUT   | Server-side send timeout in seconds  | no |
 | DGP_URL            | Transport URL for network daemons    | no |
 | DQLEN              | Dirty queue length        | no |
 | MAXRESTTIME        | Maximum daemon rest time   | set with priv |
 | REPLICA,n,CONNECTION | Replica connection URL   | set with priv |
-| REPLICA,n,TYPE       | Replica type MANDATORY or OPTIONAL | set with priv |
+| REPLICA,n,CASCADED   | Cascaded replication     | set with priv |
+| REPLICA,n,ENABLED    | Replica status           | set with priv |
+| REPLICA,n,TRANTAB,m  | Replica TRANTAB table    | set with priv |
 | RESTTIME           | Daemon rest time          | no |
 | RESTORE_FILE       | Volume file to restore from backup | set with priv |
 | TRANVAR            | Translate `^VAR` from every UCI | set with priv |
@@ -995,7 +1008,7 @@ MUMPS with commands/functions written in MUMPS
 | Maximum identifier length	    | 31 chars		       |
 | Maximum routine object size	    | 64KB                     |
 | Maximum lines in a routine        | 32767                    |
-| Maximum no. of routine tags       | 256                      |
+| Maximum no. of routine tags       | 1024                     |
 | Maximum no. of different argument names in a routine | 256   |
 | Maximum local variable length	    | 32KB		       |
 | Maximum no. of volumes	    | 16		       |

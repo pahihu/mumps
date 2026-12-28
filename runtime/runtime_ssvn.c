@@ -154,6 +154,30 @@ short SS_Norm(mvar *var)			// "normalize" ssvn
   }
 }
 
+static
+short SS_TTGet(u_char *buf, int nsubs, cstring *subs[], trantab *tt, int x)
+{ int i;                                        // handy int
+  short s;                                      // for functions
+
+  if (nsubs != (x + 2)) return (-ERRM38);	// must be 2 subs
+  i = cstringtoi(subs[x+1]) - 1;	        // make an int of entry#
+  if ((!(i < MAX_TRANTAB)) || (i < 0))	        // validate it
+    return (-ERRM38);			        // junk
+  if (!tt->tab[i].to_uci)	                // if nothing there
+  { buf[0] = '\0';			        // null terminate
+    return 0;				        // and return nothing
+  }
+  if (255 == tt->tab[i].to_vol)                 // not translated?
+  { bcopy((char *) tt->tab[i].to_var, buf, tt->tab[i].to_var_len);
+    s = tt->tab[i].to_var_len;
+  }
+  else
+    s = UTIL_String_Mvar((mvar *) &tt->tab[i].to_global, buf, 0);
+  buf[s++] = '=';
+  s += UTIL_String_Mvar((mvar *) &tt->tab[i].from_global, &buf[s], 0);
+  return s;
+}
+
 short SS_Get(mvar *var, u_char *buf)            // get ssvn data
 { int i = 0;					// usefull int
   int j;					// and another
@@ -164,11 +188,11 @@ short SS_Get(mvar *var, u_char *buf)            // get ssvn data
   int ptmp = 0;					// pointer into this
   int nsubs = 0;				// count subscripts
   struct passwd *pp;				// for getpwuid()
-  cstring *subs[4];				// where to put them
+  cstring *subs[6];				// where to put them
   mvar *vp;					// variable ptr
   while (i < var->slen)				// for all subs
   { cnt = 0;					// flag no rabit ears quotes
-    if (nsubs > 3) return (-ERRM38);		// junk
+    if (nsubs > 5) return (-ERRM38);		// junk
     subs[nsubs] = (cstring *) &tmp[ptmp];	// point at the buffer
     s = UTIL_Key_Extract( &var->key[i],		// key from here
 			  subs[nsubs]->buf,	// where to put it
@@ -374,6 +398,10 @@ short SS_Get(mvar *var, u_char *buf)            // get ssvn data
         return partab.compmsg->len;                     // return the value
       }
       if ((nsubs == 1) &&
+	  (strncasecmp( (char *) subs[0]->buf, "compidxloc\0", 11) == 0))
+      { return itocstring(buf, systab->compidxloc);   // return the value
+      }
+      if ((nsubs == 1) &&
 	  (strncasecmp( (char *) subs[0]->buf, "resttime\0", 9) == 0))
       { return itocstring(buf, systab->ZRestTime);   // return the value
       }
@@ -407,39 +435,52 @@ short SS_Get(mvar *var, u_char *buf)            // get ssvn data
       { return itocstring(buf, systab->dgpLOCKTO);// return the value
       }
       if ((nsubs == 1) &&
+	  (strncasecmp( (char *) subs[0]->buf, "dgp_repclient_timeout\0", 22) == 0))
+      { return itocstring(buf, systab->dgpREPCLNTO);// return the value
+      }
+      if ((nsubs == 1) &&
+	  (strncasecmp( (char *) subs[0]->buf, "dgp_repserver_timeout\0", 22) == 0))
+      { return itocstring(buf, systab->dgpREPSRVTO);// return the value
+      }
+      if ((nsubs == 1) &&
 	  (strncasecmp( (char *) subs[0]->buf, "dgp_routine_age\0", 16) == 0))
       { return itocstring(buf, systab->dgpROUAGE);// return the value
       }
+      if ((nsubs == 1) &&
+	  (strncasecmp( (char *) subs[0]->buf, "dgp_dump_msg\0", 13) == 0))
+      { return itocstring(buf, systab->dgpDUMPMSG);// return the value
+      }
       if (strncasecmp( (char *) subs[0]->buf, "trantab\0", 8) == 0)
-      { i = cstringtoi(subs[1]) - 1;		// make an int of entry#
-	if ((!(i < MAX_TRANTAB)) || (i < 0))	// validate it
-	  return (-ERRM38);			// junk
-	if (nsubs != 2) return (-ERRM38);	// must be 2 subs
-	if (!systab->tt[i].to_uci)		// if nothing there
-	{ buf[0] = '\0';			// null terminate
-	  return 0;				// and return nothing
-	}
-	s = UTIL_String_Mvar((mvar *) &systab->tt[i].to_global, buf, 0);
-	buf[s++] = '=';
-	s += UTIL_String_Mvar((mvar *) &systab->tt[i].from_global, &buf[s], 0);
-	return s;
+      { return SS_TTGet(buf, nsubs, subs, &systab->tt, 0);
       }						// end trantab stuf
       if (strncasecmp( (char *) subs[0]->buf, "replica\0", 7) == 0)
-      { if (nsubs < 3) return (-ERRM38); 	// must be 2 subs
-        i = cstringtoi(subs[1]) - 1;		// make an int of entry#
-	if ((!(i < MAX_REPLICAS)) || (i < 0))	// validate it
-	  return (-ERRM38);			// junk
-	if (!systab->replicas[i].connection[0])  // if nothing there
-	{ buf[0] = '\0';			// null terminate
-	  return 0;				// and return nothing
-	}
-        if (strncasecmp( (char *) subs[2]->buf, "connection\0", 11) == 0)
-        { strcpy((char *)buf, &systab->replicas[i].connection[0]);
-          return strlen((char *) buf);
-        }
-        if (strncasecmp( (char *) subs[2]->buf, "type\0", 5) == 0)
-        { strcpy((char *)buf, systab->replicas[i].typ ? "mandatory":"optional");
-          return strlen((char *) buf);
+      { // "REPLICA",N,"TYPE"
+        // "REPLICA",N,"CONNECTION"
+        // "REPLICA",N,"TRANTAB",M
+        // "REPLICA",N,"ENABLED"
+        if (nsubs > 2)
+        { i = cstringtoi(subs[1]) - 1;		        // make an int of entry#
+	  if ((!(i < MAX_REPLICAS)) || (i < 0))	// validate it
+	    return (-ERRM38);			        // junk
+          if (strncasecmp( (char *) subs[2]->buf, "enabled\0", 8) == 0)
+          { return itocstring(buf, systab->replicas[i].enabled);
+          }
+          if (strncasecmp( (char *) subs[2]->buf, "cascaded\0", 9) == 0)
+          { return itocstring(buf, systab->replicas[i].cascaded);
+          }
+          if (nsubs == 4)
+          { if (strncasecmp( (char *) subs[2]->buf, "trantab\0", 8) == 0)
+            { return SS_TTGet(buf, nsubs, subs, &systab->replicas[i].tt, 2);
+            }
+          }
+	  if (!systab->replicas[i].connection[0])     // if nothing there
+	  { buf[0] = '\0';			        // null terminate
+	    return 0;				        // and return nothing
+	  }
+          if (strncasecmp( (char *) subs[2]->buf, "connection\0", 11) == 0)
+          { strcpy((char *)buf, &systab->replicas[i].connection[0]);
+            return strlen((char *) buf);
+          }
         }
 	return -(ERRM38);
       }						// end replica stuff
@@ -615,6 +656,62 @@ short SS_Get(mvar *var, u_char *buf)            // get ssvn data
   return (-ERRM38);				// can't get here?
 }
 
+short SS_TTSet(
+        int xlate,
+        cstring *data,
+        int nsubs, cstring *subs[],
+        trantab *tt, int x)
+{ int i, j;                                     // handy ints
+  int cnt;                                      // count of bytes used
+  short s;                                      // for functions
+  u_char tmp[1024];                             // temp string space
+  ttentry tte;                                  // for translations
+
+  bzero(&tte, sizeof(tte));                     // clear it
+
+  if (nsubs != (x + 2)) return (-ERRM38);	// must be 2 subs
+  cnt = cstringtoi(subs[x+1]) - 1;              // make an int of entry#
+  if ((!(cnt < MAX_TRANTAB)) || (cnt < 0))	// validate it
+    return (-ERRM38);			        // junk
+  if (data->len == 0)			        // if null
+  { UTIL_TTDelete(tt, cnt);
+    return 0;				        // and exit
+  }
+  subs[x+2] = (cstring *) tmp;		        // some space
+  subs[x+3] = (cstring *) &tmp[512];	        // some more
+  for (i = 0; ;i++)			        // scan input
+  { if (data->buf[i] == '=')		        // found =
+    { subs[x+3]->buf[i] = '\0';		        // null terminate
+      subs[x+3]->len = i++;			// save length (incr i)
+      break;				        // and exit loop
+    }
+    subs[x+3]->buf[i] = data->buf[i];	        // copy
+  }					        // destination created
+  j = 0;					// clear index
+  while ((subs[x+2]->buf[j++] = data->buf[i++]));    // and other one
+  s = UTIL_MvarFromCStr(subs[x+2], &partab.src_var); // encode
+  if (s < 0)
+  { return s;				        // complain on error
+  }
+  bcopy(&partab.src_var, &tte.from_global, sizeof(var_u) + 2);
+  if (xlate)
+  { s = UTIL_MvarFromCStr(subs[x+3], &partab.src_var); // encode
+    if (s < 0)
+    { return s;				        // complain on error
+    }
+    bcopy(&partab.src_var, &tte.to_global, sizeof(var_u) + 2);
+  }
+  else
+  { tte.to_vol = 255;                           // mark not translated
+    tte.to_uci = 255;                           // mark not empty
+  }
+  tte.to_var_len = subs[x+3]->len;              // save global name length
+  bcopy(&subs[x+3]->buf[0], &tte.to_var, tte.to_var_len); // save global name
+  tte.to_var[tte.to_var_len] = '\0';            // terminate
+  UTIL_TTAdd(tt, cnt, &tte);                    // add to TRANTAB
+  return 0;
+}
+
 short SS_Set(mvar *var, cstring *data)          // set ssvn data
 { int i = 0;					// usefull int
   int j;					// and another
@@ -625,7 +722,6 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
   int ptmp = 0;					// pointer into this
   int nsubs = 0;				// count subscripts
   cstring *subs[4];				// where to put them
-  trantab tt;					// for translations
 
   while (i < var->slen)				// for all subs
   { cnt = 0;					// flag no rabit ears quotes
@@ -777,6 +873,12 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
       }
 
       if ((nsubs == 1) &&
+	  (strncasecmp( (char *) subs[0]->buf, "compidxloc\0", 11) == 0))
+      { systab->compidxloc = cstringtob(data);
+	return 0;				// and exit
+      }
+
+      if ((nsubs == 1) &&
 	  (strncasecmp( (char *) subs[0]->buf, "precision\0", 10) == 0))
       { j = cstringtoi(data);
 	if ((j < 0) || (j > 31)) return -ERRM28;
@@ -801,10 +903,33 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
 	return 0;				// and exit
       }
       if ((nsubs == 1) &&
+	  (strncasecmp( (char *) subs[0]->buf, "dgp_repclient_timeout\0", 22) == 0))
+      { j = cstringtoi(data);
+	if ((j < -1) ||                         // -1 to turn off
+            (j == 0) || (j == 1) ||             // at least 2sec
+            (j > DGP_MAX_REPCLNTO)) return -ERRM28;
+        systab->dgpREPCLNTO = j;
+	return 0;				// and exit
+      }
+      if ((nsubs == 1) &&
+	  (strncasecmp( (char *) subs[0]->buf, "dgp_repserver_timeout\0", 22) == 0))
+      { j = cstringtoi(data);
+	if ((j < -1) || (j > DGP_MAX_REPSRVTO)) return -ERRM28;
+        systab->dgpREPSRVTO = j;
+	return 0;				// and exit
+      }
+      if ((nsubs == 1) &&
 	  (strncasecmp( (char *) subs[0]->buf, "dgp_routine_age\0", 16) == 0))
       { j = cstringtoi(data);
 	if ((j < 0) || (j > DGP_MAX_ROUAGE)) return -ERRM28;
         systab->dgpROUAGE = j;
+	return 0;				// and exit
+      }
+      if ((nsubs == 1) &&
+	  (strncasecmp( (char *) subs[0]->buf, "dgp_dump_msg\0", 13) == 0))
+      { j = cstringtoi(data);
+	if (j < 0) return -ERRM28;
+        systab->dgpDUMPMSG = j;
 	return 0;				// and exit
       }
       if ((nsubs == 1) &&
@@ -898,60 +1023,7 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
       }
 
       if (strncasecmp( (char *) subs[0]->buf, "trantab\0", 8) == 0)
-      { if (nsubs != 2) return (-ERRM38);	// must be 2 subs
-	cnt = cstringtoi(subs[1]) - 1;		// make an int of entry#
-	if ((!(cnt < MAX_TRANTAB)) || (cnt < 0)) // validate it
-	  return (-ERRM38);			// junk
-	if (data->len == 0)			// if null
-	{ while (SemOp( SEM_SYS, -systab->maxjob))
-            ;
-          bzero(&systab->tt[cnt], sizeof(trantab)); // clear it
-	  systab->max_tt = 0;			// clear this for now
-	  for (i = MAX_TRANTAB; i; i--)		// look for last used
-	  { if (systab->tt[i - 1].to_uci)	// if found
-	    { systab->max_tt = i;		// save here
-	      break;				// exit
-	    }
-	  }
-          bzero(&systab->tthash[0],             // clear trantab hash
-                          sizeof(systab->tthash));
-          systab->tthash_empty = 1;             // mark empty
-          SemOp( SEM_SYS, systab->maxjob);
-	  return 0;				// and exit
-	}
-	subs[2] = (cstring *) tmp;		// some space
-	subs[3] = (cstring *) &tmp[512];	// some more
-	for (i = 0; ;i++)			// scan input
-	{ if (data->buf[i] == '=')		// found =
-	  { subs[3]->buf[i] = '\0';		// null terminate
-	    subs[3]->len = i++;			// save length (incr i)
-	    break;				// and exit loop
-	  }
-	  subs[3]->buf[i] = data->buf[i];	// copy
-	}					// destination created
-	j = 0;					// clear index
-	while ((subs[2]->buf[j++] = data->buf[i++])); // and other one
-	s = UTIL_MvarFromCStr(subs[2], &partab.src_var); // encode
-	if (s < 0)
-	{ return s;				// complain on error
-	}
-	bcopy(&partab.src_var, &tt.from_global, sizeof(var_u) + 2);
-	s = UTIL_MvarFromCStr(subs[3], &partab.src_var); // encode
-	if (s < 0)
-	{ return s;				// complain on error
-	}
-	bcopy(&partab.src_var, &tt.to_global, sizeof(var_u) + 2);
-        while (SemOp( SEM_SYS, -systab->maxjob))
-          ;
-	bcopy(&tt, &systab->tt[cnt], sizeof(trantab));
-	if ((cnt + 1) > systab->max_tt)		// check flag
-	{ systab->max_tt = cnt + 1;		// ensure current is there
-	}
-        bzero(&systab->tthash[0],               // clear trantab hash
-                          sizeof(systab->tthash));
-        systab->tthash_empty = 1;               // mark empty
-        SemOp( SEM_SYS, systab->maxjob);
-	return 0;
+      { return SS_TTSet(1, data, nsubs, subs, &systab->tt, 0);
       }						// end trantab stuf
 
       if ((nsubs == 3) &&
@@ -971,35 +1043,50 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
 	       (char *) data->buf);
         SemOp( SEM_SYS, systab->maxjob);
 #ifdef MV1_DGP
-        if (partab.dgp_repl[i] != -1)		// if connected, disconnect
+        if (partab.dgp_repl[i] >= 0)		// if connected, disconnect
         { s = DGP_ReplDisconnect(i);
         }
-	s = DGP_ReplConnect(i);			// init connection
+	s = DGP_ReplConnect(i, 1);		// init connection
 	if (s < 0) return s;			// failed ? return
-	s = DGP_ReplDisconnect(i);		// disconnect
-	if (s < 0) return s;			// failed ? return
+	// s = DGP_ReplDisconnect(i);		// disconnect
+	// if (s < 0) return s;			// failed ? return
 	fprintf(stderr, "DGP: Replica connected at %s\r\n",
 			&systab->replicas[i].connection[0]);
 #endif
 	return 0;				// return OK
       }
 
+      if ((nsubs == 4) &&
+          (strncasecmp( (char *) subs[0]->buf, "replica\0", 8) == 0) &&
+	  (strncasecmp( (char *) subs[2]->buf, "trantab\0", 8) == 0))
+      { i = cstringtoi(subs[1]) - 1;		// get replica#
+	if ((i < 0) || (i >= MAX_REPLICAS)) return (-ERRM60); // out of range
+        return SS_TTSet(0, data, nsubs, subs, &systab->replicas[i].tt, 2);
+      }
+
       if ((nsubs == 3) &&
           (strncasecmp( (char *) subs[0]->buf, "replica\0", 8) == 0) &&
-	  (strncasecmp( (char *) subs[2]->buf, "type\0", 11) == 0))
-      { i = cstringtoi(subs[1]) - 1;		// get vol#
+	  (strncasecmp( (char *) subs[2]->buf, "enabled\0", 8) == 0))
+      { i = cstringtoi(subs[1]) - 1;		        // get replica#
 	if ((i < 0) || (i >= MAX_REPLICAS)) return (-ERRM60); // out of range
-        if (i && !systab->replicas[i-1].connection[0])	// out of order?
-          return -(ERRM38);
-        if (systab->replicas[i].connection[0])	// cannot change after
-          return -(ERRM38);			// connection set
-        if (strncasecmp( (char *) &data->buf[0], "mandatory\0", 10) == 0)
-        { systab->replicas[i].typ = DGP_REPL_REQ;
-        }
-        if (strncasecmp( (char *) &data->buf[0], "optional\0", 9) == 0)
-        { systab->replicas[i].typ = DGP_REPL_OPT;
-        }
-	return 0;				// return OK
+        if (!systab->replicas[i].connection[0])	        // not connected?
+          return -(ERRZ89 + ERRMLAST);
+        j = systab->replicas[i].enabled;
+        systab->replicas[i].enabled = cstringtob(data) ? 1 : 0;
+        if (j != systab->replicas[i].enabled)           // state changed?
+          j ? DGP_ReplEnd(i) : DGP_ReplStart(i);        //   either start OR end
+        return 0;
+      }
+
+      if ((nsubs == 3) &&
+          (strncasecmp( (char *) subs[0]->buf, "replica\0", 8) == 0) &&
+	  (strncasecmp( (char *) subs[2]->buf, "cascaded\0", 9) == 0))
+      { i = cstringtoi(subs[1]) - 1;		        // get replica#
+	if ((i < 0) || (i >= MAX_REPLICAS)) return (-ERRM60); // out of range
+        if (systab->replicas[i].connection[0])	        // cannot change after
+          return -(ERRM38);			        // connection set
+        systab->replicas[i].cascaded = cstringtob(data) ? 1 : 0;
+        return 0;
       }
 
       if ((nsubs == 4) &&

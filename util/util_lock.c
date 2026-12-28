@@ -295,7 +295,7 @@ short UTIL_mvartolock( mvar *var, u_char *buf)	// convert mvar to string
   //chr_q *vt;                                  // var table pointer
   chr_x *vt;                                    // var table pointer
   rbd *p;                                       // a handy pointer
-  mvar src;                                     // for trantab lookup
+  mvar srcvar;                                  // for trantab lookup
 
   if (var->uci == UCI_IS_LOCALVAR)              // if local
   { if (var->volset)                            // if index type
@@ -339,16 +339,17 @@ short UTIL_mvartolock( mvar *var, u_char *buf)	// convert mvar to string
     { buf[1] = partab.jobtab->luci;             // default
     }
   }
-  if ((var->volset == 0)	                // no vol or uci
+  if ((var->volset == 0)                        // no vol or uci
         && (var->uci == 0)
-        && (systab->max_tt))                    //   AND trantab entries
-  { src.volset = buf[0];                        // setup src var
-    src.uci    = buf[1];
-    src.name.var_xu = var->name.var_xu;
-    if (0 == UTIL_TTFind(&src.name, &src.name)) // found it?
-    { buf[0] = src.volset;                      // copy this
-      buf[1] = src.uci;                         // and this
-      *((chr_x *) &buf[2]) = src.name.var_xu;   // and this
+        && (systab->tt.ntab))                   // trantab lookup
+  { srcvar.volset = buf[0];
+    srcvar.uci = buf[1];
+    srcvar.name.var_xu = var->name.var_xu;
+    i = UTIL_TTFind(&systab->tt, &srcvar, &srcvar);
+    if (i < 0)                                  // found?
+    { buf[0] = srcvar.volset;                   // copy this
+      buf[1] = srcvar.uci;                      // and this
+      *((chr_x *) &buf[2]) = srcvar.name.var_xu; // and this
     }
   }                                             // end trantab lookup
   //bcopy(&var->key[0], &buf[sizeof(chr_q) + 2], var->slen); // copy key

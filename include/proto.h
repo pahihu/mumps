@@ -84,11 +84,14 @@ int   _X_Empty(chr_x *a);
 void  X_set(const void *src, void *dst, size_t n);
 int   X_put(const chr_x *a, u_char *b);
 int   X_take(u_char *a, chr_x *b);
+int   _X_Len(const chr_x *a);
+int   X_ZEQ(const u_char *a, const u_char *b);
 
 #define X_Clear(x)    _X_Clear(&(x))
 #define X_EQ(x,y)     _X_EQ(&(x),&(y))
 #define X_NE(x,y)     _X_NE(&(x),&(y))
 #define X_Empty(x)    _X_Empty(&(x))
+#define X_Len(x)      _X_Len(&(x))
 
 
 //****************************************************************************
@@ -409,8 +412,6 @@ int UTIL_Key_Chars_In_SubsEx( char *Key, int keylen,
 	int maxsubs, int *subs, char *KeyBuffer );
 short UTIL_Cat_VarU(u_char *str, var_u *name);	// concat var_u
 void Dump_mvar(mvar *var);                      // dump mvar
-void UTIL_TTFillHash(void);                     // fill up tthash[]
-int  UTIL_TTFind(var_u *src, var_u *dst);       // trantab lookup for src
 
 // General utility prototypes
 short UTIL_strerror(int err, u_char *buf);      // return string error msg
@@ -436,6 +437,14 @@ void UTIL_Mvar2Simple(mvar *var, simple_mvar *svar);
 uint32_t UTIL_ShmABI(void);                      // shared layout signature
 void* UTIL_MapShare(int id);                    // attach at any available address
 int UTIL_time2horolog(time_t sec, char *ret_buffer); //cvt. time to $H format
+
+// TRANTAB Utility prototypes
+short UTIL_TTFindIdx(trantab *tt, mvar *src);   // find src,return encoded index
+short UTIL_TTFind(trantab *tt, mvar *src, mvar *dst);
+                                     // find src in TRANTAB, update dst if found
+void UTIL_TTAdd(trantab *tt, int i, ttentry *elt);// add ith entry to TRANTAB
+void UTIL_TTDelete(trantab *tt, int i);         // delete ith entry in TRANTAB
+
 
 // Share and semaphore stuff
 u_int64 monotonic_time(void);                   // 64bit monotonic time

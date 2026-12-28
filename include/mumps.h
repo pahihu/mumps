@@ -43,15 +43,15 @@
 #endif
 
 #ifdef MV1_OSSEM
-#undef MV1_SHSEM
-#define MEM_BARRIER     __sync_synchronize()
+# undef MV1_SHSEM
+# define MEM_BARRIER    __sync_synchronize()
 #else
-#define MV1_SHSEM       1
-#define MEM_BARRIER     __sync_synchronize()
+# define MV1_SHSEM      1
+# define MEM_BARRIER    __sync_synchronize()
 #endif
 
 #ifdef MV1_CKIT
-#include <ck_ring.h>
+# include <ck_ring.h>
 #endif
 
 // #define MV1_PROFILE     1
@@ -68,7 +68,7 @@
 #endif
 
 #ifndef VOLATILE
-#define VOLATILE
+# define VOLATILE
 #endif
 
 #define __ALIGNED__
@@ -110,6 +110,7 @@
 #define MAX_SUBSCRIPTS  63                      // max no. of subscripts
 #define DEFAULT_ZMINSPACE 1024                  // Min. space for Compress
 #define DEFAULT_GBSYNC  300                     // Global Buffer Sync in sec
+#define DEFAULT_IDXLOC  1                       // Compile indexed locals
 
 #define SECDAY          86400                   // seconds per day ($H)
 #define YRADJ           47117                   // days from 1 Jan 1841 to 1970
@@ -171,11 +172,6 @@
 #define RBD_HASH        1023                    // hash size for routine names
 #define GBD_FREE        GBD_HASH                // head of GBD free list
 
-#define AVROUSIZ        3072                    // average compiled routine size
-// #define MAXROUSIZ    32767                   // max compiled rou size
-#define MAXROUSIZ       65535                   // max compiled rou size
-#define MAXROULIN       32767                   // max rou lines
-#define COMP_VER        (8+(MAX_NAME_BYTES-8)*256)  // compiler version
 #define DB_VER          (3+(MAX_NAME_BYTES-8)*256)  // database version
 
 // Global flags (from Global Directory) follow
@@ -264,8 +260,10 @@ typedef union semun semun_t;
 #endif
 
 #define MAX_TRANTAB	        512             // total number of entries+1
-#define MAX_TRANTAB_HASH        (2*MAX_TRANTAB)
-#define TRANTAB_HASH_MASK       (MAX_TRANTAB_HASH-1)
+#define MAX_TRANTAB_HASH        (2 * MAX_TRANTAB)
+#define TRANTAB_HASH_MASK       (MAX_TRANTAB_HASH - 1)
+
+#define DGP_MAX_SYSTEMS         256
 
 typedef unsigned long long      u_int64;        // unix unsigned quadword
 
@@ -282,7 +280,7 @@ typedef union __PACKED__ VAR_U 			// get at this two ways
 
 typedef struct __PACKED__ CSTRING 		// our string type
 { short len;                                    // length of it
-  u_char buf[32768];                            // and the content
+  u_char buf[MAX_STR_LEN+1];                    // and the content
 } cstring;                                      // end counted string
 
 #define MV1_SUBSPOS     1
@@ -604,25 +602,39 @@ typedef struct __ALIGNED__ LOCKTAB             // internal lock tables
   u_char key[256];                              // and the key
 } locktab;             				// define locktab
 
-typedef struct __PACKED__ TRANTAB               // translation table
-{ var_u  from_global;                           // from global
-  u_char from_vol;                              //      volumeset#
-  u_char from_uci;                              //      uci#
-  var_u  to_global;                             //   to global
-  u_char to_vol;                                //      volumeset#
-  u_char to_uci;                                //      uci#
-} trantab;             				// define trantab
+typedef struct __PACKED__ TTENTRY               // trantab entry
+{ uint32_t from_h;                              // hash value
+  var_u  from_global;                           // from global
+  u_char from_vol;                              //   volumeset#
+  u_char from_uci;                              //   uci#
+  var_u  to_global;                             // to global
+  u_char to_vol;                                //   volumeset#
+                                                //       0 - rtn.spec
+                                                //     255 - not translated
+  u_char to_uci;                                //   uci#
+  u_char to_var[128];                           // global name
+  u_char to_var_len;                            // global namek length
+} ttentry;             				// define trantab entry
 
-typedef struct __PACKED__ TRANHASH              // trantab hash entry
-{ int    tti;                                   // trantab[] index
+typedef struct __PACKED__ THENTRY               // trantab hash entry
+{ int    tti;                                   // tab[] index
+  uint32_t from_h;                              // hash value
   var_u  from_global;                           // from global
   u_char from_vol;                              //      volumeset#
   u_char from_uci;                              //      uci#
-} tranhash;                                     // define tranhash
+} thentry;                                      // define tranhash entry
+
+typedef struct __ALIGNED__ TRANTAB              // define trantab
+{ int ntab;                                     // max ttentry used
+  ttentry tab[MAX_TRANTAB];                     // translation tables
+  thentry hash[MAX_TRANTAB_HASH];               // trantab hash
+} trantab;
 
 typedef struct __ALIGNED__ REPLTAB
 { char connection[VOL_FILENAME_MAX];		// connection URL in nanomsg fmt
-  int  typ;					// DGP_SYNC_REQ, DGP_SYNC_OPT
+  int  cascaded;			        // cascaded?
+  int  enabled;                                 // enabled?
+  trantab tt;                                   // replica TRANTAB
 } repltab;
 
 typedef struct __ALIGNED__ SYSTAB              // system tables
@@ -634,10 +646,7 @@ typedef struct __ALIGNED__ SYSTAB              // system tables
   int historic;                                 // Enn, tag+off, $NEXT etc
   int precision;                                // decimal precision
   int TranVAR;                                  // also translate ^VAR
-  int max_tt;                                   // max TRANTAB used
-  int tthash_empty;                             // empty tthash[]
-  trantab tt[MAX_TRANTAB];                      // translation tables
-  tranhash tthash[MAX_TRANTAB_HASH];            // trantab hash
+  trantab tt;                                   // trantab
   uid_t start_user;                             // he's priv too
   SHM_REF(void *) lockstart_ref;                              // head of lock table
   size_t locksize;                              // how many bytes
@@ -658,6 +667,15 @@ typedef struct __ALIGNED__ SYSTAB              // system tables
   u_char dgpLOCKTO;				// DGP LOCK timeout (0-60)
   u_char dgpULOK;				// DGP local ULOK in progress
   u_char dgpROUAGE;                             // DGP remote routine age (0-60)
+  int dgpREPCLNTO;                              // DGP repl. cln timeout (0-60)
+  int dgpREPSRVTO;                              // DGP repl. srv timeout (0-60)
+  int dgpDUMPMSG;                               // DGP message dump
+  int dgp_repl_clients[MAX_REPLICAS];           // DGP repl. client system IDs
+  time_t dgp_repl_lastclnchk[MAX_REPLICAS];     // DGP repl. server-side
+                                                //   last client check
+  u_char dgp_repl_servers[DGP_MAX_SYSTEMS];     // DGP repl. servers connected
+  time_t dgp_repl_lastsrvchk[DGP_MAX_SYSTEMS];  // DGP repl. client-side
+                                                //   last server check
   VOLATILE time_t dgpRESTART;			// DGP RESTART phase timeout
   int dgpSTART[MAX_JOB];			// client: MV1_PIDs (0-4096)
   int numcpu2;                                  // number of CPUs x 2
@@ -675,6 +693,7 @@ typedef struct __ALIGNED__ SYSTAB              // system tables
   // values: 0 - FULL, 1 - CUMULATIVE, 2 - SERIAL
   char rstfile[VOL_FILENAME_MAX];		// file to restore
   u_int locbufTO;				// timeout (low 15 bits), generation
+  int compidxloc;                               // compile indexed locals
 } systab_struct;                                // end of systab
                                                 // Followed by jobtab.
 						// sizeof(systab_struct) = 256
@@ -720,6 +739,7 @@ typedef struct __ALIGNED__ PARTAB              // define the partition table
   int dgp_sock_ep[MAX_VOL];                     // DGP socket endpoints
   int dgp_repl[MAX_REPLICAS];			// DGP sockets for replicas
   int dgp_repl_ep[MAX_REPLICAS];                // DGP repl.socket endpoints
+  int dgpREPL_SYSID;                            // DGP remote system ID for msg
   int debug;                                    // debug in progress
   u_char *sstk_start;                           // start of string stack
   u_char *sstk_last;                            // last byte of sstk
@@ -740,6 +760,7 @@ typedef struct __ALIGNED__ PARTAB              // define the partition table
   u_int bkpvolmask;
   int bkptyp;
   struct GBD *gbd_local;			// local GBD table
+  int daemon;                                   // daemon flag
 }partab_struct;        				// end of partab type
 						// sizeof(partab) = 339
 

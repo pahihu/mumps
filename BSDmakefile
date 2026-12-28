@@ -74,6 +74,7 @@ OBJS	= 	compile/dollar.o \
 		util/util_rwlock.o \
 		util/util_usync.o \
 		util/util_rle.o \
+		util/util_trantab.o \
 		xcall/xcall.o
 
 .c.o:

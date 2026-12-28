@@ -51,9 +51,9 @@
 // IO operations
 
 #if defined(WRITE)
-#define         IO_WRITE        1               // Write only
+#define		IO_WRITE	1		// Write only
 #else
-#define		WRITE           1		// Write only
+#define		WRITE		1		// Write only
 #endif
 #if defined(READ)
 #define		IO_READ		2		// Read only

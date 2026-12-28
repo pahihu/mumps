@@ -53,6 +53,7 @@
 #include "compile.h"
 #include "opcodes.h"
 #include "database.h"
+#include "dgp.h"                                // for DGP
 
 partab_struct partab;                           // setup partab
 systab_struct *systab;
@@ -259,13 +260,16 @@ start:
     partab.vol_fds[i] = 0;
     partab.jnl_fds[i] = 0;
   }
+#ifdef MV1_DGP
   for (i = 0; i < MAX_REPLICAS; i++)
-  { partab.dgp_repl[i] = -1;
+  { partab.dgp_repl[i] = DGP_REPL_DISCONNECTED;
   }
+#endif
 
   partab.vol_fds[0] = dbfd;			// make sure fd is right
   partab.lenseq = 0;				// no SEQUENCE
   partab.lastseq = 0;
+  partab.daemon  = 0;                           // not daemon
 
   partab.compmsg = (cstring*)malloc(sizeof(cstring)); // compiler msg
 

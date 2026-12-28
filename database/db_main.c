@@ -115,91 +115,6 @@ void BAD_MVAR()
   return;
 }
 
-void UTIL_TTFillHash(void)                              // Fill up tthash[]
-{ int i, j, x;                                          // handy ints
-  var_u *var;
-
-  while (SemOp( SEM_SYS, -systab->maxjob))              // lock it
-    ;
-  if (systab->tthash_empty)
-  { for (i = 0; i < systab->max_tt; i++)		// scan trantab
-    { if (!systab->tt[i].to_uci)                        // empty?
-        continue;
-      var = &systab->tt[i].from_global;                 // point to from_global
-      j = FNV1aHash(sizeof(var_u) + 2,                  // calc. hash index
-                          (u_char *) var) & TRANTAB_HASH_MASK;
-      for (x = 0; systab->tthash[j].tti && x < MAX_TRANTAB_HASH; x++)
-      { if (bcmp(var, &systab->tthash[j].from_global,
-                                sizeof(var_u) + 2) == 0)// if a match
-        { systab->tthash[j].tti = i + 1;                // update entry 
-          break;                                        // done
-        }
-        j = (j + 1) & TRANTAB_HASH_MASK;                // next entry
-      }
-      if (0 == systab->tthash[j].tti)                   // slot empty ?
-      { systab->tthash[j].tti = i + 1;                  // enter in trantab hash
-        bcopy(var, &systab->tthash[j].from_global, sizeof(var_u) + 2);
-      }
-    }
-    systab->tthash_empty = 0;                           // mark not empty
-  }
-  SemOp( SEM_SYS, systab->maxjob);                      // release lock
-}
-
-
-static
-int UTIL_TTFindP(var_u *src, var_u *dst)                // find src in tthash[]
-{ int i, j, k;                                          // handy ints
-
-  j = FNV1aHash(sizeof(var_u) + 2,                      // calc. hash
-                      (u_char *) src) & TRANTAB_HASH_MASK;
-  for (i = 0; systab->tthash[j].tti && i < MAX_TRANTAB_HASH; i++)
-  { if (bcmp(src, &systab->tthash[j].from_global,       // if a match
-                                sizeof(var_u) + 2) == 0)
-    { k = systab->tthash[j].tti - 1;                    // check trantab[] index
-      if (systab->tt[k].to_vol == 0)
-      { return (k+1);					// flag routine proc
-      }
-      bcopy(&systab->tt[k].to_global, dst, sizeof(var_u) + 2);
-      return 0;
-    }
-    j = (j + 1) & TRANTAB_HASH_MASK;                    // next hash entry
-  }
-  return -1;
-}
-
-
-int UTIL_TTFind(var_u *src, var_u *dst)                 // find src in tthash[]
-{ int ret;                                              // handy int
-  gvar gv;                                              // the VAR
-
-  if (systab->tthash_empty)                             // hash empty?
-    UTIL_TTFillHash();                                  //   fill it!
-
-  ret = UTIL_TTFindP(src, dst);                         // find ^[UCI,VOL]VAR
-  if (ret >= 0)                                         //   found it ?
-  { return ret;                                         // done
-  }
-
-  if (0 != systab->TranVAR)                             // translate as ^VAR ?
-  { bcopy(src, &gv, sizeof(gv));                        // copy to local
-    // fprintf(stderr,"TranVAR: ^[%d,%d]%s\r\n",gv.uci, gv.volset, gv.name.var_cu);
-    gv.volset = 0;                                      // clear UCI,VOL
-    gv.uci = 0;
-    ret = UTIL_TTFindP(&gv.name, dst);                       // find it
-  }
-  return ret;
-}
-
-const char* UTIL_VarName(mvar *var)
-{ int i;
-  static char name[MAX_NAME_BYTES+1];
-
-  for (i = 0; i < MAX_NAME_BYTES && var->name.var_cu[i] > 32; i++)
-    name[i] = var->name.var_cu[i];
-  name[i] = '\0';
-  return &name[0];
-}
 
 // NB. ha rtn eleje ":", akkor nem kell meghivni, mint rutint
 short Copy2local(mvar *var, char *rtn)
@@ -245,13 +160,11 @@ short Copy2local(mvar *var, char *rtn)
 
   if ((var->volset == 0) &&                             // no vol or uci
       (var->uci == 0) &&		
-      (systab->max_tt))                                 //   and has translation
-  { // 251202AP the original ^VAR is without UCI,VOL but we want to
-    //          translate the ^[UCI,VOL]VAR.  This allows per UCI
-    //          translations. This is the original behavior (Josef Nagy)
-    i = UTIL_TTFind(&db_var.name, &db_var.name);        // trantab lookup
-    if (i > 0)                                          // routine proc?
-      return i;                                         //   done
+      (systab->tt.ntab))                                //   and has translation
+  { // look up the qualified ^[UCI,VOL]VAR, so translation can be per UCI
+    i = UTIL_TTFind(&systab->tt, &db_var, &db_var);
+    if (i > 0)                                          // routine spec?
+      return i;
   }							// end trantab lookup
 
   if (SHM_GET(shm_vols[db_var.volset-1]->vollab_ref)->

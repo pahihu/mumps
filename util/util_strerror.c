@@ -53,7 +53,7 @@
 #include "proto.h"                              // standard includes
 #include "error.h"				// mumps errors
 #include "database.h"                           // for curr_lock
-#include "dgp.h"                                // for DGP stuff
+#include "dgp.h"                                // for DGP
 
 static struct 
 {
@@ -166,7 +166,7 @@ static struct
   {ERRZ50+ERRMLAST, 	"Invalid argument to $STACK()"},
   {ERRZ51+ERRMLAST, 	"Interupt - Control C Received"},
   {ERRZ52+ERRMLAST, 	"Insufficient space to load routine"},
-  {ERRZ53+ERRMLAST, 	"Too many tags (max 255)"},
+  {ERRZ53+ERRMLAST, 	"Too many tags (max 1024)"},
   {ERRZ54+ERRMLAST, 	"Too many lines in routine (max 65535)"},
   {ERRZ55+ERRMLAST,	"End of linked data reached"},
   {ERRZ56+ERRMLAST,	"Symbol table full"},
@@ -208,6 +208,7 @@ static struct
   {ERRZ92+ERRMLAST,	"Volume is protected"},
   {ERRZ93+ERRMLAST,	"Volume is read-only"},
   {ERRZ94+ERRMLAST,	"Block not found in local buffer"},
+  {ERRZ95+ERRMLAST, 	"Too many local/argument names (max 255)"},
   {0,         NULL}
 };                                                      // merrtab[]
 
@@ -218,8 +219,8 @@ short UTIL_strerror(int err, u_char *buf)               // return string form
   ptr = none;                                           // default to none
   if (err < 0) err = -err;                              // ensure err +ve
   if (err > (ERRMLAST+ERRZLAST))                        // check for errno
-  { err -= (ERRMLAST+ERRZLAST);
-    if (err > DGP_HAUSNUMERO)
+  { err = err - (ERRMLAST+ERRZLAST);
+    if (err > DGP_HAUSNUMERO)                           // DGP error?
       ptr = (u_char *) DGP_StrError(err);               // get error msg
     else
       ptr = (u_char *) strerror(err);                   // get error msg

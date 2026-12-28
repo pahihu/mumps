@@ -67,7 +67,7 @@
 //	INT	Internal error	-( "errnum" + ERRMLAST );
 
 short getError (int type, int errnum)
-{ int	err;
+{ short	err;
 
   switch ( type )
   { case SYS:
