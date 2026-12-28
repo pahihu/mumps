@@ -156,7 +156,7 @@ static int QueueDepthHint(void)
 #else
   // A concurrent producer and consumer can otherwise make an old tail
   // and a newer head look like an almost full, wrapped ring.
-  vol_def *v = systab->vol[0];
+  vol_def *v = shm_vols[0];
   int r, w, attempt;
   for (attempt = 0; attempt < 2; attempt++)
   { r = __atomic_load_n(&v->dirtyQr, __ATOMIC_ACQUIRE);
@@ -185,8 +185,8 @@ static void RestUntilPressure(void)
   }
   capacity = NUM_DIRTY;
   for (i = 0; i < MAX_VOL; i++)
-  { vol_def *v = systab->vol[i];
-    if (!v->vollab) break;
+  { vol_def *v = shm_vols[i];
+    if (!SHM_GET(v->vollab_ref)) break;
     if (!v->local_name[0] && v->num_gbd > 0 && v->num_gbd < capacity)
       capacity = v->num_gbd;
   }
@@ -224,17 +224,17 @@ void stat_dbops(u_int *writes)
 { int i;
 
   for (i = 0; i < MAX_VOL; i++)
-  { if (systab->vol[i]->local_name[0] ||                // remote VOL ?
-        (NULL == systab->vol[i]->vollab))		// stop at first
+  { if (shm_vols[i]->local_name[0] ||                // remote VOL ?
+        (NULL == SHM_GET(shm_vols[i]->vollab_ref)))		// stop at first
     { writes[i] = 0;
     }
     else
-    { writes[i] = systab->vol[i]->stats.dbget
-                + systab->vol[i]->stats.dbset
-                + systab->vol[i]->stats.dbkil
-                + systab->vol[i]->stats.dbdat
-                + systab->vol[i]->stats.dbord
-                + systab->vol[i]->stats.dbqry;
+    { writes[i] = shm_vols[i]->stats.dbget
+                + shm_vols[i]->stats.dbset
+                + shm_vols[i]->stats.dbkil
+                + shm_vols[i]->stats.dbdat
+                + shm_vols[i]->stats.dbord
+                + shm_vols[i]->stats.dbqry;
     }
   }
 }
@@ -300,12 +300,12 @@ void do_rest(void)
 
   stalls = 0; 					        //   rest time
   for (i = 0; i < MAX_VOL; i++)
-  { if (systab->vol[i]->local_name[0])		        // remote VOL ?
+  { if (shm_vols[i]->local_name[0])		        // remote VOL ?
       continue;					        //   skip it
-    if (NULL == systab->vol[i]->vollab)		        // stop at first
+    if (NULL == SHM_GET(shm_vols[i]->vollab_ref))		        // stop at first
       break;					        //   unallocated vol.
-    stalls += systab->vol[i]->stats.dqstall +	        // check dirtyQ stalls
-              systab->vol[i]->stats.gbswait;	        //   and GBDs waits
+    stalls += shm_vols[i]->stats.dqstall +	        // check dirtyQ stalls
+              shm_vols[i]->stats.gbswait;	        //   and GBDs waits
   }
 
   MEM_BARRIER;
@@ -399,13 +399,13 @@ void do_netdaemon(void)
   do_log("(RE)START phase...\n");
   for (;;)
   { bytes = nn_recv(sock, &req, sizeof(req), 0);	// receive request
-    if (systab->vol[0]->dismount_flag)		        // dismounting?
+    if (shm_vols[0]->dismount_flag)		        // dismounting?
     { t = time(0);					// for ctime()
       do_log("Network Daemon %d shutting down\n", myslot);// log success
       nn_shutdown(sock, epid);
       nn_close(sock);
       SemStats();                                     	// print sem stats
-      systab->vol[0]->wd_tab[myslot].pid = 0;	        // say gone
+      shm_vols[0]->wd_tab[myslot].pid = 0;	        // say gone
       exit (0);						// and exit
     }
     if (bytes < 0)
@@ -475,14 +475,14 @@ void do_netdaemon(void)
         req.data.buf[req.data.len] = '\0';		// terminate VOL name
         s = getvol((cstring *) &req.data);		// get volume by name
         if (s < 0) goto Error;				// not found ?
-	if (systab->vol[s-1]->local_name[0])		// remote volume ?
+	if (shm_vols[s-1]->local_name[0])		// remote volume ?
 	{ s = -(ERRZ84+ERRMLAST);			//   report error
 	  goto Error;
 	}
 	while (SemOp( SEM_SYS, -systab->maxjob))
                 ;
         DGP_MkValue(&rep, SIZEOF_LABEL_BLOCK,		// copy VOL label
-		    (u_char *) systab->vol[s-1]->vollab);
+		    (u_char *) SHM_GET(shm_vols[s-1]->vollab_ref));
 	SemOp( SEM_SYS, systab->maxjob);
         remote_label = (label_block *) &rep.data.buf[0];
 							// cvt to network fmt
@@ -641,8 +641,8 @@ int Net_Daemon(int slot, int vol)			// start a daemon
 
   fit = ForkIt(-1);					// start a daemon
   if (fit > 0)						// check for ok (parent)
-  { systab->vol[volnum-1]->wd_tab[slot].pid = fit;	// put in childs pid
-    systab->vol[volnum-1]->wd_tab[slot].type = WD_NET;	// network daemon
+  { shm_vols[volnum-1]->wd_tab[slot].pid = fit;	// put in childs pid
+    shm_vols[volnum-1]->wd_tab[slot].type = WD_NET;	// network daemon
     return (0);						// return (am parent)
   }							// end parent code
   if (fit < 0)
@@ -662,17 +662,17 @@ int Net_Daemon(int slot, int vol)			// start a daemon
   mypid = 0;
 
   // -- Create log file name --
-  k = strlen(systab->vol[0]->file_name);		// get len of filename
-  for (i=(k-1); (systab->vol[0]->file_name[i] != '/') && (i > -1); i--);
+  k = strlen(shm_vols[0]->file_name);		// get len of filename
+  for (i=(k-1); (shm_vols[0]->file_name[i] != '/') && (i > -1); i--);
   							// find last '/'
-  strncpy( logfile, systab->vol[0]->file_name, (i+1) );	// copy to log filename
+  strncpy( logfile, shm_vols[0]->file_name, (i+1) );	// copy to log filename
   logfile[(i+1)] = (char) '\0';				// terminate JIC
 
   sprintf(&logfile[strlen(logfile)],"netdaemon_%d.log",slot); // add slot to nm
   myslot = slot;					// remember my slot
-  myslot_net = myslot - systab->vol[0]->num_of_daemons; // remember network slot
+  myslot_net = myslot - shm_vols[0]->num_of_daemons; // remember network slot
 
-  partab.jobtab = &systab->jobtab[systab->maxjob + myslot_net];// dummy jobtab
+  partab.jobtab = &shm_jobs[systab->maxjob + myslot_net];// dummy jobtab
   partab.jobtab->pid = getpid();
 
   // setup jobtab entries
@@ -682,8 +682,8 @@ int Net_Daemon(int slot, int vol)			// start a daemon
   partab.jobtab->zjuDATA_len = 0;                       // init ZJU
   partab.jobtab->zjuDATA[0] = '\0';
   partab.jobtab->dostk[0].type = TYPE_JOB;		// ensure slot 0 has val
-  systab->vol[0]->last_blk_used[MV1_PID] = 0;		// clear last glb block
-  systab->vol[0]->last_blk_written[MV1_PID] = 0;	// clear last written
+  SHM_GET(shm_vols[0]->last_blk_used_ref)[MV1_PID] = 0;		// clear last glb block
+  SHM_GET(shm_vols[0]->last_blk_written_ref)[MV1_PID] = 0;	// clear last written
 
   partab.debug = 0;					// clear debug flag
   partab.sstk_start = &sstk[0];				// address of sstk
@@ -709,10 +709,10 @@ int Net_Daemon(int slot, int vol)			// start a daemon
   a = freopen(logfile,"a",stderr);			// stderr to logfile
   if (!a) return (errno);			        // check for error
 
-  dbfds[0] = open(systab->vol[0]->file_name, O_RDONLY);	// open database rdonly
+  dbfds[0] = open(shm_vols[0]->file_name, O_RDONLY);	// open database rdonly
   if (dbfds[0] < 0)
   { do_log("Cannot open database file %s\n",
-                  systab->vol[0]->file_name);
+                  shm_vols[0]->file_name);
     return(errno);					// check for error
   }
   partab.vol_fds[0] = dbfds[0];				// make sure fd is right
@@ -748,8 +748,8 @@ int DB_Daemon(int slot, int vol)			// start a daemon
 
   fit = ForkIt(-1);					// start a daemon
   if (fit > 0)						// check for ok (parent)
-  { systab->vol[volnum-1]->wd_tab[slot].pid = fit;	// put in childs pid
-    systab->vol[volnum-1]->wd_tab[slot].type = WD_WRITE;// write daemon
+  { shm_vols[volnum-1]->wd_tab[slot].pid = fit;	// put in childs pid
+    shm_vols[volnum-1]->wd_tab[slot].type = WD_WRITE;// write daemon
     return (0);						// return (am parent)
   }							// end parent code
   if (fit < 0)
@@ -772,10 +772,10 @@ int DB_Daemon(int slot, int vol)			// start a daemon
   mypid = 0;
 
   // -- Create log file name --
-  k = strlen(systab->vol[0]->file_name);		// get len of filename
-  for (i=(k-1); (systab->vol[0]->file_name[i] != '/') && (i > -1); i--);
+  k = strlen(shm_vols[0]->file_name);		// get len of filename
+  for (i=(k-1); (shm_vols[0]->file_name[i] != '/') && (i > -1); i--);
   							// find last '/'
-  strncpy( logfile, systab->vol[0]->file_name, (i+1) );	// copy to log filename
+  strncpy( logfile, shm_vols[0]->file_name, (i+1) );	// copy to log filename
   logfile[(i+1)] = (char) '\0';				// terminate JIC
 
   sprintf(&logfile[strlen(logfile)],"daemon_%d.log",slot); // add slot to name
@@ -798,10 +798,10 @@ int DB_Daemon(int slot, int vol)			// start a daemon
   a = freopen(logfile,"a",stderr);			// stderr to logfile
   if (!a) return (errno);			        // check for error
 
-  dbfds[0] = OpenFile(systab->vol[0]->file_name, O_RDWR);// open database r/wr
+  dbfds[0] = OpenFile(shm_vols[0]->file_name, O_RDWR);// open database r/wr
   if (dbfds[0] < 0)
   { do_log("Cannot open database file %s\n",
-                  systab->vol[0]->file_name);
+                  shm_vols[0]->file_name);
     return(errno);					// check for error
   }
 
@@ -810,12 +810,12 @@ int DB_Daemon(int slot, int vol)			// start a daemon
 
   SLOT_JRN       =  0;                                  // default Daemon 0
   SLOT_VOLSYNC   = -1;                                  // default none
-  if (systab->vol[0]->num_of_daemons > 1)               // more than 1 daemons ?
+  if (shm_vols[0]->num_of_daemons > 1)               // more than 1 daemons ?
     SLOT_JRN     =  1;                                  //   be Daemon 1
-  if (systab->vol[0]->num_of_daemons > 2)               // more than 2 daemons ?
+  if (shm_vols[0]->num_of_daemons > 2)               // more than 2 daemons ?
     SLOT_VOLSYNC =  2;                                  //   be Daemon 2
 
-  if ((systab->vol[0]->upto) && (!myslot))		// if map needs check
+  if ((shm_vols[0]->upto) && (!myslot))		// if map needs check
   { ic_map(-3, 0, dbfds[0]);				// doit
   }
 
@@ -856,26 +856,26 @@ start:
   }
 
   daemon_check();					// ensure all running
-  if (systab->vol[0]->wd_tab[myslot].doing == DOING_NOTHING)
+  if (shm_vols[0]->wd_tab[myslot].doing == DOING_NOTHING)
   { for (vol = 0; vol < MAX_VOL; vol++)
-    { if (systab->vol[vol]->local_name[0])		// remote VOL ?
+    { if (shm_vols[vol]->local_name[0])		// remote VOL ?
 	continue;					//   skip it
-      if (NULL == systab->vol[vol]->vollab)             // stop at first
+      if (NULL == SHM_GET(shm_vols[vol]->vollab_ref))             // stop at first
         break;                                          //   not mounted
       if ((!myslot) &&                                  // first daemon ?
-          (systab->vol[vol]->map_dirty_flag) &&         //   vol map dirty ?
+          (shm_vols[vol]->map_dirty_flag) &&         //   vol map dirty ?
           (MTIME(0) != last_map_write[vol]))            //     not updated ?
       { do_map_write(vol);				// write map
       }							// end map write
       if ((SLOT_JRN == myslot) &&
-          (systab->vol[vol]->vollab->journal_available) && // jrn available ?
-          (systab->vol[vol]->lastdojrn < MTIME(0)) &&   // DoJrn is old ?
-          (systab->vol[vol]->jrnbufsize))               // has records ?
+          (SHM_GET(shm_vols[vol]->vollab_ref)->journal_available) && // jrn available ?
+          (shm_vols[vol]->lastdojrn < MTIME(0)) &&   // DoJrn is old ?
+          (shm_vols[vol]->jrnbufsize))               // has records ?
       { do_jrnflush(vol);                               // do jrn flush
       }
       if ((SLOT_VOLSYNC == myslot) &&
-          (systab->vol[vol]->gbsync) &&                 // need sync ?
-          (0 == systab->vol[vol]->writelock) &&         //   not locked ?
+          (shm_vols[vol]->gbsync) &&                 // need sync ?
+          (0 == shm_vols[vol]->writelock) &&         //   not locked ?
           (last_sync[vol] < MTIME(0)))                  //     sync is over ?
       { do_volsync(vol);                                // do volume sync
       }
@@ -888,36 +888,36 @@ start:
     while (SemOp(SEM_WD, WRITE));
 #ifdef MV1_CKIT
     if (ck_ring_dequeue_spmc(                           // any writes?
-                &systab->vol[0]->dirtyQ,
-                &systab->vol[0]->dirtyQBuffer[0],
+                &shm_vols[0]->dirtyQ,
+                &shm_vols[0]->dirtyQBuffer[0],
                 &qentry))
-    { systab->vol[0]->wd_tab[myslot].currmsg.gbddata
-        = qentry;                                       // get
-      systab->vol[0]->wd_tab[myslot].doing = DOING_WRITE;
+    { SHM_SET(shm_vols[0]->wd_tab[myslot].currmsg.gbddata_ref
+        , (gbd *)ShmDecode((uintptr_t)qentry));          // get
+      shm_vols[0]->wd_tab[myslot].doing = DOING_WRITE;
     } else if (ck_ring_dequeue_spmc(                    // any garbage?
-                &systab->vol[0]->garbQ,
-                &systab->vol[0]->garbQBuffer[0],
+                &shm_vols[0]->garbQ,
+                &shm_vols[0]->garbQBuffer[0],
                 &qentry))
-    { systab->vol[0]->wd_tab[myslot].currmsg.intdata
+    { shm_vols[0]->wd_tab[myslot].currmsg.intdata
         = (u_int) qentry;                               // get
-      systab->vol[0]->wd_tab[myslot].doing = DOING_GARB;
+      shm_vols[0]->wd_tab[myslot].doing = DOING_GARB;
     }
 #else
-    dirtyQr = systab->vol[0]->dirtyQr;
-    garbQr  = systab->vol[0]->garbQr;
-    if (systab->vol[0]->dirtyQ[dirtyQr] != NULL)	// any writes?
-    { systab->vol[0]->wd_tab[myslot].currmsg.gbddata
-        = systab->vol[0]->dirtyQ[dirtyQr];              // get
-      systab->vol[0]->wd_tab[myslot].doing = DOING_WRITE;
-      systab->vol[0]->dirtyQ[dirtyQr] = NULL;
-      systab->vol[0]->dirtyQr = (dirtyQr+1) & (NUM_DIRTY-1); // increment ptr
+    dirtyQr = shm_vols[0]->dirtyQr;
+    garbQr  = shm_vols[0]->garbQr;
+    if (SHM_GET(shm_vols[0]->dirtyQ_ref[dirtyQr]) != NULL)	// any writes?
+    { SHM_SET(shm_vols[0]->wd_tab[myslot].currmsg.gbddata_ref
+        , SHM_GET(shm_vols[0]->dirtyQ_ref[dirtyQr]));              // get
+      shm_vols[0]->wd_tab[myslot].doing = DOING_WRITE;
+      SHM_SET(shm_vols[0]->dirtyQ_ref[dirtyQr], NULL);
+      shm_vols[0]->dirtyQr = (dirtyQr+1) & (NUM_DIRTY-1); // increment ptr
     }
-    else if (systab->vol[0]->garbQ[garbQr]) 	        // any garbage?
-    { systab->vol[0]->wd_tab[myslot].currmsg.intdata
-        = systab->vol[0]->garbQ[garbQr];                // get
-      systab->vol[0]->wd_tab[myslot].doing = DOING_GARB;
-      systab->vol[0]->garbQ[garbQr] = 0;
-      systab->vol[0]->garbQr = (garbQr+1) & (NUM_GARB-1); // increment ptr
+    else if (shm_vols[0]->garbQ[garbQr]) 	        // any garbage?
+    { shm_vols[0]->wd_tab[myslot].currmsg.intdata
+        = shm_vols[0]->garbQ[garbQr];                // get
+      shm_vols[0]->wd_tab[myslot].doing = DOING_GARB;
+      shm_vols[0]->garbQ[garbQr] = 0;
+      shm_vols[0]->garbQr = (garbQr+1) & (NUM_GARB-1); // increment ptr
     }
 
 #endif
@@ -926,10 +926,10 @@ start:
   }							// end looking for work
 
   // XXX most ne lehessen kulon/kulon dismount-olni, csak egyben
-  if (systab->vol[0]->wd_tab[myslot].doing == DOING_NOTHING)
-  { if (systab->vol[0]->dismount_flag)		        // dismounting?
+  if (shm_vols[0]->wd_tab[myslot].doing == DOING_NOTHING)
+  { if (shm_vols[0]->dismount_flag)		        // dismounting?
     { if (myslot)					// first?
-      { systab->vol[0]->wd_tab[myslot].pid = 0;	        // say gone
+      { shm_vols[0]->wd_tab[myslot].pid = 0;	        // say gone
         t = time(0);					// for ctime()
 	do_log("Daemon %d shutting down\n", myslot);	// log success
         SemStats();                                     // print sem stats
@@ -942,12 +942,12 @@ start:
     { return;						// nothing to do
     }
   }
-  if (systab->vol[0]->wd_tab[myslot].doing == DOING_WRITE)
-  { ASSERT(systab->vol[0]->wd_tab[myslot].currmsg.gbddata != NULL);
+  if (shm_vols[0]->wd_tab[myslot].doing == DOING_WRITE)
+  { ASSERT(SHM_GET(shm_vols[0]->wd_tab[myslot].currmsg.gbddata_ref) != NULL);
     do_write();						// do it 
     goto start;						// try again
   }
-  if (systab->vol[0]->wd_tab[myslot].doing == DOING_GARB)
+  if (shm_vols[0]->wd_tab[myslot].doing == DOING_GARB)
   { do_garb();						// or this 
     goto start;						// try again
   }
@@ -972,40 +972,40 @@ void do_dismount()					// dismount volnum
   int jfd;                                              // jrn file desc.
   int num_daemons;					// num of all daemons
 
-  i = shmctl(systab->vol[0]->shm_id, (IPC_RMID), &sbuf); //remove share
+  i = shmctl(shm_vols[0]->shm_id, (IPC_RMID), &sbuf); //remove share
   // NB. network daemons have jobtab entries, they are stopped here
 							// for each job
-  for (i = 0; i < systab->maxjob + systab->vol[0]->num_of_net_daemons; i++)
-  { pid = systab->jobtab[i].pid;			// get pid
+  for (i = 0; i < systab->maxjob + shm_vols[0]->num_of_net_daemons; i++)
+  { pid = shm_jobs[i].pid;			// get pid
     if (pid)						// if pid != 0
     if (kill( pid, SIGTERM))				// kill this one
-    { systab->jobtab[i].trap = 1 << SIGTERM;		// say go away
-      systab->jobtab[i].attention = 1;			// look at it
+    { shm_jobs[i].trap = 1 << SIGTERM;		// say go away
+      shm_jobs[i].attention = 1;			// look at it
     }
   }
 
   for (vol = 0; vol < MAX_VOL; vol++)                   // flush journal
-  { if (systab->vol[vol]->local_name[0])		// remote VOL ?
+  { if (shm_vols[vol]->local_name[0])		// remote VOL ?
       continue;						//   skip it
-    if (NULL == systab->vol[vol]->vollab)               // stop if not mounted
+    if (NULL == SHM_GET(shm_vols[vol]->vollab_ref))               // stop if not mounted
       break;
     jfd = attach_jrn(vol, &jnl_fds[0], &jnl_seq[0]);    // attach jrn file
     if (jfd > 0)
     { j = FlushJournal(vol, jfd, 1);
       if (j < 0)
       { do_log("Failed to flush journal file %s: Last failed - %d\n",
-	          systab->vol[vol]->vollab->journal_file, errno);
+	          SHM_GET(shm_vols[vol]->vollab_ref)->journal_file, errno);
       }
       close(jfd);
     }
   }                                                     // end journal stuff 
 
   for (vol = 0; vol < MAX_VOL; vol++)                   // check vol maps
-  { if (systab->vol[vol]->local_name[0])		// remote VOL ?
+  { if (shm_vols[vol]->local_name[0])		// remote VOL ?
       continue;						//   skip it
-    if (NULL == systab->vol[vol]->vollab)               // stop at first
+    if (NULL == SHM_GET(shm_vols[vol]->vollab_ref))               // stop at first
       break;                                            //   not mounted
-    if (systab->vol[vol]->map_dirty_flag)               // vol map dirty ?
+    if (shm_vols[vol]->map_dirty_flag)               // vol map dirty ?
     { do_mount2(vol, 0);                                // mount db file
                                                         //   don't panic
       if (dbfds[vol] < 0)                               // failed, cont.
@@ -1016,32 +1016,32 @@ void do_dismount()					// dismount volnum
       { sprintf(msg, "do_daemon: lseek() to start of vol %d failed", vol);
         mv1_panic(msg);
       }
-      i = DB_WriteFull( dbfds[vol], systab->vol[vol]->vollab,
-              systab->vol[vol]->vollab->header_bytes);  // map/label
+      i = DB_WriteFull( dbfds[vol], SHM_GET(shm_vols[vol]->vollab_ref),
+              SHM_GET(shm_vols[vol]->vollab_ref)->header_bytes);  // map/label
       if (i < 0)
       { sprintf(msg, "do_daemon: write() map block of vol %d failed", vol);
         mv1_panic(msg);
       }
-      systab->vol[vol]->map_dirty_flag = 0;	        // unset dirty flag
+      shm_vols[vol]->map_dirty_flag = 0;	        // unset dirty flag
     }
   }
 
   for (vol = 0; vol < MAX_VOL; vol++)
-  { if (systab->vol[vol]->local_name[0])		// remote VOL ?
+  { if (shm_vols[vol]->local_name[0])		// remote VOL ?
       continue;						//   skip it
-    if (NULL == systab->vol[vol]->vollab)               // stop if not mounted
+    if (NULL == SHM_GET(shm_vols[vol]->vollab_ref))               // stop if not mounted
       break;
-    for (i=0; i<systab->vol[vol]->num_gbd; i++)	        // look for unwritten
+    for (i=0; i<shm_vols[vol]->num_gbd; i++)	        // look for unwritten
     { if (dbfds[vol] < 0)                               // failed, cont.
         continue;
-      if ((systab->vol[vol]->gbd_head[i].block) && 	// if there is a blk
-          (0 < systab->vol[vol]->gbd_head[i].last_accessed) &&
-	  (systab->vol[vol]->gbd_head[i].dirty))
-      { systab->vol[vol]->gbd_head[i].dirty
-          = &systab->vol[vol]->gbd_head[i]; 	        // point at self
+      if ((SHM_GET(shm_vols[vol]->gbd_head_ref)[i].block) && 	// if there is a blk
+          (0 < SHM_GET(shm_vols[vol]->gbd_head_ref)[i].last_accessed) &&
+	  (SHM_GET(SHM_GET(shm_vols[vol]->gbd_head_ref)[i].dirty_ref)))
+      { SHM_SET(SHM_GET(shm_vols[vol]->gbd_head_ref)[i].dirty_ref
+          , &SHM_GET(shm_vols[vol]->gbd_head_ref)[i]); 	        // point at self
 
-        systab->vol[0]->wd_tab[0].currmsg.gbddata     // add to our struct
-	  = &systab->vol[vol]->gbd_head[i];
+        SHM_SET(shm_vols[0]->wd_tab[0].currmsg.gbddata_ref     // add to our struct
+	  , &SHM_GET(shm_vols[vol]->gbd_head_ref)[i]);
         do_write();					// write it
       }							// end gbd has blk
     }							// end blk search
@@ -1051,13 +1051,13 @@ void do_dismount()					// dismount volnum
   while (i)						// while theres pids
   { i = 0;						// reset pid counter
     while (SemOp( SEM_WD, WRITE ));			// lock daemon table
-    num_daemons = systab->vol[0]->num_of_daemons +	// write daemons
-		  systab->vol[0]->num_of_net_daemons;	// network daemons
+    num_daemons = shm_vols[0]->num_of_daemons +	// write daemons
+		  shm_vols[0]->num_of_net_daemons;	// network daemons
     for (j=1; j<num_daemons; j++)    			// search
-    { if (systab->vol[0]->wd_tab[j].pid)
-      { if (kill(systab->vol[0]->wd_tab[j].pid, 0))
+    { if (shm_vols[0]->wd_tab[j].pid)
+      { if (kill(shm_vols[0]->wd_tab[j].pid, 0))
         { if (errno == ESRCH)				// if no such
-          { systab->vol[0]->wd_tab[j].pid = 0;	        // clear it
+          { shm_vols[0]->wd_tab[j].pid = 0;	        // clear it
           }
           else
           { i = 1;					// remember still there
@@ -1076,25 +1076,25 @@ void do_dismount()					// dismount volnum
   SemStats();                                           // print sem stats
   do_log("Writing out clean flag as clean\n");          // operation
   for (vol = 0; vol < MAX_VOL; vol++)
-  { if (systab->vol[vol]->local_name[0])		// remote VOL ?
+  { if (shm_vols[vol]->local_name[0])		// remote VOL ?
       continue;						//   skip it
-    if (NULL == systab->vol[vol]->vollab)               // stop if not mounted
+    if (NULL == SHM_GET(shm_vols[vol]->vollab_ref))               // stop if not mounted
       break;
     do_mount2(vol, 0);                                  // mount db file
                                                         //   don't panic
     if (dbfds[vol] < 0)                                 // failed, cont.
       continue;
 
-    systab->vol[vol]->vollab->clean = 1;		// set database as clean
+    SHM_GET(shm_vols[vol]->vollab_ref)->clean = 1;		// set database as clean
     off =lseek( dbfds[vol], 0, SEEK_SET);		// seek to start of file
     if (off < 0)
     { do_log("do_dismount: lseek() to start of file failed");
     }
     i = DB_WriteFull( dbfds[vol], 				// write to database
-	 systab->vol[vol]->vollab, 		        // the map/label block
-	 systab->vol[vol]->vollab->		        // with the clean
+	 SHM_GET(shm_vols[vol]->vollab_ref), 		        // the map/label block
+	 SHM_GET(shm_vols[vol]->vollab_ref)->		        // with the clean
 	 header_bytes );				// flag set.
-    if (i != systab->vol[vol]->vollab->header_bytes )
+    if (i != SHM_GET(shm_vols[vol]->vollab_ref)->header_bytes )
     { do_log("do_dismount: write() map block failed");
     }   
     close(dbfds[vol]);                                  // close db file
@@ -1125,11 +1125,11 @@ void do_write()						// write GBDs
   int vol;                                              // vol[] index
   char msg[128];                                        // msg buffer
 
-  gbdptr = systab->vol[0]->			        // get the gbdptr
-  		wd_tab[myslot].currmsg.gbddata;		// from daemon table
+  gbdptr = SHM_GET(shm_vols[0]->			        // get the gbdptr
+                wd_tab[myslot].currmsg.gbddata_ref);		// from daemon table
 
   if (!gbdptr)
-  { systab->vol[0]->wd_tab[myslot].doing = DOING_NOTHING;
+  { shm_vols[0]->wd_tab[myslot].doing = DOING_NOTHING;
     mv1_panic("Daemon: write msg gbd is NULL");		// check for null
   }
 
@@ -1142,7 +1142,7 @@ void do_write()						// write GBDs
   while (TRUE)						// until we break
   { if (GBD_ACCESSED(gbdptr) == ZOTTED)		// if garbaged
     { gbdptr->block = 0;				// just zot the block
-      // systab->vol[vol]->stats.eventcnt++;
+      // shm_vols[vol]->stats.eventcnt++;
     }
     else						// do a write
     { blkno = gbdptr->block;                            // get blkno
@@ -1151,50 +1151,50 @@ void do_write()						// write GBDs
       Check_BlockNo(vol, blkno,				// because of ^IC
 		    CBN_INRANGE,			// check only range
                     "Write_Chain", 0, 0, 1);     	// validity
-      wrbuf = gbdptr->mem;
+      wrbuf = SHM_GET(gbdptr->mem_ref);
       file_off = (off_t) blkno - 1;	                // block#
       file_off = (file_off * (off_t)
-    			systab->vol[vol]->vollab->block_size)
-		 + (off_t) systab->vol[vol]->vollab->header_bytes;
+                        SHM_GET(shm_vols[vol]->vollab_ref)->block_size)
+		 + (off_t) SHM_GET(shm_vols[vol]->vollab_ref)->header_bytes;
       file_off = lseek( dbfds[vol], file_off, SEEK_SET);// Seek to block
       if (file_off < 1)
-      { systab->vol[vol]->stats.diskerrors++;	        // count an error
+      { shm_vols[vol]->stats.diskerrors++;	        // count an error
         sprintf(msg, "lseek of vol %d failed in Write_Chain()!!", vol);
         mv1_panic(msg);                                 // die on error
       }
-      wrbuf->bkprevno = systab->vol[vol]->vollab->bkprevno;
+      wrbuf->bkprevno = SHM_GET(shm_vols[vol]->vollab_ref)->bkprevno;
       i = DB_WriteFull( dbfds[vol], wrbuf,
-		 systab->vol[vol]->vollab->block_size); // write it
+		 SHM_GET(shm_vols[vol]->vollab_ref)->block_size); // write it
       if (i < 0)
-      { systab->vol[vol]->stats.diskerrors++;	        // count an error
+      { shm_vols[vol]->stats.diskerrors++;	        // count an error
         sprintf(msg, "write of vol %d failed in Write_Chain()!!", vol);   
         mv1_panic(msg);                                 // die on error
       }
-      ATOMIC_INCREMENT(systab->vol[vol]->stats.phywt);  // count a write
+      ATOMIC_INCREMENT(shm_vols[vol]->stats.phywt);  // count a write
     }							// end write code
 
-    if (!gbdptr->dirty)
-    { systab->vol[0]->wd_tab[myslot].		        // update the daemon
-		currmsg.gbddata = NULL;			// table JIC I vanish
-      systab->vol[0]->wd_tab[myslot].
+    if (!SHM_GET(gbdptr->dirty_ref))
+    { SHM_SET(shm_vols[0]->wd_tab[myslot].		        // update the daemon
+		currmsg.gbddata_ref, NULL);			// table JIC I vanish
+      shm_vols[0]->wd_tab[myslot].
       		doing = DOING_NOTHING;			// and here
       MEM_BARRIER;
       break;						// break from while
     }
     lastptr = gbdptr;					// remember this ptr
-    gbdptr = gbdptr->dirty;  				// get next in list
+    gbdptr = SHM_GET(gbdptr->dirty_ref);  				// get next in list
 
     if (lastptr != gbdptr)  				// if not at end
-    { systab->vol[0]->wd_tab[myslot].		        // update the daemon
-		currmsg.gbddata = gbdptr;		// table JIC I vanish
+    { SHM_SET(shm_vols[0]->wd_tab[myslot].		        // update the daemon
+		currmsg.gbddata_ref, gbdptr);		// table JIC I vanish
     }
     else
-    { systab->vol[0]->wd_tab[myslot].		        // update the daemon
-		currmsg.gbddata = NULL;			// table JIC I vanish
-      systab->vol[0]->wd_tab[myslot].
+    { SHM_SET(shm_vols[0]->wd_tab[myslot].		        // update the daemon
+		currmsg.gbddata_ref, NULL);			// table JIC I vanish
+      shm_vols[0]->wd_tab[myslot].
       		doing = DOING_NOTHING;			// and here
     }
-    lastptr->dirty = NULL;				// clear old dirtyptr
+    SHM_SET(lastptr->dirty_ref, NULL);				// clear old dirtyptr
     MEM_BARRIER;
     if (lastptr == gbdptr)  				// if reached end
       break;  						// break from while
@@ -1217,13 +1217,13 @@ void do_garb()						// garbage collect
 { u_int gb;						// block being garbed
   int vol;                                              // vol[] being garbed
 
-  if (systab->vol[0]->wd_tab[myslot].currmsg.intdata == 0) // done?
-  { systab->vol[0]->wd_tab[myslot].doing = DOING_NOTHING;// yes
+  if (shm_vols[0]->wd_tab[myslot].currmsg.intdata == 0) // done?
+  { shm_vols[0]->wd_tab[myslot].doing = DOING_NOTHING;// yes
     return;						// and exit
   }
 
-  gb = systab->vol[0]->wd_tab[myslot].currmsg.intdata;  // get block
-  systab->vol[0]->wd_tab[myslot].currmsg.intdata = 0;   // clear slot
+  gb = shm_vols[0]->wd_tab[myslot].currmsg.intdata;  // get block
+  shm_vols[0]->wd_tab[myslot].currmsg.intdata = 0;   // clear slot
 
   ASSERT(VOLNORAW(gb));                                 // VOLNO valid
   vol = VOLNO(gb);
@@ -1231,7 +1231,7 @@ void do_garb()						// garbage collect
   do_mount(vol);                                        // mount db file
   gb = do_zot(vol, gb);			                // do it
 
-  systab->vol[0]->wd_tab[myslot].doing = DOING_NOTHING; // flag done
+  shm_vols[0]->wd_tab[myslot].doing = DOING_NOTHING; // flag done
   return;						// and exit
 }
 
@@ -1258,27 +1258,27 @@ int do_zot(int vol,u_int gb)				// zot block
 
   ASSERT(0 <= vol);                                     // valid vol[] index
   ASSERT(vol < MAX_VOL);
-  ASSERT(0 == systab->vol[vol]->local_name[0]);		// not remote VOL
-  ASSERT(NULL != systab->vol[vol]->vollab);             // mounted
+  ASSERT(0 == shm_vols[vol]->local_name[0]);		// not remote VOL
+  ASSERT(NULL != SHM_GET(shm_vols[vol]->vollab_ref));             // mounted
 
   fromdisk = 0;
 
-  bptr = mv1malloc(systab->vol[vol]->vollab->block_size);// get some memory
+  bptr = mv1malloc(SHM_GET(shm_vols[vol]->vollab_ref)->block_size);// get some memory
   if (bptr == NULL)					// if failed
   { do_log("do_zot: malloc for block %d failed\n", gb);
     return -1;						// return fail
   }
 
   file_off = (off_t) gb - 1;				// the block#
-  file_off = (file_off * (off_t) systab->vol[vol]->vollab->block_size)
-		+ (off_t) systab->vol[vol]->vollab->header_bytes;
+  file_off = (file_off * (off_t) SHM_GET(shm_vols[vol]->vollab_ref)->block_size)
+		+ (off_t) SHM_GET(shm_vols[vol]->vollab_ref)->header_bytes;
 
   volnum = vol + 1;                                     // set volnum
   while (SemOp( SEM_GLOBAL, READ));			// take a global lock
-  ptr = systab->vol[vol]->gbd_hash[GBD_BUCKET(gb)];     // get head
+  ptr = SHM_GET(shm_vols[vol]->gbd_hash_ref[GBD_BUCKET(gb)]);     // get head
   while (ptr != NULL)					// for entire list
   { if (ptr->block == gb)				// found it?
-    { bcopy(ptr->mem, bptr, systab->vol[vol]->vollab->block_size);
+    { bcopy(SHM_GET(ptr->mem_ref), bptr, SHM_GET(shm_vols[vol]->vollab_ref)->block_size);
       // NB. Setting last_accessed to zero could cause
       //     indefinite waiting in Get_buffer(), when a READER
       //     wants to read a block which is not cached, and
@@ -1290,7 +1290,7 @@ int do_zot(int vol,u_int gb)				// zot block
       MEM_BARRIER;
       break;						// exit
     }
-    ptr = ptr->next;					// point at next
+    ptr = SHM_GET(ptr->next_ref);					// point at next
   }							// end memory search
   SemOp( SEM_GLOBAL, -curr_lock);			// release the lock
 
@@ -1303,7 +1303,7 @@ int do_zot(int vol,u_int gb)				// zot block
       return -1;					// return error
     }
     ret = DB_ReadFull( dbfds[vol], bptr,
-	       systab->vol[vol]->vollab->block_size);   // read it
+	       SHM_GET(shm_vols[vol]->vollab_ref)->block_size);   // read it
     if (ret < 0)					// if it failed
     { do_log("do_zot: read of block %d:%d failed\n", vol, gb);
       mv1free(bptr);					// free memory
@@ -1329,16 +1329,16 @@ int do_zot(int vol,u_int gb)				// zot block
     { ret = 0;
       if (systab->ZotData)
       { file_ret = (off_t) i - 1;			// block#
-        file_ret = (file_ret *(off_t) systab->vol[vol]->vollab->block_size)
-		 + (off_t) systab->vol[vol]->vollab->header_bytes;
+        file_ret = (file_ret *(off_t) SHM_GET(shm_vols[vol]->vollab_ref)->block_size)
+		 + (off_t) SHM_GET(shm_vols[vol]->vollab_ref)->header_bytes;
         file_ret = lseek( dbfds[vol], file_ret, SEEK_SET);// Seek to block
         if (file_ret < 1)	        		// check for fail
         { do_log("do_zot: seek to block %d:%d failed\n", vol, i);
           ret = -1;                                     // flag an error
         }
         else						// looks ok
-        { ret = DB_WriteFull( dbfds[vol], systab->vol[vol]->zero_block,
-	     systab->vol[vol]->vollab->block_size);     // write zeroes
+        { ret = DB_WriteFull( dbfds[vol], SHM_GET(shm_vols[vol]->zero_block_ref),
+	     SHM_GET(shm_vols[vol]->vollab_ref)->block_size);     // write zeroes
           if (ret < 0)					// fail ?
           { do_log("do_zot: zero of block %d:%d failed\n", vol, i);
           }
@@ -1346,8 +1346,8 @@ int do_zot(int vol,u_int gb)				// zot block
       }
       if (!(ret < 0))
       { if (systab->ZotData)                            // count a write
-          ATOMIC_INCREMENT(systab->vol[vol]->stats.phywt);
-        ATOMIC_INCREMENT(systab->vol[vol]->stats.logwt);// and a logical
+          ATOMIC_INCREMENT(shm_vols[vol]->stats.phywt);
+        ATOMIC_INCREMENT(shm_vols[vol]->stats.logwt);// and a logical
         do_free(vol, i);				// free the block
       }
     }							// end zotting
@@ -1367,16 +1367,16 @@ zotit:
       mv1free(bptr);					// free memory
       return -1;					// return error
     }
-    ret = DB_WriteFull( dbfds[vol], systab->vol[vol]->zero_block,
-	       systab->vol[vol]->vollab->block_size); // write zeroes
+    ret = DB_WriteFull( dbfds[vol], SHM_GET(shm_vols[vol]->zero_block_ref),
+	       SHM_GET(shm_vols[vol]->vollab_ref)->block_size); // write zeroes
     if (ret < 0)					// if it failed
     { do_log("do_zot: zero of block %d:%d failed\n", vol, gb);
       typ = -1;						// flag fail
     }
   }
   if (systab->ZotData)                                  // count a write
-    ATOMIC_INCREMENT(systab->vol[vol]->stats.phywt);
-  ATOMIC_INCREMENT(systab->vol[vol]->stats.logwt);	// and a logical
+    ATOMIC_INCREMENT(shm_vols[vol]->stats.phywt);
+  ATOMIC_INCREMENT(shm_vols[vol]->stats.logwt);	// and a logical
   mv1free(bptr);					// free memory
   do_free(vol, gb);					// and the block
   return typ;						// return the type
@@ -1394,8 +1394,8 @@ void do_free(int vol, u_int gb)				// free from map et al
 
   ASSERT(0 <= vol);                                     // valid vol[] index
   ASSERT(vol < MAX_VOL);
-  ASSERT(0 == systab->vol[vol]->local_name[0]);		// not remote VOL
-  ASSERT(NULL != systab->vol[vol]->vollab);             // mounted
+  ASSERT(0 == shm_vols[vol]->local_name[0]);		// not remote VOL
+  ASSERT(NULL != SHM_GET(shm_vols[vol]->vollab_ref));             // mounted
 
   DBG(do_log("do_free: blk = %d\n",gb));
 
@@ -1410,7 +1410,7 @@ void do_free(int vol, u_int gb)				// free from map et al
   
   Free_block(vol, gb);					// free the block
 
-  ptr = systab->vol[vol]->gbd_hash[GBD_BUCKET(gb)];     // get listhead
+  ptr = SHM_GET(shm_vols[vol]->gbd_hash_ref[GBD_BUCKET(gb)]);     // get listhead
   while (ptr != NULL)					// for each in list
   { if (ptr->block == gb)				// found it
     { if (RESERVED(ptr))			        // not in use
@@ -1422,7 +1422,7 @@ void do_free(int vol, u_int gb)				// free from map et al
       }
       break;						// and exit the loop
     }
-    ptr = ptr->next;					// get next
+    ptr = SHM_GET(ptr->next_ref);					// get next
   }							// end gbd stuff
   SemOp( SEM_GLOBAL, -curr_lock);			// release lock
   return;						// exit
@@ -1445,19 +1445,19 @@ void daemon_check()					// ensure all running
   if (last_daemon_check == MTIME(0))
     return;
 
-  if (systab->vol[0]->dismount_flag)			// do NOT restart if
+  if (shm_vols[0]->dismount_flag)			// do NOT restart if
     return;						//   dismounting
 
   while (SemOp( SEM_WD, WRITE));			// lock WD
-  num_daemons = systab->vol[0]->num_of_daemons +	// write daemons
-                systab->vol[0]->num_of_net_daemons;	// network daemons
+  num_daemons = shm_vols[0]->num_of_daemons +	// write daemons
+                shm_vols[0]->num_of_net_daemons;	// network daemons
   for (i = 0; i < num_daemons; i++)
   { if (i != myslot)					// don't check self
-    { fit = kill(systab->vol[0]->wd_tab[i].pid, 0);
-      if (systab->vol[0]->dismount_flag)		// leave if
+    { fit = kill(shm_vols[0]->wd_tab[i].pid, 0);
+      if (shm_vols[0]->dismount_flag)		// leave if
         break;						//   dismounting
       if ((fit < 0) && (errno == ESRCH))                // if gone
-      { dtyp = systab->vol[0]->wd_tab[i].type;		// daemon type
+      { dtyp = shm_vols[0]->wd_tab[i].type;		// daemon type
         fit = dtyp ?  Net_Daemon(i, 1) : DB_Daemon(i, 1);
         if (fit != 0)
         { do_log("daemon_check: failed to start %s %d\n", dtypes[dtyp], i);
@@ -1486,26 +1486,26 @@ int do_mount2(int vol,int dopanic)                      // mount volume
 
   ASSERT(0 <= vol);                                     // valid vol[] index
   ASSERT(vol < MAX_VOL);
-  ASSERT(0 == systab->vol[vol]->local_name[0]);		// not remote VOL
-  ASSERT(NULL != systab->vol[vol]->vollab);             // mounted
+  ASSERT(0 == shm_vols[vol]->local_name[0]);		// not remote VOL
+  ASSERT(NULL != SHM_GET(shm_vols[vol]->vollab_ref));             // mounted
 
   if (dbfds[vol])
     return 0;
 
-  dbfds[vol] = OpenFile(systab->vol[vol]->file_name, O_RDWR);// open database r/wr
+  dbfds[vol] = OpenFile(shm_vols[vol]->file_name, O_RDWR);// open database r/wr
   if (dbfds[vol] < 0)
   { do_log("Cannot open database file %s - %s\n",
-                  systab->vol[vol]->file_name,
+                  shm_vols[vol]->file_name,
                   strerror(errno));
     if (dopanic)
     { sprintf(msg, "do_mount: open() of database file %s failed",
-                    systab->vol[vol]->file_name);
+                    shm_vols[vol]->file_name);
       mv1_panic(msg);                                   // die on error
     }
     return -1;
   }
 
-  if ((systab->vol[vol]->upto) && (!myslot))		// if map needs check
+  if ((shm_vols[vol]->upto) && (!myslot))		// if map needs check
   { ic_map(-3, vol, dbfds[vol]);			// doit
   }
 
@@ -1532,11 +1532,11 @@ int attach_jrn(int vol)
 
   ASSERT(0 <= vol);                                     // valid vol[] index
   ASSERT(vol < MAX_VOL);
-  ASSERT(0 == systab->vol[vol]->local_name[0]);		// not remote VOL
-  ASSERT(NULL != systab->vol[vol]->vollab);             // mounted
+  ASSERT(0 == shm_vols[vol]->local_name[0]);		// not remote VOL
+  ASSERT(NULL != SHM_GET(shm_vols[vol]->vollab_ref));             // mounted
 
   if (jnl_fds[vol] && 					// already open ?
-      (jnl_seq[vol] == systab->vol[vol]->jnl_seq))      //   AND same seq ?
+      (jnl_seq[vol] == shm_vols[vol]->jnl_seq))      //   AND same seq ?
     return jnl_fds[vol];                                //   return file desc.
 
   if (jnl_fds[vol])					// jrn file changed
@@ -1545,23 +1545,23 @@ int attach_jrn(int vol)
     jnl_seq[vol] = 0;					//   AND jrn file seq
   }
 
-  if ((systab->vol[vol]->vollab->journal_available) &&
-      (systab->vol[vol]->vollab->journal_requested) &&
-         (systab->vol[vol]->vollab->journal_file[0]))
+  if ((SHM_GET(shm_vols[vol]->vollab_ref)->journal_available) &&
+      (SHM_GET(shm_vols[vol]->vollab_ref)->journal_requested) &&
+         (SHM_GET(shm_vols[vol]->vollab_ref)->journal_file[0]))
   { struct stat   sb;				        // File attributes
     int jfd;					        // file descriptor
     u_char tmp[sizeof(u_int) + sizeof(off_t)];
 
-    j = stat(systab->vol[vol]->vollab->journal_file, &sb ); // check for file
+    j = stat(SHM_GET(shm_vols[vol]->vollab_ref)->journal_file, &sb ); // check for file
     if (j < 0)		                                // if that's junk
     { do_log("Failed to access journal file %s\n",
-  		  systab->vol[vol]->vollab->journal_file);
+                  SHM_GET(shm_vols[vol]->vollab_ref)->journal_file);
       return 0;
     }
-    jfd = OpenFile(systab->vol[vol]->vollab->journal_file, O_RDWR);
+    jfd = OpenFile(SHM_GET(shm_vols[vol]->vollab_ref)->journal_file, O_RDWR);
     if (jfd < 0)				        // on fail
     { do_log("Failed to open journal file %s\nerrno = %d\n",
-		  systab->vol[vol]->vollab->journal_file, errno);
+		  SHM_GET(shm_vols[vol]->vollab_ref)->journal_file, errno);
       return 0;
     }
 
@@ -1570,12 +1570,12 @@ int attach_jrn(int vol)
     j = read(jfd, tmp, sizeof(u_int));	        	// read the magic
     if ((j != sizeof(u_int)) || (*(u_int *) tmp != (MUMPS_MAGIC - 1)))
     { do_log("Failed to open journal file %s: WRONG MAGIC\n",
-		    systab->vol[vol]->vollab->journal_file);
+		    SHM_GET(shm_vols[vol]->vollab_ref)->journal_file);
       close(jfd);
       return 0;
     }
     jnl_fds[vol] = jfd;					// save jrn fd
-    jnl_seq[vol] = systab->vol[vol]->jnl_seq;		//   AND jrn seq
+    jnl_seq[vol] = shm_vols[vol]->jnl_seq;		//   AND jrn seq
   }
   return jnl_fds[vol];
 }
@@ -1608,18 +1608,18 @@ void do_queueflush(int dodelay)
   {
     while (SemOp(SEM_WD, WRITE));
 #ifdef MV1_CKIT
-    i = (0 < ck_ring_size(&systab->vol[0]->dirtyQ));
+    i = (0 < ck_ring_size(&shm_vols[0]->dirtyQ));
     i = (i) ||
-        (0 < ck_ring_size(&systab->vol[0]->garbQ));
+        (0 < ck_ring_size(&shm_vols[0]->garbQ));
 #else
-    i = (systab->vol[0]->dirtyQ[systab->vol[0]->dirtyQr]
+    i = (SHM_GET(shm_vols[0]->dirtyQ_ref[shm_vols[0]->dirtyQr])
 	       != NULL);			// check dirty que
     i = ((i) ||
-	 (systab->vol[0]->garbQ[systab->vol[0]->garbQr]
+	 (shm_vols[0]->garbQ[shm_vols[0]->garbQr]
 	 != 0));				// and garbQ
 #endif
-    for (j = partab.jobtab ? 0 : 1; j < systab->vol[0]->num_of_daemons; j++)
-    { i = ((i) || (systab->vol[0]->wd_tab[j].doing != 0));
+    for (j = partab.jobtab ? 0 : 1; j < shm_vols[0]->num_of_daemons; j++)
+    { i = ((i) || (shm_vols[0]->wd_tab[j].doing != 0));
     }
     SemOp(SEM_WD, -WRITE);
     if (!i)					// if all clear
@@ -1645,8 +1645,8 @@ void do_jrnflush(int vol)
 
   ASSERT(0 <= vol);                             // valid vol[] index
   ASSERT(vol < MAX_VOL);
-  ASSERT(0 == systab->vol[vol]->local_name[0]);	// not remote VOL
-  ASSERT(NULL != systab->vol[vol]->vollab);     // mounted
+  ASSERT(0 == shm_vols[vol]->local_name[0]);	// not remote VOL
+  ASSERT(NULL != SHM_GET(shm_vols[vol]->vollab_ref));     // mounted
 
   old_volnum = volnum;                          // save current vol
   jfd = attach_jrn(vol, &jnl_fds[0], &jnl_seq[0]);// open jrn file
@@ -1674,15 +1674,15 @@ void do_volsync(int vol)
 
   ASSERT(0 <= vol);                             // valid vol[] index
   ASSERT(vol < MAX_VOL);
-  ASSERT(0 == systab->vol[vol]->local_name[0]);	// not remote VOL
-  ASSERT(NULL != systab->vol[vol]->vollab);     // mounted
+  ASSERT(0 == shm_vols[vol]->local_name[0]);	// not remote VOL
+  ASSERT(NULL != SHM_GET(shm_vols[vol]->vollab_ref));     // mounted
 
   do_log("Start volume sync on VOL%d\n",vol);
 
   old_volnum = volnum;
   do_mount(vol);                                // mount vol. 
   do_queueflush(1);                             // flush queues
-  if (systab->vol[vol]->vollab->journal_available) // journal available ?
+  if (SHM_GET(shm_vols[vol]->vollab_ref)->journal_available) // journal available ?
   { jfd = attach_jrn(vol, &jnl_fds[0], &jnl_seq[0]);// open journal
     if (jfd > 0)
     { volnum = vol + 1;
@@ -1693,7 +1693,7 @@ void do_volsync(int vol)
     }
   }
   SyncFD(dbfds[vol]);                           // sync volume to disk
-  if (systab->vol[vol]->vollab->journal_available) // journal available ?
+  if (SHM_GET(shm_vols[vol]->vollab_ref)->journal_available) // journal available ?
   { jfd = attach_jrn(vol, &jnl_fds[0], &jnl_seq[0]);// open journal
     if (jfd > 0)
     { jrnrec jj;                                // write SYNC record
@@ -1710,7 +1710,7 @@ void do_volsync(int vol)
   }
   inter_add(&systab->delaywt, -1);              // release WRITEs
   MEM_BARRIER;
-  last_sync[vol] = time(0) + systab->vol[vol]->gbsync; // next sync time
+  last_sync[vol] = time(0) + shm_vols[vol]->gbsync; // next sync time
   volnum = old_volnum;
 
   do_log("Done  volume sync on VOL%d\n",vol);
@@ -1731,7 +1731,7 @@ void do_map_write(int vol)
   size_t len;
   u_int chunk;
   char msg[128];
-  vol_def *v = systab->vol[vol];
+  vol_def *v = shm_vols[vol];
 
   do_mount(vol);
   volnum = vol + 1;                 // SEM_GLOBAL is per volume on Linux.
@@ -1741,7 +1741,7 @@ void do_map_write(int vol)
   // Never clear a bit based on a snapshot taken before acquiring the lock.
   if (v->map_dirty_flag & VOLLAB_DIRTY)
   { if (lseek(dbfds[vol], 0, SEEK_SET) < 0 ||
-        DB_WriteFull(dbfds[vol], v->vollab, SIZEOF_LABEL_BLOCK) < 0)
+        DB_WriteFull(dbfds[vol], SHM_GET(v->vollab_ref), SIZEOF_LABEL_BLOCK) < 0)
       goto disk_error;
   }
 
@@ -1750,14 +1750,14 @@ void do_map_write(int vol)
     for (j = 0; chunk && j < 32; j++, chunk >>= 1)
     { if (!(chunk & 1)) continue;
       offset = SIZEOF_LABEL_BLOCK + (off_t)(32 * i + j) * MAP_CHUNK;
-      if (offset >= v->vollab->header_bytes)
+      if (offset >= SHM_GET(v->vollab_ref)->header_bytes)
         goto disk_error;
-      len = v->vollab->header_bytes - offset;
+      len = SHM_GET(v->vollab_ref)->header_bytes - offset;
       if (len > MAP_CHUNK) len = MAP_CHUNK;
       // The final map chunk may be smaller than MAP_CHUNK. Never write
       // beyond header_bytes into the global directory/data blocks.
       if (lseek(dbfds[vol], offset, SEEK_SET) != offset ||
-          DB_WriteFull(dbfds[vol], (char *)v->vollab + offset, len) < 0)
+          DB_WriteFull(dbfds[vol], (char *)SHM_GET(v->vollab_ref) + offset, len) < 0)
         goto disk_error;
     }
   }

@@ -282,26 +282,26 @@ short CleanJob(int job)				// tidy up a job
   j = job - 1;					// copy argument to int job form
   if (job)
   { while (SemOp( SEM_SYS, -systab->maxjob));   // lock SYS
-    if (0 == systab->jobtab[j].pid)             // zotted ?
+    if (0 == shm_jobs[j].pid)             // zotted ?
     { SemOp( SEM_SYS, systab->maxjob);          //   release SYS
       return -1;                                //   flag failed
     }
   }
   else j = MV1_PID;      			// or get current int job#
   LCK_Remove(j + 1);				// remove locks
-  i = systab->jobtab[j].cur_do;			// get current do
+  i = shm_jobs[j].cur_do;			// get current do
 
   while (i)					// for each i
   { if (!job)					// called by ourselves ?
-    { if (systab->jobtab[j].dostk[i].newtab != NULL)
-	ST_Restore((ST_newtab *) systab->jobtab[j].dostk[i].newtab);
-      if ((systab->jobtab[j].dostk[i].flags & DO_FLAG_ATT) &&
-	  (systab->jobtab[j].dostk[i].symbol != NULL))
-	ST_SymDet(((rbd *) systab->jobtab[j].dostk[i].routine)->num_vars,
-	            systab->jobtab[j].dostk[i].symbol);	// detach symbols
+    { if (shm_jobs[j].dostk[i].newtab != NULL)
+	ST_Restore((ST_newtab *) shm_jobs[j].dostk[i].newtab);
+      if ((shm_jobs[j].dostk[i].flags & DO_FLAG_ATT) &&
+	  (shm_jobs[j].dostk[i].symbol != NULL))
+	ST_SymDet(((rbd *) SHM_GET(shm_jobs[j].dostk[i].routine_ref))->num_vars,
+	            shm_jobs[j].dostk[i].symbol);	// detach symbols
     }
-    if (systab->jobtab[j].dostk[i].flags & DO_FLAG_ATT) // if we attached
-      Routine_Detach((rbd *) systab->jobtab[j].dostk[i].routine); // detach rou
+    if (shm_jobs[j].dostk[i].flags & DO_FLAG_ATT) // if we attached
+      Routine_Detach((rbd *) SHM_GET(shm_jobs[j].dostk[i].routine_ref)); // detach rou
 
     i--;					// decrement do ptr
   }						// end routine detach while
@@ -316,13 +316,13 @@ short CleanJob(int job)				// tidy up a job
     i = ST_Kill(&partab.src_var);		// Kill $ECODE
   }
   for (i = 0; i < MAX_VOL; i++)			// scan view table
-    if (systab->jobtab[j].view[i] != NULL)	// if buffer locked
-    { DB_ViewRel(i + 1, systab->jobtab[j].view[i]); // release it
-      systab->jobtab[j].view[i] = NULL;		// clear entry
+    if (SHM_GET(shm_jobs[j].view_ref[i]) != NULL)	// if buffer locked
+    { DB_ViewRel(i + 1, SHM_GET(shm_jobs[j].view_ref[i])); // release it
+      SHM_SET(shm_jobs[j].view_ref[i], NULL);		// clear entry
     }
 
 
-  systab->jobtab[j].cur_do = 0;			// in case we get back here
+  shm_jobs[j].cur_do = 0;			// in case we get back here
   if (!job)					// if current job
   { for (i = 1; i < MAX_SEQ_IO; SQ_Close(i++));	// close all io
 #ifdef MV1_DGP
@@ -334,7 +334,7 @@ short CleanJob(int job)				// tidy up a job
     partab.jobtab = NULL;			// clear jobtab
     LB_CleanUp();				// clean up local buffers
   }
-  bzero(&systab->jobtab[j], sizeof(jobtab_t));	// zot all
+  bzero(&shm_jobs[j], sizeof(jobtab_t));	// zot all
   if (job) SemOp( SEM_SYS, systab->maxjob);     // release SYS
   return 0;					// and exit
 }
@@ -378,8 +378,8 @@ void UTIL_Mvar2Simple(mvar *var, simple_mvar *svar)
 void UTIL_SaveGlobalRef(gbd *ptr, gloref_t *ref) 
 { UTIL_Mvar2Simple(&db_var, &ref->svar);
   ref->block = ptr->block;
-  ref->blkver_lo = ptr->mem->blkver_lo;
-  ref->blkver_hi = ptr->mem->blkver_hi;
+  ref->blkver_lo = SHM_GET(ptr->mem_ref)->blkver_lo;
+  ref->blkver_hi = SHM_GET(ptr->mem_ref)->blkver_hi;
   ref->Index     = Index;
 }
 
@@ -399,11 +399,11 @@ short UTIL_GlobalRefCmp(gloref_t *ref, mvar *var)
       if (s == DB_RESTART) return 1;   // abandon shortcut, caller retains READ
       if (s < 0) return s;			// failed, return error
       ptr = blk[level];
-      if ((ptr->mem->blkver_lo == ref->blkver_lo) && // block versions match?
-	  (ptr->mem->blkver_hi == ref->blkver_hi))
+      if ((SHM_GET(ptr->mem_ref)->blkver_lo == ref->blkver_lo) && // block versions match?
+	  (SHM_GET(ptr->mem_ref)->blkver_hi == ref->blkver_hi))
       { Index = ref->Index;			// last one
-        idx   = (u_short *) ptr->mem;		// point at the block
-        iidx  = (int *) ptr->mem;		// point at the block
+        idx   = (u_short *) SHM_GET(ptr->mem_ref);		// point at the block
+        iidx  = (int *) SHM_GET(ptr->mem_ref);		// point at the block
 	return 0;
       }
     }

@@ -51,8 +51,8 @@
 #define GBD_MARKWRITE   ((gbd *)2)
 #define GBD_IC          ((gbd *)3)
 #define GBD_LOCKED      ((gbd *)5)
-#define RESERVED(p)     ((p)->dirty < GBD_LOCKED)
-#define DIRTY_RESERVED(p) ((p)->dirty && RESERVED(p))
+#define RESERVED(p)     (SHM_GET((p)->dirty_ref) < GBD_LOCKED)
+#define DIRTY_RESERVED(p) (SHM_GET((p)->dirty_ref) && RESERVED(p))
 
 #define NODE_UNDEFINED	-1				// junk record
 #define PTR_UNDEFINED	0				// junk pointer
@@ -200,10 +200,10 @@ typedef struct __PACKED__ DB_BLOCK	             	// database block layout
 
 typedef struct __ALIGNED__ GBD		                // global buf desciptor
 { u_int block;						// block number
-  VOLATILE struct GBD *prev;				// prev entry in list
-  VOLATILE struct GBD *next;				// next entry in list
-  struct DB_BLOCK *mem;					// memory address of blk
-  VOLATILE struct GBD* dirty;				// to write -> next
+  SHM_REF(VOLATILE struct GBD *) prev_ref;				// prev entry in list
+  SHM_REF(VOLATILE struct GBD *) next_ref;				// next entry in list
+  SHM_REF(struct DB_BLOCK *) mem_ref;					// memory address of blk
+  SHM_REF(VOLATILE struct GBD*) dirty_ref;				// to write -> next
   VOLATILE time_t last_accessed;			// last time used
   u_int  refd;                                          // block referenced
   int    hash;                                          // which chain?

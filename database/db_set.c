@@ -123,8 +123,8 @@ short TrySimpleSet(short s, cstring *data)
     { if (s < 0)
       { return s;				        // exit on error
       }
-      if (blk[level]->dirty == (gbd *) 1)	        // if reserved
-      { blk[level]->dirty = blk[level];			// point at self
+      if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)	        // if reserved
+      { SHM_SET(blk[level]->dirty_ref, blk[level]);			// point at self
 	TXSET(blk[level]);
         Queit();			        	// que for write
       }
@@ -135,12 +135,12 @@ short TrySimpleSet(short s, cstring *data)
   { i = chunk->len - chunk->buf[1] - 6;			// available size
     if (data->len <= i)					// if it will fit
     { if (data->len < record->len)			// if new record smaller
-      { blk[level]->mem->flags |= BLOCK_DIRTY;		// block needs tidy
+      { SHM_GET(blk[level]->mem_ref)->flags |= BLOCK_DIRTY;		// block needs tidy
       }
       record->len = data->len;				// copy length
       bcopy(data->buf, record->buf, data->len);		// and the data
-      if (blk[level]->dirty == (gbd *) 1)		// if reserved
-      { blk[level]->dirty = blk[level];			// point at self
+      if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)		// if reserved
+      { SHM_SET(blk[level]->dirty_ref, blk[level]);			// point at self
 	TXSET(blk[level]);
         Queit();					// que for write
       }
@@ -180,24 +180,24 @@ short Set_data(cstring *data, int has_wrlock)		// set a record
 
   trysimple = 0;
   if (bcmp("$GLOBAL\0", &db_var.name.var_cu[0], 8) == 0)// if ^$G
-  { systab->vol[volnum - 1]->last_blk_written[MV1_PID] = 0; // zot this
+  { SHM_GET(shm_vols[volnum - 1]->last_blk_written_ref)[MV1_PID] = 0; // zot this
   }
   else
-  { i = systab->vol[volnum - 1]->last_blk_written[MV1_PID];
+  { i = SHM_GET(shm_vols[volnum - 1]->last_blk_written_ref)[MV1_PID];
                                                         // get last written
     if ((0) &&                                          // used ?
-        ((((u_char *)systab->vol[volnum-1]->map)[i>>3]) &(1<<(i&7))))
+        ((((u_char *)SHM_GET(shm_vols[volnum-1]->map_ref))[i>>3]) &(1<<(i&7))))
 							// still allocated ?
-    { ATOMIC_INCREMENT(systab->vol[volnum-1]->stats.lastwttry); // count a try
-      gptr = systab->vol[volnum-1]->gbd_hash[GBD_BUCKET(i)];// get listhead
+    { ATOMIC_INCREMENT(shm_vols[volnum-1]->stats.lastwttry); // count a try
+      gptr = SHM_GET(shm_vols[volnum-1]->gbd_hash_ref[GBD_BUCKET(i)]);// get listhead
       while (gptr != NULL)				// for each in list
       { if (gptr->block != i)                           // not found
-        { gptr = gptr->next;                            // get next
+        { gptr = SHM_GET(gptr->next_ref);                            // get next
           continue;                                     //   and continue
         }
         if ((gptr->last_accessed <= (time_t) 0) ||  	// not available
-	    (gptr->mem->type != (db_var.uci + 64)) ||	// wrong uci/type or
-            (X_NE(gptr->mem->global, 
+	    (SHM_GET(gptr->mem_ref)->type != (db_var.uci + 64)) ||	// wrong uci/type or
+            (X_NE(SHM_GET(gptr->mem_ref)->global,
                               db_var.name.var_xu)))     // wrong global
         { break;					// exit the loop
 	}
@@ -215,12 +215,12 @@ short Set_data(cstring *data, int has_wrlock)		// set a record
              ((s == 0) ||                               //   and found it
                                                         // --- OR ---
               ((s == -ERRM7) &&				// not found
-               ((Index <= gptr->mem->last_idx) ||       //   insert
-                ((Index > gptr->mem->last_idx) &&       //   and append
-                 (gptr->mem->right_ptr == 0)))))))      //   has no right_ptr
+               ((Index <= SHM_GET(gptr->mem_ref)->last_idx) ||       //   insert
+                ((Index > SHM_GET(gptr->mem_ref)->last_idx) &&       //   and append
+                 (SHM_GET(gptr->mem_ref)->right_ptr == 0)))))))      //   has no right_ptr
 	{ trysimple = 1;
-          if ((systab->vol[volnum - 1]->vollab->journal_available) &&
-              (systab->vol[volnum - 1]->vollab->journal_requested) &&
+          if ((SHM_GET(shm_vols[volnum - 1]->vollab_ref)->journal_available) &&
+              (SHM_GET(shm_vols[volnum - 1]->vollab_ref)->journal_requested) &&
               (partab.jobtab->last_written_flags[volnum - 1] & GL_JOURNAL))
                                                         // if journaling
           { jrnrec jj;				        // jrn structure
@@ -234,18 +234,18 @@ short Set_data(cstring *data, int has_wrlock)		// set a record
 	     if (rc < 0) return rc;			// return if failed
              DoJournal(&jj, data);			// and do it
           }
-          if (blk[level]->dirty == NULL)                // not dirty?
+          if (SHM_GET(blk[level]->dirty_ref) == NULL)                // not dirty?
           { Reserve_GBD(blk[level]);                    //   reserve it
           }
           s = TrySimpleSet(s, data);                    // try a simple set
           if (s > 0)                                    // success ?
-          { ATOMIC_INCREMENT(systab->vol[volnum-1]->stats.lastwtok); // count it
+          { ATOMIC_INCREMENT(shm_vols[volnum-1]->stats.lastwtok); // count it
             blk[level]->last_accessed = MTIME(0);       // accessed
             REFD_MARK(blk[level]);
             return s;                                   //   done
           }
-          if (blk[level]->dirty == (gbd *) 1)           // release it
-          { blk[level]->dirty = NULL;
+          if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)           // release it
+          { SHM_SET(blk[level]->dirty_ref, NULL);
           }
           if ((s != -(ERRMLAST+ERRZ62)) && (s < 0))	// complain on error
           { return s;					//   except did not fit
@@ -256,7 +256,7 @@ short Set_data(cstring *data, int has_wrlock)		// set a record
 	break;					        // and exit loop
       }							// end while gptr
     }							// end last used stuff
-    systab->vol[volnum - 1]->last_blk_written[MV1_PID] = 0; // zot it
+    SHM_GET(shm_vols[volnum - 1]->last_blk_written_ref)[MV1_PID] = 0; // zot it
   }
 
   Ensure_GBDs(1);                                       // reserve GBDs w/ lock
@@ -269,8 +269,8 @@ short Set_data(cstring *data, int has_wrlock)		// set a record
     return s;						// return the error
   }
   if (0 == trysimple)                                   // when not tried a
-  { if ((systab->vol[volnum - 1]->vollab->journal_available) && // simple set
-        (systab->vol[volnum - 1]->vollab->journal_requested) && // not jrned yet
+  { if ((SHM_GET(shm_vols[volnum - 1]->vollab_ref)->journal_available) && // simple set
+        (SHM_GET(shm_vols[volnum - 1]->vollab_ref)->journal_requested) && // not jrned yet
         (partab.jobtab->last_block_flags[volnum - 1] & GL_JOURNAL)) // journaled
     { jrnrec jj;					// jrn structure
       jj.action = JRN_SET;				// doing set
@@ -291,13 +291,13 @@ short Set_data(cstring *data, int has_wrlock)		// set a record
     { return s;						// return error
     }
     Index = LOW_INDEX;					// first one
-    blk[level]->mem->type = db_var.uci + 64;		// data block
-    blk[level]->mem->last_idx = Index;			// first Index
-    blk[level]->mem->last_free
-      = (systab->vol[volnum-1]->vollab->block_size >> 2) - 3; // use 2 words
+    SHM_GET(blk[level]->mem_ref)->type = db_var.uci + 64;		// data block
+    SHM_GET(blk[level]->mem_ref)->last_idx = Index;			// first Index
+    SHM_GET(blk[level]->mem_ref)->last_free
+      = (SHM_GET(shm_vols[volnum-1]->vollab_ref)->block_size >> 2) - 3; // use 2 words
     bcopy(&db_var.name.var_cu[0],                       // name
-      &blk[level]->mem->global, MAX_NAME_BYTES);
-    idx[Index] = blk[level]->mem->last_free + 1;	// the data
+      &SHM_GET(blk[level]->mem_ref)->global, MAX_NAME_BYTES);
+    idx[Index] = SHM_GET(blk[level]->mem_ref)->last_free + 1;	// the data
     chunk = (cstring *) &iidx[idx[Index]];		// point at it
     chunk->len = 8;					// used two words
     chunk->buf[0] = 0;					// ccc
@@ -330,25 +330,25 @@ short Set_data(cstring *data, int has_wrlock)		// set a record
       Free_block(volnum-1, blk[level]->block);		// give block back
       Free_GBD(volnum-1, blk[level]);			// free gbd
       level--;						// back at the dir
-      if (blk[level]->dirty == (gbd *) 1)		// if reserved
-      { blk[level]->dirty = NULL;			// clear it
+      if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)		// if reserved
+      { SHM_SET(blk[level]->dirty_ref, NULL);			// clear it
       }
       return s;						// return the error
     }
 
-    if (blk[level]->dirty == (gbd *) 1)			// if reserved
-    { blk[level]->dirty = blk[level];			// terminate list
+    if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)			// if reserved
+    { SHM_SET(blk[level]->dirty_ref, blk[level]);			// terminate list
       TXSET(blk[level]);
-      blk[level + 1]->dirty = blk[level];		// point new here
+      SHM_SET(blk[level + 1]->dirty_ref, blk[level]);		// point new here
       TXSET(blk[level + 1]);
     }
     else
-    { blk[level + 1]->dirty = blk[level + 1];		// point new at self
+    { SHM_SET(blk[level + 1]->dirty_ref, blk[level + 1]);		// point new at self
       TXSET(blk[level + 1]);
     }
     level++;						// back to new block
-    idx = (u_short *) blk[level]->mem;			// point at the block
-    iidx = (int *) blk[level]->mem;			// point at the block
+    idx = (u_short *) SHM_GET(blk[level]->mem_ref);			// point at the block
+    iidx = (int *) SHM_GET(blk[level]->mem_ref);			// point at the block
     Index = LOW_INDEX;					// start at the start
     Queit();						// que for write
     s = -ERRM7;						// new node undefined
@@ -357,12 +357,12 @@ short Set_data(cstring *data, int has_wrlock)		// set a record
   if (db_var.slen == 0)					// changing top node?
   { if ((partab.jobtab->last_block_flags[volnum - 1] & GL_TOP_DEFINED) == 0)
     { if (blk[0] == NULL)				// was it a trylast?
-      { if (blk[level]->dirty == (gbd *) 1)		// if we reserved it
-        { blk[level]->dirty = NULL;			// clear that
+      { if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)		// if we reserved it
+        { SHM_SET(blk[level]->dirty_ref, NULL);			// clear that
         }
         blk[level] = NULL;				// clear that
         level = 0;					// reset level
-        systab->vol[volnum - 1]->last_blk_used[MV1_PID] = 0; // clear last
+        SHM_GET(shm_vols[volnum - 1]->last_blk_used_ref)[MV1_PID] = 0; // clear last
         s = Get_data(0);				// try to find that
       }
       this_level = level;				// save level
@@ -383,8 +383,8 @@ short Set_data(cstring *data, int has_wrlock)		// set a record
       }
       Allign_record();					// allign to 4 byte
       ((u_int *) record)[1] |= GL_TOP_DEFINED;		// mark defined
-      if (blk[level]->dirty == (gbd *) 1)		// if reserved
-      { blk[level]->dirty = blk[level];			// point at self
+      if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)		// if reserved
+      { SHM_SET(blk[level]->dirty_ref, blk[level]);			// point at self
 	TXSET(blk[level]);
 	Queit();					// que for write
       }
@@ -393,8 +393,8 @@ short Set_data(cstring *data, int has_wrlock)		// set a record
       level = this_level;				// restore level
     }
     s = 0;						// actually a modify
-    idx = (u_short *) blk[level]->mem;			// point at the block
-    iidx = (int *) blk[level]->mem;			// point at the block
+    idx = (u_short *) SHM_GET(blk[level]->mem_ref);			// point at the block
+    iidx = (int *) SHM_GET(blk[level]->mem_ref);			// point at the block
     Index = LOW_INDEX;
     chunk = (cstring *) &iidx[idx[Index]];		// point at the chunk
     record = (cstring *) &chunk->buf[chunk->buf[1]+2];	// point at the dbc
@@ -410,15 +410,15 @@ short Set_data(cstring *data, int has_wrlock)		// set a record
     { if (s < 0)
       { return s;				        // exit on error
       }
-      if (blk[level]->dirty == (gbd *) 1)		// if reserved
-      { blk[level]->dirty = blk[level];			// point at self
+      if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)		// if reserved
+      { SHM_SET(blk[level]->dirty_ref, blk[level]);			// point at self
 	TXSET(blk[level]);
 	Queit();					// que for write
       }
 
       partab.jobtab->last_written_flags[volnum - 1] =   // remember flags
               partab.jobtab->last_block_flags[volnum - 1];
-      systab->vol[volnum - 1]->last_blk_written[MV1_PID] =
+      SHM_GET(shm_vols[volnum - 1]->last_blk_written_ref)[MV1_PID] =
               blk[level]->block;                        //   and block
 
       level--;						// point up a level
@@ -431,19 +431,19 @@ short Set_data(cstring *data, int has_wrlock)		// set a record
   { i = chunk->len - chunk->buf[1] - 6;			// available size
     if (data->len <= i)		                        // if it will fit
     { if (data->len < record->len)			// if new record smaller
-      { blk[level]->mem->flags |= BLOCK_DIRTY;		// block needs tidy
+      { SHM_GET(blk[level]->mem_ref)->flags |= BLOCK_DIRTY;		// block needs tidy
       }
       record->len = data->len;				// copy length
       bcopy(data->buf, record->buf, data->len);		// and the data
-      if (blk[level]->dirty == (gbd *) 1)		// if reserved
-      { blk[level]->dirty = blk[level];			// point at self
+      if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)		// if reserved
+      { SHM_SET(blk[level]->dirty_ref, blk[level]);			// point at self
 	TXSET(blk[level]);
         Queit();					// que for write
       }
 
       partab.jobtab->last_written_flags[volnum - 1] =   // remember flags
               partab.jobtab->last_block_flags[volnum - 1];
-      systab->vol[volnum - 1]->last_blk_written[MV1_PID] =
+      SHM_GET(shm_vols[volnum - 1]->last_blk_written_ref)[MV1_PID] =
               blk[level]->block;                        //   and block
 
       level--;						// point up a level
@@ -453,12 +453,12 @@ short Set_data(cstring *data, int has_wrlock)		// set a record
 
     if (Index == LOW_INDEX)				// if it's 1st node
     { if (blk[0] == NULL)				// was it a trylast?
-      { if (blk[level]->dirty == (gbd *) 1)		// if we reserved it
-        { blk[level]->dirty = NULL;			// clear that
+      { if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)		// if we reserved it
+        { SHM_SET(blk[level]->dirty_ref, NULL);			// clear that
         }
         blk[level] = NULL;				// clear that
         level = 0;					// reset level
-        systab->vol[volnum - 1]->last_blk_used[MV1_PID] = 0; // clear last
+        SHM_GET(shm_vols[volnum - 1]->last_blk_used_ref)[MV1_PID] = 0; // clear last
         s = Get_data(0);				// try to find that
         if (s < 0)					// if error
         { return -(ERRMLAST+ERRZ61);			// database stuffed
@@ -469,8 +469,8 @@ short Set_data(cstring *data, int has_wrlock)		// set a record
     record->len = NODE_UNDEFINED;			// zot current data
     Tidy_block();					// tidy it
     s = Insert(&db_var.slen, data);			// try it
-    if (blk[level]->dirty == (gbd *) 1)			// if reserved
-    { blk[level]->dirty = blk[level];			// point at self
+    if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)			// if reserved
+    { SHM_SET(blk[level]->dirty_ref, blk[level]);			// point at self
       TXSET(blk[level]);
       Queit();						// que for write
     }
@@ -482,12 +482,12 @@ short Set_data(cstring *data, int has_wrlock)		// set a record
   }			// end simple replace (original node missing)
 
   if (blk[0] == NULL)					// was it a trylast?
-  { if (blk[level]->dirty == (gbd *) 1)			// if we reserved it
-    { blk[level]->dirty = NULL;				// clear that
+  { if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)			// if we reserved it
+    { SHM_SET(blk[level]->dirty_ref, NULL);				// clear that
     }
     blk[level] = NULL;					// clear that
     level = 0;						// reset level
-    systab->vol[volnum - 1]->last_blk_used[MV1_PID] = 0;// clear last
+    SHM_GET(shm_vols[volnum - 1]->last_blk_used_ref)[MV1_PID] = 0;// clear last
     s = Get_data(0);					// try to find that
     if (s != -ERRM7)					// must be undefined
     { return -(ERRMLAST+ERRZ61);			// database stuffed
@@ -511,7 +511,7 @@ short Set_data(cstring *data, int has_wrlock)		// set a record
   fk[0] = 0;						// clear for now
   ts = 0;						// trail size zot
   trailings = Index;					// for ron
-  if (trailings <= blk[level]->mem->last_idx)		// if any point
+  if (trailings <= SHM_GET(blk[level]->mem_ref)->last_idx)		// if any point
   { 
 #if 0
 #ifdef MV1_CCC
@@ -523,7 +523,7 @@ short Set_data(cstring *data, int has_wrlock)		// set a record
     i = Index;						// start here
     chunk = (cstring *) &iidx[idx[i]];			// point at first chunk
     ts = chunk->buf[0] + 2;				// get ccc plus a bit
-    while (i <= blk[level]->mem->last_idx)		// loop thru trailings
+    while (i <= SHM_GET(blk[level]->mem_ref)->last_idx)		// loop thru trailings
     { chunk = (cstring *) &iidx[idx[i]];		// point at chunk
       ts += (chunk->len + 2);				// add the chunk + idx
       i++;						// increment idx
@@ -534,30 +534,30 @@ short Set_data(cstring *data, int has_wrlock)		// set a record
   blk[level] = NULL;					// and zot it
   rls = 0;						// no rl yet
 
-  i = cblk[0]->mem->right_ptr;				// get RL
+  i = SHM_GET(cblk[0]->mem_ref)->right_ptr;				// get RL
   if (i)						// if there is one
   { s = Get_block(i);					// get it
     if (s < 0)
     { return s;
     }
     cblk[3] = blk[level];				// remember RL here
-    if (blk[level]->mem->flags & BLOCK_DIRTY)		// check state
+    if (SHM_GET(blk[level]->mem_ref)->flags & BLOCK_DIRTY)		// check state
     { Tidy_block();					// ensure tidy
     }
-    rls = (blk[level]->mem->last_free*2 + 1 - blk[level]->mem->last_idx)*2;
+    rls = (SHM_GET(blk[level]->mem_ref)->last_free*2 + 1 - SHM_GET(blk[level]->mem_ref)->last_idx)*2;
   }
 
   this_level = level;					// save level
   if ((ts < rls) && (ts))				// if trailings -> RL
   { Un_key();						// un key RL
     Get_GBD();						// get another
-    bzero(blk[level]->mem, systab->vol[volnum-1]->vollab->block_size); // zot
-    blk[level]->mem->type = cblk[3]->mem->type;		// copy type
-    blk[level]->mem->right_ptr = cblk[3]->mem->right_ptr; // copy RL
-    blk[level]->mem->global = cblk[3]->mem->global;	// copy global name
-    blk[level]->mem->last_idx = LOW_INDEX-1;		// unused block
-    blk[level]->mem->last_free
-      = (systab->vol[volnum-1]->vollab->block_size >> 2) - 1; // set this up
+    bzero(SHM_GET(blk[level]->mem_ref), SHM_GET(shm_vols[volnum-1]->vollab_ref)->block_size); // zot
+    SHM_GET(blk[level]->mem_ref)->type = SHM_GET(cblk[3]->mem_ref)->type;		// copy type
+    SHM_GET(blk[level]->mem_ref)->right_ptr = SHM_GET(cblk[3]->mem_ref)->right_ptr; // copy RL
+    SHM_GET(blk[level]->mem_ref)->global = SHM_GET(cblk[3]->mem_ref)->global;	// copy global name
+    SHM_GET(blk[level]->mem_ref)->last_idx = LOW_INDEX-1;		// unused block
+    SHM_GET(blk[level]->mem_ref)->last_free
+      = (SHM_GET(shm_vols[volnum-1]->vollab_ref)->block_size >> 2) - 1; // set this up
     keybuf[0] = 0;					// clear this
 
     if (((ts + rs) < rls) && (trailings != LOW_INDEX))	// if new record fits
@@ -571,16 +571,16 @@ short Set_data(cstring *data, int has_wrlock)		// set a record
     Copy_data(cblk[0], trailings);			// copy trailings
     Copy_data(cblk[3], LOW_INDEX);			// and old RL
 
-    btmp = blk[level]->mem;				// save this
-    blk[level]->mem = cblk[3]->mem;			// copy in this
-    cblk[3]->mem = btmp;				// end swap 'mem'
+    btmp = SHM_GET(blk[level]->mem_ref);				// save this
+    SHM_SET(blk[level]->mem_ref, SHM_GET(cblk[3]->mem_ref));			// copy in this
+    SHM_SET(cblk[3]->mem_ref, btmp);				// end swap 'mem'
     Free_GBD(volnum-1, blk[level]);			// give it back
 
     blk[level] = cblk[0];				// orig blk again
-    idx = (u_short *) blk[level]->mem;			// point at it
-    iidx = (int *) blk[level]->mem;			// point at it
+    idx = (u_short *) SHM_GET(blk[level]->mem_ref);			// point at it
+    iidx = (int *) SHM_GET(blk[level]->mem_ref);			// point at it
     if (ts)
-    { for (i = trailings; i <= blk[level]->mem->last_idx; i++)
+    { for (i = trailings; i <= SHM_GET(blk[level]->mem_ref)->last_idx; i++)
       { chunk = (cstring *) &iidx[idx[i]];		// point at the chunk
         record = (cstring *) &chunk->buf[chunk->buf[1]+2]; // point at the dbc
         record->len = NODE_UNDEFINED;			// junk it
@@ -607,15 +607,15 @@ short Set_data(cstring *data, int has_wrlock)		// set a record
     { mv1_panic("Set_data: Failed to get new block for insert");
     }
     
-    blk[level]->mem->type = cblk[0]->mem->type;		// copy type
-    blk[level]->mem->right_ptr = cblk[0]->mem->right_ptr; // copy RL
-    blk[level]->mem->global = cblk[0]->mem->global;	// copy global name
-    blk[level]->mem->last_idx = LOW_INDEX - 1;		// unused block
-    blk[level]->mem->last_free
-    = (systab->vol[volnum-1]->vollab->block_size >> 2) - 1; // set this up
+    SHM_GET(blk[level]->mem_ref)->type = SHM_GET(cblk[0]->mem_ref)->type;		// copy type
+    SHM_GET(blk[level]->mem_ref)->right_ptr = SHM_GET(cblk[0]->mem_ref)->right_ptr; // copy RL
+    SHM_GET(blk[level]->mem_ref)->global = SHM_GET(cblk[0]->mem_ref)->global;	// copy global name
+    SHM_GET(blk[level]->mem_ref)->last_idx = LOW_INDEX - 1;		// unused block
+    SHM_GET(blk[level]->mem_ref)->last_free
+    = (SHM_GET(shm_vols[volnum-1]->vollab_ref)->block_size >> 2) - 1; // set this up
     keybuf[0] = 0;					// clear this
 
-    cblk[0]->mem->right_ptr = blk[level]->block;	// point at it
+    SHM_GET(cblk[0]->mem_ref)->right_ptr = blk[level]->block;	// point at it
     s = Insert(&db_var.slen, data);			// insert it
     if (s < 0)						// failed ?
     { mv1_panic("Set_data: Insert in new block (insert) failed");
@@ -632,8 +632,8 @@ short Set_data(cstring *data, int has_wrlock)		// set a record
     }
   }
   else if (cblk[3] != NULL)				// if RL allocated
-  { if (cblk[3]->dirty == (gbd *) 1)			// if reserved
-    { cblk[3]->dirty = NULL;				// clear it
+  { if (SHM_GET(cblk[3]->dirty_ref) == (gbd *) 1)			// if reserved
+    { SHM_SET(cblk[3]->dirty_ref, NULL);				// clear it
     }
     cblk[3] = NULL;					// flag not used
   }
@@ -643,21 +643,21 @@ short Set_data(cstring *data, int has_wrlock)		// set a record
   { mv1_panic("Set_data: Failed to get new block for trailings");
   }
     
-  blk[level]->mem->type = cblk[0]->mem->type;		// copy type
-  blk[level]->mem->right_ptr = cblk[0]->mem->right_ptr; // copy RL
-  blk[level]->mem->global = cblk[0]->mem->global;	// copy global name
-  blk[level]->mem->last_idx = LOW_INDEX - 1;		// unused block
-  blk[level]->mem->last_free
-    = (systab->vol[volnum-1]->vollab->block_size >> 2) - 1; // set this up
+  SHM_GET(blk[level]->mem_ref)->type = SHM_GET(cblk[0]->mem_ref)->type;		// copy type
+  SHM_GET(blk[level]->mem_ref)->right_ptr = SHM_GET(cblk[0]->mem_ref)->right_ptr; // copy RL
+  SHM_GET(blk[level]->mem_ref)->global = SHM_GET(cblk[0]->mem_ref)->global;	// copy global name
+  SHM_GET(blk[level]->mem_ref)->last_idx = LOW_INDEX - 1;		// unused block
+  SHM_GET(blk[level]->mem_ref)->last_free
+    = (SHM_GET(shm_vols[volnum-1]->vollab_ref)->block_size >> 2) - 1; // set this up
   keybuf[0] = 0;					// clear this
 
-  cblk[0]->mem->right_ptr = blk[level]->block;		// point at it
+  SHM_GET(cblk[0]->mem_ref)->right_ptr = blk[level]->block;		// point at it
   Copy_data(cblk[0], trailings);			// copy trailings
   cblk[2] = blk[level];					// save this one
   blk[level] = cblk[0];					// orig blk again
-  idx = (u_short *) blk[level]->mem;			// point at it
-  iidx = (int *) blk[level]->mem;			// point at it
-  for (i = trailings; i <= blk[level]->mem->last_idx; i++)
+  idx = (u_short *) SHM_GET(blk[level]->mem_ref);			// point at it
+  iidx = (int *) SHM_GET(blk[level]->mem_ref);			// point at it
+  for (i = trailings; i <= SHM_GET(blk[level]->mem_ref)->last_idx; i++)
   { chunk = (cstring *) &iidx[idx[i]];			// point at the chunk
     record = (cstring *) &chunk->buf[chunk->buf[1]+2]; // point at the dbc
     record->len = NODE_UNDEFINED;			// junk it
@@ -688,15 +688,15 @@ short Set_data(cstring *data, int has_wrlock)		// set a record
   if (s < 0)						// if failed
   { mv1_panic("Set_data: Failed to get new block for insert");
   }
-  blk[level]->mem->type = cblk[0]->mem->type;		// copy type
-  blk[level]->mem->right_ptr = cblk[0]->mem->right_ptr; // copy RL
-  blk[level]->mem->global = cblk[0]->mem->global;	// copy global name
-  blk[level]->mem->last_idx = LOW_INDEX - 1;		// unused block
-  blk[level]->mem->last_free
-    = (systab->vol[volnum-1]->vollab->block_size >> 2) - 1; // set this up
+  SHM_GET(blk[level]->mem_ref)->type = SHM_GET(cblk[0]->mem_ref)->type;		// copy type
+  SHM_GET(blk[level]->mem_ref)->right_ptr = SHM_GET(cblk[0]->mem_ref)->right_ptr; // copy RL
+  SHM_GET(blk[level]->mem_ref)->global = SHM_GET(cblk[0]->mem_ref)->global;	// copy global name
+  SHM_GET(blk[level]->mem_ref)->last_idx = LOW_INDEX - 1;		// unused block
+  SHM_GET(blk[level]->mem_ref)->last_free
+    = (SHM_GET(shm_vols[volnum-1]->vollab_ref)->block_size >> 2) - 1; // set this up
   keybuf[0] = 0;					// clear this
 
-  cblk[0]->mem->right_ptr = blk[level]->block;		// point at it
+  SHM_GET(cblk[0]->mem_ref)->right_ptr = blk[level]->block;		// point at it
   cblk[1] = blk[level];					// remember it
   s = Insert(&db_var.slen, data);			// insert it
   if (s < 0)						// failed?
@@ -708,32 +708,32 @@ fix_keys:
   blk[level] = NULL;					// clear this
   for (i = level - 1; i >= 0; i--)			// scan ptr blks
   { 
-    if (blk[i]->dirty == (gbd *) 2)			// if changed
+    if (SHM_GET(blk[i]->dirty_ref) == (gbd *) 2)			// if changed
     { if (blk[level] == NULL)				// list empty
-      { blk[i]->dirty = blk[i];				// point at self
+      { SHM_SET(blk[i]->dirty_ref, blk[i]);				// point at self
 	TXSET(blk[i]);
       }
       else
-      { blk[i]->dirty = blk[level];			// else point at prev
+      { SHM_SET(blk[i]->dirty_ref, blk[level]);			// else point at prev
 	TXSET(blk[i]);
       }
       blk[level] = blk[i];				// remember this one
     }
-    else if (blk[i]->dirty == (gbd *) 1)		// if reserved
-    { blk[i]->dirty = NULL;				// clear it
+    else if (SHM_GET(blk[i]->dirty_ref) == (gbd *) 1)		// if reserved
+    { SHM_SET(blk[i]->dirty_ref, NULL);				// clear it
     }
   }
   for (i = 0; i < 4; i++)				// scan cblk[]
   { if (cblk[i] == NULL)				// if empty
     { continue;						// ignore it
     }
-    if (cblk[i]->dirty == (gbd *) 1)			// not queued
+    if (SHM_GET(cblk[i]->dirty_ref) == (gbd *) 1)			// not queued
     { if (blk[level] == NULL)				// list empty
-      { cblk[i]->dirty = cblk[i];			// point at self
+      { SHM_SET(cblk[i]->dirty_ref, cblk[i]);			// point at self
 	TXSET(cblk[i]);
       }
       else
-      { cblk[i]->dirty = blk[level];			// else point at prev
+      { SHM_SET(cblk[i]->dirty_ref, blk[level]);			// else point at prev
 	TXSET(cblk[i]);
       }
       blk[level] = cblk[i];				// remember this one

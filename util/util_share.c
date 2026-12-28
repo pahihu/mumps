@@ -50,6 +50,7 @@
 #include "error.h"                              // standard includes
 #include "proto.h"                              // standard includes
 #include "database.h"                           // for MTIME()
+#include "compile.h"
 #include "rwlock.h"                             // for SemLock()/SemUnlock()
 
 #ifdef __APPLE__
@@ -109,9 +110,33 @@ void UTIL_assert(int cond, const char *expr,
   }
 }
 
-//****************************************************************************
-//**  Function: UTIL_Share - attach shared memory section        ***
-//**  returns addr (or NULL on error)                            ***
+// Shared-memory ABI signature (not an on-disk format version).
+uint32_t UTIL_ShmABI(void)
+{ // Reject mixed pointer sizes, structure layouts and semaphore backends.
+  const size_t layout[] = { sizeof(void *), sizeof(systab_struct),
+    sizeof(jobtab_t), sizeof(vol_def), sizeof(gbd), sizeof(locktab),
+    sizeof(rbd), MAX_VOL, MAX_JOB, SEM_MAX,
+#ifdef MV1_SHSEM
+    1,
+#ifdef MV1_CKIT
+    2,
+#elif defined(MV1_SRWLOCK)
+    3,
+#else
+    4,
+#endif
+#else
+    0,
+#endif
+  };
+  uint32_t hash = 2166136261U;
+  size_t i;
+  for (i = 0; i < sizeof(layout)/sizeof(layout[0]); i++)
+    hash = (hash ^ (uint32_t)layout[i]) * 16777619U;
+  return hash;
+}
+
+// Attach shared memory, returning zero or an errno value.
 int UTIL_Share(const char *dbf)                 // pointer to dbfile name
 { key_t shar_mem_key;                           // memory "key"
   int shar_mem_id;                              // memory id
@@ -122,27 +147,32 @@ int UTIL_Share(const char *dbf)                 // pointer to dbfile name
   if (shar_mem_key == -1) return (errno);       // die on error
   shar_mem_id = shmget(shar_mem_key, 0, 0);     // attach to existing share
   if (shar_mem_id == -1) return (errno);        // die on error
-  sad = shmat(shar_mem_id, UTIL_ShmAt(), 0);    // map it
-  if (sad == (void *)-1) 	                // die on error
-  { i = errno;
-    fprintf(stderr, "Unable to attach to systab correctly (%s)\n",// give error
-        strerror(i));
-    return(i);                                  // and return with error
+  struct shmid_ds info;
+  if (shmctl(shar_mem_id, IPC_STAT, &info) < 0) return errno;
+  if (info.shm_segsz < sizeof(*sad)) return EINVAL;
+  sad = UTIL_MapShare(shar_mem_id);
+  if (sad == (void *)-1) return errno;
+  if (__atomic_load_n(&sad->shm_magic, __ATOMIC_ACQUIRE) != SHM_MAGIC ||
+      sad->shm_abi != UTIL_ShmABI() ||
+      sad->vol_offset < sizeof(*sad) ||
+      sad->vol_offset > info.shm_segsz ||
+      info.shm_segsz - sad->vol_offset < MAX_VOL * sizeof(vol_def) ||
+      sad->maxjob < 1 || sad->maxjob > MAX_JOB ||
+      (sad->vol_offset - sizeof(*sad)) / sizeof(jobtab_t) < (size_t)sad->maxjob)
+  { fprintf(stderr, "Incompatible or uninitialized MUMPS shared memory; restart the environment.\n");
+    shmdt(sad);
+    return EINVAL;
   }
-  systab = (systab_struct *) sad->address;  	// get required address
-  if ( sad != systab)				// if not in correct place
-  { i = shmdt( sad );				// unmap it
-    sad = shmat(shar_mem_id, (void *) systab, 0); // try again
-    if ( systab != sad)
-    { i = errno;                                // save error
-      fprintf(stderr, "Unable to attach to systab at %lX (%s)\n",
-        (u_long) systab,                        // expected systab addr
-        strerror(i));                           // current error
-      return(EADDRNOTAVAIL);			// die on error
-    }
+  sem_id = semget(shar_mem_key, 0, 0);
+  if (sem_id < 0 || sem_id != sad->sem_id)
+  { i = sem_id < 0 ? errno : EINVAL;
+    shmdt(sad);
+    return i;
   }
-  sem_id = semget(shar_mem_key, 0, 0);		// attach to semaphores
-  if (sem_id < 0) return (errno);		// die on error
+  systab = sad;
+  shm_jobs = (jobtab_t *)((char *)sad + sizeof(*sad));
+  for (i = 0; i < MAX_VOL; i++)
+    shm_vols[i] = (vol_def *)((char *)sad + sad->vol_offset) + i;
   return(0);                                    // return 0 for OK
 }
 
@@ -233,7 +263,7 @@ short SemOpEx(int sem_num, int numb,
 
   ASSERT((volnum > -1) && (volnum < MAX_VOL+1));// valid volume
   if (volnum)
-  { ASSERT(NULL != systab->vol[volnum-1]->vollab);   // volume mounted
+  { ASSERT(NULL != SHM_GET(shm_vols[volnum-1]->vollab_ref));   // volume mounted
   }
   // fprintf(stderr,"%s:%d @%d=%d/%d curr=%d\r\n",file,line,volnum,sem_num,numb,curr_sem[sem_num][volnum]);
 
@@ -323,25 +353,23 @@ u_int semslot(int pass)
   if (partab.jobtab)
     slot += partab.jobtab->pid + partab.jobtab->commands +
             partab.jobtab->grefs;
-  stats = &systab->vol[0]->stats;
+  stats = &shm_vols[0]->stats;
   slot += stats->dbget + stats->dbset + stats->dbkil + 
           stats->dbdat + stats->dbord + stats->dbqry;
   return slot ^ (u_int) pass;
 }
 
-//****************************************************************************
-//**  Function: UTIL_ShmAt     - returns SHMAT_SEED              ***
-//**  returns pointer (or NULL on error)                         ***
-void* UTIL_ShmAt(void)
-{ char *var;
-  void *ptr;
-
-  var = getenv("MV2_SHMAT");                    // try environment variable
-  if (NULL == var)                              // if not found,
-    return SHMAT_SEED;                          //   return compiled default
-  if (1 == sscanf(var, "%p", &ptr))             // try to conver to ptr
-    return ptr;                                 //   if succeeded, return value
-  return SHMAT_SEED;                            // return compiled default
+// Optional per-process hint; a collision is not fatal and the kernel can
+// choose any available address. Accept the older spelling as well.
+void *UTIL_MapShare(int id)
+{ const char *var = getenv("MV2_SHMAT");
+  void *hint = NULL, *mapped;
+  if (!var) var = getenv("MV1_SHMAT");
+  if (var && sscanf(var, "%p", &hint) == 1 && hint)
+  { mapped = shmat(id, hint, 0);
+    if (mapped != (void *)-1) return mapped;
+  }
+  return shmat(id, NULL, 0);
 }
 
 /* vim:set ts=8 sw=8 et: */

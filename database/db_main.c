@@ -227,7 +227,7 @@ short Copy2local(mvar *var, char *rtn)
   if (db_var.volset > MAX_VOL)				// within limits?
   { return (-ERRM26);					// no - error
   }
-  if (systab->vol[db_var.volset-1]->vollab == NULL)	// is it mounted?
+  if (SHM_GET(shm_vols[db_var.volset-1]->vollab_ref) == NULL)	// is it mounted?
   { return (-ERRM26);					// no - error
   }
   if (db_var.uci == 0)					// uci specified?
@@ -254,7 +254,7 @@ short Copy2local(mvar *var, char *rtn)
       return i;                                         //   done
   }							// end trantab lookup
 
-  if (systab->vol[db_var.volset-1]->vollab->
+  if (SHM_GET(shm_vols[db_var.volset-1]->vollab_ref)->
       uci[db_var.uci-1].name.var_cu[0] == '\0')		// does uci exits?
   { return (-ERRM26);					// no - error
   }
@@ -266,7 +266,7 @@ short Copy2local(mvar *var, char *rtn)
   ASSERT(0 < volnum);
   ASSERT(volnum <= MAX_VOL);
 
-  if (systab->vol[volnum - 1]->flags & VOL_PROTECT)	// protected ?
+  if (shm_vols[volnum - 1]->flags & VOL_PROTECT)	// protected ?
   { return -(ERRZ92 + ERRMLAST);			//   exit on error
   }
 
@@ -317,8 +317,8 @@ short DB_GetEx(mvar *var, 				// get global data
     //
     return ROU_Process("GET", s, var, buf, -1);
   }
-  ATOMIC_INCREMENT(systab->vol[volnum-1]->stats.dbget); // update stats
-  if (systab->vol[volnum - 1]->local_name[0])		// remote VOL ?
+  ATOMIC_INCREMENT(shm_vols[volnum-1]->stats.dbget); // update stats
+  if (shm_vols[volnum - 1]->local_name[0])		// remote VOL ?
   { return DGP_Get(volnum - 1, &db_var, buf);
   }
 
@@ -379,7 +379,7 @@ int DB_SetLong(mvar *var, int len, u_char *data)
 
   var_nsubs = var->nsubs;                               // save nsubs, slen
   var_slen  = var->slen;
-  chunk_size = (systab->vol[volnum-1]->vollab->block_size * 9) / 10;
+  chunk_size = (SHM_GET(shm_vols[volnum-1]->vollab_ref)->block_size * 9) / 10;
                                                         // 90% of block size
 
   if (len < chunk_size)                                 // if data fits
@@ -544,7 +544,7 @@ short DB_SetEx(mvar *var, cstring *data, int has_wrlock)// set global data
       return s;						// exit on error
     }
 
-    if (systab->vol[volnum - 1]->flags & VOL_RDONLY)	// read-only ?
+    if (shm_vols[volnum - 1]->flags & VOL_RDONLY)	// read-only ?
     { return -(ERRZ93 + ERRMLAST);			//   exit on error
     }
 
@@ -552,20 +552,20 @@ short DB_SetEx(mvar *var, cstring *data, int has_wrlock)// set global data
     { s--;                                              // point at trantab ent
       return ROU_Process("SET", s, var, &data->buf[0], data->len);
     }
-    if (systab->vol[volnum - 1]->local_name[0])		// remote VOL ?
-    { ATOMIC_INCREMENT(systab->vol[volnum-1]->stats.dbset); // update stats
+    if (shm_vols[volnum - 1]->local_name[0])		// remote VOL ?
+    { ATOMIC_INCREMENT(shm_vols[volnum-1]->stats.dbset); // update stats
       return DGP_Set(volnum - 1, &db_var, data);
     }
   }
   i = 4 + db_var.slen + 2 + data->len;			// space reqd
   i = ((i + 3) >> 2) << 2;				// round it up
   i += 4;						// add Index
-  if (i > (systab->vol[volnum-1]->vollab->block_size - BLK_HDR_SIZE)) // if too big
+  if (i > (SHM_GET(shm_vols[volnum-1]->vollab_ref)->block_size - BLK_HDR_SIZE)) // if too big
   { if (curr_lock) SemOp( SEM_GLOBAL, -curr_lock);
     return -ERRM75;					// return an error
   }
   writing = 1;						// say we are writing
-  ATOMIC_INCREMENT(systab->vol[volnum-1]->stats.dbset); // update stats
+  ATOMIC_INCREMENT(shm_vols[volnum-1]->stats.dbset); // update stats
   if (!has_wrlock)                                      // has no WRITE lock ?
   { while (!curr_lock && systab->delaywt)                               //   or delay WRITEs
     { i = Sleep(5);					// wait a bit
@@ -576,9 +576,9 @@ short DB_SetEx(mvar *var, cstring *data, int has_wrlock)// set global data
     }							
   }                                                     // end writelock check
 
-  i = systab->vol[volnum-1]->vollab->max_block >> 3;	// last map byte
+  i = SHM_GET(shm_vols[volnum-1]->vollab_ref)->max_block >> 3;	// last map byte
   while (i)						// check from the end
-  { if ((((u_char *) systab->vol[volnum - 1]->map)[i--]) == 0)
+  { if ((((u_char *) SHM_GET(shm_vols[volnum - 1]->map_ref))[i--]) == 0)
     { break;						// OK if byte is free
     }
   }
@@ -625,8 +625,8 @@ short DB_DataEx(mvar *var, u_char *buf, cstring *dat)   // get $DATA()
   { s--;                                                // point at trantab ent
     return ROU_Process("DATA", s, var, buf, -1);
   }
-  ATOMIC_INCREMENT(systab->vol[volnum-1]->stats.dbdat); // update stats
-  if (systab->vol[volnum-1]->local_name[0])		// remote VOL ?
+  ATOMIC_INCREMENT(shm_vols[volnum-1]->stats.dbdat); // update stats
+  if (shm_vols[volnum-1]->local_name[0])		// remote VOL ?
   { return DGP_Data(volnum-1, &db_var, buf, dat);
   }
   // fprintf(stderr,"--- S:Get_data\r\n"); fflush(stderr);
@@ -657,7 +657,7 @@ restart:
   if ((!db_var.slen) && (!i))				// pointing at 1st
   { Index++;
   }
-  if ((i) || (Index > blk[level]->mem->last_idx))	// found or passed end
+  if ((i) || (Index > SHM_GET(blk[level]->mem_ref)->last_idx))	// found or passed end
   { s = Locate_next(keybuf);				// get next record
     if (s == DB_RESTART)
     { s = DB_RestartRead();
@@ -722,7 +722,7 @@ short DB_KillEx(mvar *var, int what)                   	// remove sub-tree
   { return s;						// exit on error
   }
 
-  if (systab->vol[volnum - 1]->flags & VOL_RDONLY)	// read-only ?
+  if (shm_vols[volnum - 1]->flags & VOL_RDONLY)	// read-only ?
   { return -(ERRZ93 + ERRMLAST);			//   exit on error
   }
 
@@ -731,8 +731,8 @@ short DB_KillEx(mvar *var, int what)                   	// remove sub-tree
     sprintf((char *) &buf[0], "%d", what);
     return ROU_Process("KILL", s, var, &buf[0], strlen((char *) buf));
   }
-  if (systab->vol[volnum - 1]->local_name[0])		// remote VOL ?
-  { ATOMIC_INCREMENT(systab->vol[volnum-1]->stats.dbkil); // update stats
+  if (shm_vols[volnum - 1]->local_name[0])		// remote VOL ?
+  { ATOMIC_INCREMENT(shm_vols[volnum-1]->stats.dbkil); // update stats
     return DGP_Kill(volnum - 1, &db_var, what);
   }
    
@@ -746,7 +746,7 @@ short DB_KillEx(mvar *var, int what)                   	// remove sub-tree
 #ifdef MV1_CACHE_DEBUG
   fprintf(stderr,"--- S:Get_data KILL\r\n");
 #endif
-  ATOMIC_INCREMENT(systab->vol[volnum-1]->stats.dbkil); // update stats
+  ATOMIC_INCREMENT(shm_vols[volnum-1]->stats.dbkil); // update stats
   s = Get_data(0);					// attempt to get it
 #ifdef MV1_CACHE_DEBUG
   fprintf(stderr,"--- E:Get_data = %d KILL\r\n", s);
@@ -763,7 +763,7 @@ short DB_KillEx(mvar *var, int what)                   	// remove sub-tree
   }
 
   if ((s == -ERRM7) && (db_var.slen))			// if undefined
-  { if (Index <= blk[level]->mem->last_idx)		// and still in block
+  { if (Index <= SHM_GET(blk[level]->mem_ref)->last_idx)		// and still in block
 
     { if ((db_var.slen > keybuf[0]) ||			// found smaller key
           (bcmp(&keybuf[1], db_var.key, db_var.slen)))	// not a descendant?
@@ -831,8 +831,8 @@ short DB_OrderEx(mvar *var, u_char *buf, int dir,       // get next subscript
     sprintf((char *) buf, "%d", dir);
     return ROU_Process("ORDER", s, var, buf, strlen((char *) buf));
   }
-  ATOMIC_INCREMENT(systab->vol[volnum-1]->stats.dbord); // update stats
-  if (systab->vol[volnum-1]->local_name[0])		// remote VOL ?
+  ATOMIC_INCREMENT(shm_vols[volnum-1]->stats.dbord); // update stats
+  if (shm_vols[volnum-1]->local_name[0])		// remote VOL ?
   { return DGP_Order(volnum-1, &db_var, buf, dir, dat);
   }
   last_key = UTIL_Key_Last(&db_var);			// get start of last
@@ -876,7 +876,7 @@ restart:
       }
       return 0;						// and return
     }
-    if (Index > blk[level]->mem->last_idx)		// no more avbl
+    if (Index > SHM_GET(blk[level]->mem_ref)->last_idx)		// no more avbl
     { s = Locate_next(0);				// get next (if there)
       if (s == DB_RESTART)
       { s = DB_RestartRead();
@@ -947,8 +947,8 @@ short DB_QueryEx(mvar *var, u_char *buf, int dir, int flags, cstring *dat)
     sprintf((char *) buf, "%d", dir);
     return ROU_Process("QUERY", s, var, buf, strlen((char *) buf));
   }
-  ATOMIC_INCREMENT(systab->vol[volnum-1]->stats.dbqry); // update stats
-  if (systab->vol[volnum-1]->local_name[0])		// remote VOL ?
+  ATOMIC_INCREMENT(shm_vols[volnum-1]->stats.dbqry); // update stats
+  if (shm_vols[volnum-1]->local_name[0])		// remote VOL ?
   { if (!(flags & GLO_DOCVT))		                // dont' convert ?
       return -(ERRM7);					//   not supported
     if (var->volset == 0)                               // default vol
@@ -1041,7 +1041,7 @@ restart:
     if ((s < 0) && (!db_var.slen))
     { Index++;
     }
-    if ((Index > blk[level]->mem->last_idx) || (s >= 0)) // want next one
+    if ((Index > SHM_GET(blk[level]->mem_ref)->last_idx) || (s >= 0)) // want next one
     { s = Locate_next(0);				// point at next
       if (s == DB_RESTART)
       { s = DB_RestartRead();
@@ -1118,7 +1118,7 @@ short DB_QueryD(mvar *var, u_char *buf) 		// get next key
     // XXX kezeljuk le a fentieket, update MVAR stb.
     return s;
   }
-  if (systab->vol[volnum-1]->local_name[0])		// remote VOL ?
+  if (shm_vols[volnum-1]->local_name[0])		// remote VOL ?
   { buf[0] = '\0';                                      // clear buf
     s = DB_QueryEx(var, &nextvar.buf[0], 1, GLO_DOCVT, &dat);// get next w/ data
     if (s < 0)                                          // check error
@@ -1236,8 +1236,8 @@ short DB_GetLen( mvar *var, int lock, u_char *buf)	// length of node
   }
 
   remvol = 0;                                           // assume not remote
-  ATOMIC_INCREMENT(systab->vol[volnum-1]->stats.dbget); // update stats
-  if (systab->vol[volnum - 1]->local_name[0])		// remote VOL ?
+  ATOMIC_INCREMENT(shm_vols[volnum-1]->stats.dbget); // update stats
+  if (shm_vols[volnum - 1]->local_name[0])		// remote VOL ?
   { remvol = 1;                                         // set remote
     s = DGP_Get(volnum - 1, &db_var, buf);              // get data
   }
@@ -1276,7 +1276,7 @@ int DB_Free(int vol)	                           	// total free blocks
   int saved_volnum = volnum;
   int count = 0;					// blk count
 
-  if (systab->vol[vol-1]->local_name[0])                // remote VOL?
+  if (shm_vols[vol-1]->local_name[0])                // remote VOL?
     return 0;
 
   volnum = vol;
@@ -1286,10 +1286,10 @@ int DB_Free(int vol)	                           	// total free blocks
     return s;						// return any errors
   }
   for (i = 1;						// start at block 1
-	i <= systab->vol[vol-1]->vollab->max_block;  	// while still in map
+	i <= SHM_GET(shm_vols[vol-1]->vollab_ref)->max_block;  	// while still in map
         i++)						// going up by one
   { count +=		 				// add up blocks
-	(((((u_char *)systab->vol[vol-1]->map)[i>>3]) &(1<<(i&7))) == 0);
+	(((((u_char *)SHM_GET(shm_vols[vol-1]->map_ref))[i>>3]) &(1<<(i&7))) == 0);
   }
   SemOp( SEM_GLOBAL, -curr_lock);			// unlock the globals
   volnum = saved_volnum;
@@ -1313,7 +1313,7 @@ short DB_Expand(int vol, u_int vsiz)
   short s;
   label_block *label;
 
-  if (vol < 0 || vol >= MAX_VOL || !systab->vol[vol]->vollab)
+  if (vol < 0 || vol >= MAX_VOL || !SHM_GET(shm_vols[vol]->vollab_ref))
     return -ERRM26;
 
   volnum = vol + 1;
@@ -1324,8 +1324,8 @@ short DB_Expand(int vol, u_int vsiz)
   }
   s = DB_WriteGuard();
   if (s < 0) goto done;
-  if (systab->vol[vol]->bkprunning) { s = -ERRM38; goto done; }
-  label = systab->vol[vol]->vollab;
+  if (shm_vols[vol]->bkprunning) { s = -ERRM38; goto done; }
+  label = SHM_GET(shm_vols[vol]->vollab_ref);
   // Block zero occupies a bitmap bit too. Never grow beyond the
   // existing allocation bitmap, including the final partial byte.
   if (vsiz <= label->max_block ||
@@ -1338,7 +1338,7 @@ short DB_Expand(int vol, u_int vsiz)
   p = mv1malloc(label->block_size);
   if (p == NULL) goto io_error;
   bzero(p, label->block_size);
-  dbfd = open(systab->vol[vol]->file_name, O_RDWR);
+  dbfd = open(shm_vols[vol]->file_name, O_RDWR);
   if (dbfd < 0) goto io_error;
   fptr = (off_t)label->max_block * label->block_size + label->header_bytes;
   if (lseek(dbfd, fptr, SEEK_SET) != fptr) goto io_error;
@@ -1351,7 +1351,7 @@ short DB_Expand(int vol, u_int vsiz)
   }
   dbfd = -1;
   label->max_block = vsiz;
-  systab->vol[vol]->map_dirty_flag |= VOLLAB_DIRTY;
+  shm_vols[vol]->map_dirty_flag |= VOLLAB_DIRTY;
   s = 0;
   goto done;
 
@@ -1378,13 +1378,13 @@ int DB_Dismount(int volume)	                       	// dismount a volume
     volnum = volume;                                    // set volnum
     while (SemOp( SEM_GLOBAL, WRITE))
       ;
-    if (systab->vol[volume-1]->bkprunning)
+    if (shm_vols[volume-1]->bkprunning)
     { SemOp(SEM_GLOBAL, -curr_lock);
       volnum = old_volnum;
       return -ERRM38;
     }
     DB_StopJournal(volume, JRN_ESTOP);
-    systab->vol[volume-1]->dismount_flag = 1;
+    shm_vols[volume-1]->dismount_flag = 1;
     SemOp( SEM_GLOBAL, -curr_lock);
     volnum = old_volnum;
   }
@@ -1405,7 +1405,7 @@ void DB_StopJournal(int volume, u_char action)		// Stop journal
   ASSERT(curr_lock == WRITE);
 
   volnum = volume;					// set common var
-  if (!systab->vol[volnum-1]->vollab->journal_available)// if no journal
+  if (!SHM_GET(shm_vols[volnum-1]->vollab_ref)->journal_available)// if no journal
   { return;						// just exit
   }
   jj.action = action;
@@ -1415,7 +1415,7 @@ void DB_StopJournal(int volume, u_char action)		// Stop journal
   jj.slen = 0;
   DoJournal(&jj, NULL);
   FlushJournal(volnum-1, 0, 1);                         // flush jrn file
-  systab->vol[volnum-1]->vollab->journal_available = 0;
+  SHM_GET(shm_vols[volnum-1]->vollab_ref)->journal_available = 0;
   return;
 }
 
@@ -1470,7 +1470,7 @@ int DB_SetFlags(mvar *var, int flags)                  	// Set flags
   { return s;						// exit on error
   }
   writing = 1;						// say we are writing
-  ATOMIC_INCREMENT(systab->vol[volnum-1]->stats.dbset); // update stats
+  ATOMIC_INCREMENT(shm_vols[volnum-1]->stats.dbset); // update stats
   while (!curr_lock && systab->delaywt)                               //   or delay WRITEs
   { i = Sleep(5);					// wait a bit
     if (partab.jobtab->attention)
@@ -1495,8 +1495,8 @@ int DB_SetFlags(mvar *var, int flags)                  	// Set flags
   { i = i | flags;					// set flags
   }
   ((int *)record)[1] = i;				// set back to GD
-  if (blk[level]->dirty == (gbd *) 1)			// if reserved
-  { blk[level]->dirty = blk[level];			// terminate list
+  if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)			// if reserved
+  { SHM_SET(blk[level]->dirty_ref, blk[level]);			// terminate list
     TXSET(blk[level]);
     Queit();						// que for write
   }
@@ -1554,7 +1554,7 @@ short DB_Compress(mvar *var, int flags)			// Compress global
     { s = 0;						// it exists
     }
     if (s == -ERRM7)					// if key changed
-    { if (blk[level]->mem->right_ptr)			// if more
+    { if (SHM_GET(blk[level]->mem_ref)->right_ptr)			// if more
       { chunk = (cstring *) &iidx[idx[LOW_INDEX]];	// point at the first
 	bcopy(&chunk->buf[1], &db_var.slen, chunk->buf[1]+1); // save real key
 	SemOp( SEM_GLOBAL, -curr_lock);			// release global lock
@@ -1567,7 +1567,7 @@ short DB_Compress(mvar *var, int flags)			// Compress global
     { SemOp( SEM_GLOBAL, -curr_lock);			// release global lock
       return s;						// exit on error
     }
-    if (!blk[level]->mem->right_ptr)			// if no more
+    if (!SHM_GET(blk[level]->mem_ref)->right_ptr)			// if no more
     { SemOp( SEM_GLOBAL, -curr_lock);			// release global lock
       if ((retlevel == 2) && (!db_var.slen))		// if only block lvl 2
       { s = Compress1();				// do that
@@ -1583,13 +1583,13 @@ short DB_Compress(mvar *var, int flags)			// Compress global
       return -(ERRMLAST+ERRZ61);
     }
     level++;
-    s = Get_block(blk[level - 1]->mem->right_ptr);
+    s = Get_block(SHM_GET(blk[level - 1]->mem_ref)->right_ptr);
     if (s < 0)						// if error
     { SemOp( SEM_GLOBAL, -curr_lock);			// release global lock
       return s;						// exit on error
     }
-    i = ((blk[level-1]->mem->last_free*2 + 1 - blk[level-1]->mem->last_idx)*2)
-      + ((blk[level]->mem->last_free*2 + 1 - blk[level]->mem->last_idx)*2);
+    i = ((SHM_GET(blk[level-1]->mem_ref)->last_free*2 + 1 - SHM_GET(blk[level-1]->mem_ref)->last_idx)*2)
+      + ((SHM_GET(blk[level]->mem_ref)->last_free*2 + 1 - SHM_GET(blk[level]->mem_ref)->last_idx)*2);
     if (i < systab->ZMinSpace /*1024*/)	         // if REALLY not enough space
     { chunk = (cstring *) &iidx[idx[LOW_INDEX]];	// point at first in RL
       bcopy(&chunk->buf[1], &var->slen, chunk->buf[1]+1); // save the real key

@@ -118,7 +118,7 @@ void UnlinkGBD(int vol, gbd *oldptr,                    // unlink a GBD
 
   ASSERT(0 <= vol);                                     // valid vol[] index
   ASSERT(vol < MAX_VOL);
-  ASSERT(NULL != systab->vol[vol]->vollab);             // mounted
+  ASSERT(NULL != SHM_GET(shm_vols[vol]->vollab_ref));             // mounted
 
   ASSERT(WRITE == curr_lock);                           // need WRITE lock
 
@@ -126,20 +126,20 @@ void UnlinkGBD(int vol, gbd *oldptr,                    // unlink a GBD
   // fprintf(stderr,"Unlink_GBD(): hash=%d\r\n",hash); fflush(stderr);
   ASSERT2(0 <= hash);
   ASSERT2(hash < GBD_HASH);
-  ptr = systab->vol[vol]->gbd_hash[hash];	        // get the list
+  ptr = SHM_GET(shm_vols[vol]->gbd_hash_ref[hash]);	        // get the list
   if (ptr == oldptr)					// is this it
-  { systab->vol[vol]->gbd_hash[hash] = oldptr->next;    // unlink it
+  { SHM_SET(shm_vols[vol]->gbd_hash_ref[hash], SHM_GET(oldptr->next_ref));    // unlink it
     ptr = 0;                                            // removed
   }
   else						        // inside the chain
-  { oldptr->prev->next = oldptr->next;                  // nxt of prev is my nxt
-    ptr = oldptr->prev;                                 // point to prev
+  { SHM_SET(SHM_GET(oldptr->prev_ref)->next_ref, SHM_GET(oldptr->next_ref));                  // nxt of prev is my nxt
+    ptr = SHM_GET(oldptr->prev_ref);                                 // point to prev
   }
-  if (oldptr->next)                                     // if not last
-    oldptr->next->prev = ptr;                           //   point to head/prev
+  if (SHM_GET(oldptr->next_ref))                                     // if not last
+    SHM_SET(SHM_GET(oldptr->next_ref)->prev_ref, ptr);                           //   point to head/prev
 
-  oldptr->prev = NULL;                                  // clear chain ptrs
-  oldptr->next = NULL;
+  SHM_SET(oldptr->prev_ref, NULL);                                  // clear chain ptrs
+  SHM_SET(oldptr->next_ref, NULL);
   oldptr->hash = -1;                                    // out of hash chains
 }
 
@@ -152,13 +152,13 @@ void Link_GBD(gbd *newptr)                              // lnk gbd in hash chain
   ASSERT(0 != newptr->block);                           // has block no.
 
   hash = GBD_BUCKET(newptr->block);                     // calc chain no
-  ptr = systab->vol[volnum-1]->gbd_hash[hash];          // get head
+  ptr = SHM_GET(shm_vols[volnum-1]->gbd_hash_ref[hash]);          // get head
   newptr->hash = hash;                                  // store chain no
-  newptr->prev = NULL;                                  // no prev
-  newptr->next = ptr;                                   // next is old head
+  SHM_SET(newptr->prev_ref, NULL);                                  // no prev
+  SHM_SET(newptr->next_ref, ptr);                                   // next is old head
   if (ptr)                                              // not empty chain ?
-    ptr->prev = newptr;                                 // set prev
-  systab->vol[volnum-1]->gbd_hash[hash] = newptr;       // set as new head
+    SHM_SET(ptr->prev_ref, newptr);                                 // set prev
+  SHM_SET(shm_vols[volnum-1]->gbd_hash_ref[hash], newptr);       // set as new head
 }
 
 
@@ -177,7 +177,7 @@ void Reserve_GBD(gbd *p)
 {
   ASSERT(writing);                                      // check writing
 
-  p->dirty = (gbd *) 1;                                 // reserve it
+  SHM_SET(p->dirty_ref, (gbd *) 1);                                 // reserve it
   if (0 == p->rsvd)                                     // not marked?
   { if (MAX_RESERVED_GBDS == numReservedGBDs)           //   rsvd buffer full?
     { mv1_panic("reserved GBD buffer overflow");        //     do panic
@@ -205,7 +205,7 @@ void DB_WillUnlock(void)
   for (i = 0; i < numReservedGBDs; i++)                 // check each rsvd GBD
   { ptr = reservedGBDs[i];
     if (DIRTY_RESERVED(ptr))                            // if reserved
-      ptr->dirty = 0;                                   //   release it
+      SHM_SET(ptr->dirty_ref, 0);                                   //   release it
     ptr->rsvd = 0;
   }
   numReservedGBDs = 0;
@@ -218,8 +218,8 @@ void Release_GBDs(int stopat)
 { if (0 == stopat)
   { while (level >= 0)                                  // for each
     { if (blk[level])
-      { if (blk[level]->dirty == (gbd *) 1)             // if we reserved it
-        { blk[level]->dirty = NULL;                     // clear that
+      { if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)             // if we reserved it
+        { SHM_SET(blk[level]->dirty_ref, NULL);                     // clear that
         }
       }
       level--;                                          // previous
@@ -229,8 +229,8 @@ void Release_GBDs(int stopat)
   else
   { while (level)                                       // for each
     { if (blk[level])
-      { if (blk[level]->dirty == (gbd *) 1)             // if we reserved it
-        { blk[level]->dirty = NULL;                     // clear that
+      { if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)             // if we reserved it
+        { SHM_SET(blk[level]->dirty_ref, NULL);                     // clear that
         }
       }
       level--;                                          // previous
@@ -304,7 +304,7 @@ static void CacheRingReport(void)
 
 static cache_ring *CacheRingForVolume(void)
 { cache_ring *r;
-  vol_def *v = systab->vol[volnum-1];
+  vol_def *v = shm_vols[volnum-1];
   int size;
   pid_t pid = getpid();
 
@@ -334,10 +334,10 @@ static cache_ring *CacheRingForVolume(void)
   if (!cache_ring_mode || !partab.jobtab ||
       (db_cache_scan && (writing || wanna_writing))) return NULL;
   r = &cache_rings[volnum-1];
-  if (r->volume != v || r->head != v->gbd_head || r->nbuf != v->num_gbd)
+  if (r->volume != v || r->head != SHM_GET(v->gbd_head_ref) || r->nbuf != v->num_gbd)
   { memset(r, 0, sizeof(*r));
     r->volume = v;
-    r->head = v->gbd_head;
+    r->head = SHM_GET(v->gbd_head_ref);
     r->nbuf = v->num_gbd;
     size = cache_ring_mode;
     if (size == -1)
@@ -365,19 +365,19 @@ static gbd *CacheRingVictim(cache_ring *r, time_t now)
     r->hand = (r->hand + 1) % r->size;
     e = &r->entry[pos];
     if (e->slot < 0 || e->slot >= r->nbuf || !e->block) continue;
-    p = &systab->vol[volnum-1]->gbd_head[e->slot];
+    p = &SHM_GET(shm_vols[volnum-1]->gbd_head_ref)[e->slot];
     r->probes++;
     if (p->block != e->block || p->hash < 0 || p->hash >= GBD_HASH)
       continue;
-    if (p->dirty != NULL || p->rsvd || p->last_accessed <= 0 ||
+    if (SHM_GET(p->dirty_ref) != NULL || p->rsvd || p->last_accessed <= 0 ||
         p->last_accessed >= now)
     { r->dirty++; continue; }
     // Scan mode discounts consecutive references to the same admitted leaf
     // by this job (several records may occupy a page). Other references are
     // evidence of reuse, subject to normal GCLOCK aging.
     if (REFD_VALUE(p) > (db_cache_scan ? e->own_refs : 1) ||
-        p->mem->type <= 64 ||
-        !memcmp(p->mem->global.buf, "$GLOBAL", 8))
+        SHM_GET(p->mem_ref)->type <= 64 ||
+        !memcmp(SHM_GET(p->mem_ref)->global.buf, "$GLOBAL", 8))
     { r->hot++; continue; }
     for (k = 0; k <= level && k < MAXTREEDEPTH; k++)
       if (blk[k] == p) break;
@@ -403,8 +403,8 @@ static void CacheRingRemember(cache_ring *r, gbd *p)
   r->entry[pos].slot = (int)(p - r->head);
   r->entry[pos].block = p->block;
   r->entry[pos].own_refs = 1;
-  if (db_cache_scan && p->mem->type > 64 &&
-      memcmp(p->mem->global.buf, "$GLOBAL", 8))
+  if (db_cache_scan && SHM_GET(p->mem_ref)->type > 64 &&
+      memcmp(SHM_GET(p->mem_ref)->global.buf, "$GLOBAL", 8))
     r->last_leaf = pos;
   else if (r->last_leaf == pos)
     r->last_leaf = -1;
@@ -418,8 +418,8 @@ void DB_CacheRingTouch(gbd *p)
   cache_ring_entry *e;
   if (!db_cache_scan || writing || wanna_writing) return;
   r = &cache_rings[volnum-1];
-  if (r->volume != systab->vol[volnum-1] || r->last_leaf < 0 ||
-      r->head != systab->vol[volnum-1]->gbd_head) return;
+  if (r->volume != shm_vols[volnum-1] || r->last_leaf < 0 ||
+      r->head != SHM_GET(shm_vols[volnum-1]->gbd_head_ref)) return;
   e = &r->entry[r->last_leaf];
   if (e->block == p->block && e->slot == p-r->head &&
       e->own_refs != (u_int)-1)
@@ -437,7 +437,7 @@ static short GetBlockEx(u_int blknum,char *file,int line)      // Get block
   int upgraded = 0;
   cache_ring *ring;
 
-  ATOMIC_INCREMENT(systab->vol[volnum-1]->stats.logrd);
+  ATOMIC_INCREMENT(shm_vols[volnum-1]->stats.logrd);
   if (LB_ENABLED == gbd_local_state)
   { ASSERT((curr_lock == READ || curr_lock == WRITE) && !writing && !wanna_writing);
     ptr = LB_GetBlock(blknum);
@@ -451,13 +451,13 @@ static short GetBlockEx(u_int blknum,char *file,int line)      // Get block
   ASSERT(curr_lock == READ || curr_lock == WRITE);
   if (curr_lock != READ && curr_lock != WRITE)
     return -(ERRZ61 + ERRMLAST);
-  ptr = systab->vol[volnum-1]->gbd_hash[GBD_BUCKET(blknum)];
+  ptr = SHM_GET(shm_vols[volnum-1]->gbd_hash_ref[GBD_BUCKET(blknum)]);
   while (ptr != NULL)
   { if (ptr->block == blknum && GBD_ACCESSED(ptr) > 0)
     { blk[level] = ptr;
       goto exit;
     }
-    ptr = ptr->next;
+    ptr = SHM_GET(ptr->next_ref);
   }
   // The only safe in-place upgrade is an atomic, nonblocking conversion.
   // On failure the caller still owns READ and must restart the traversal.
@@ -467,10 +467,10 @@ static short GetBlockEx(u_int blknum,char *file,int line)      // Get block
   }
   // Publish only a fully read buffer, under the exclusive lock.
   file_off = (off_t) blknum - 1;			// block#
-  file_off = (file_off * (off_t) systab->vol[volnum-1]->vollab->block_size)
-           + (off_t) systab->vol[volnum-1]->vollab->header_bytes;
+  file_off = (file_off * (off_t) SHM_GET(shm_vols[volnum-1]->vollab_ref)->block_size)
+           + (off_t) SHM_GET(shm_vols[volnum-1]->vollab_ref)->header_bytes;
   if (volnum > 1)
-  { if (systab->vol[volnum-1]->file_name[0] == 0)
+  { if (shm_vols[volnum-1]->file_name[0] == 0)
     { if (partab.vol_fds[volnum-1])
         close(partab.vol_fds[volnum-1]);
       partab.vol_fds[volnum-1] = 0;
@@ -478,7 +478,7 @@ static short GetBlockEx(u_int blknum,char *file,int line)      // Get block
       goto read_error;
     }
     if (partab.vol_fds[volnum-1] == 0)
-    { i = open(systab->vol[volnum-1]->file_name, O_RDONLY);
+    { i = open(shm_vols[volnum-1]->file_name, O_RDONLY);
       if (i < 0)
       { s = -(errno+ERRMLAST+ERRZLAST);
         goto read_error;
@@ -494,16 +494,16 @@ static short GetBlockEx(u_int blknum,char *file,int line)      // Get block
     goto read_error;
   }
   blk[level] = ptr;
-  systab->vol[volnum-1]->stats.phyrd++;
+  shm_vols[volnum-1]->stats.phyrd++;
 #ifdef MV1_CACHE_IO
   fprintf(stderr,"%d %20lld R %u\r\n",mypid,monotonic_time(),blknum);
   fflush(stderr);
 #endif
   if (lseek(partab.vol_fds[volnum-1], file_off, SEEK_SET) != file_off ||
-      DB_ReadFull(partab.vol_fds[volnum-1], blk[level]->mem,
-                  systab->vol[volnum-1]->vollab->block_size) < 0)
+      DB_ReadFull(partab.vol_fds[volnum-1], SHM_GET(blk[level]->mem_ref),
+                  SHM_GET(shm_vols[volnum-1]->vollab_ref)->block_size) < 0)
   { s = -(errno+ERRMLAST+ERRZLAST);
-    systab->vol[volnum-1]->stats.diskerrors++;
+    shm_vols[volnum-1]->stats.diskerrors++;
     Free_GBD(volnum-1, blk[level]);
     blk[level] = NULL;
     goto read_error;
@@ -521,7 +521,7 @@ read_error:
   return s;
 exit:
   // Already queued buffers can be modified without another Queit().
-  if (writing && curr_lock == WRITE && systab->vol[volnum-1]->bkprunning)
+  if (writing && curr_lock == WRITE && shm_vols[volnum-1]->bkprunning)
     Mark_changes(volnum-1, blknum);
   if (LB_FILL == gbd_local_state)			// local buffer fill?
   { LB_AddBlock(blk[level]);				//   add to local buffer
@@ -538,8 +538,8 @@ exit:
 exitP:
   MEM_BARRIER;
   Index = LOW_INDEX;					// first one
-  idx = (u_short *) blk[level]->mem;			// point at the block
-  iidx = (int *) blk[level]->mem;			// point at the block
+  idx = (u_short *) SHM_GET(blk[level]->mem_ref);			// point at the block
+  iidx = (int *) SHM_GET(blk[level]->mem_ref);			// point at the block
 #ifdef MV1_CACHE_DEBUG
   fprintf(stderr,"--- E:GetBlock\r\n"); fflush(stderr);
 #endif
@@ -594,15 +594,15 @@ short New_block()					// get new block
     mv1_panic("New_block: insufficient cache space under exclusive lock");
 
   Index = LOW_INDEX;					// first one
-  c = (u_char *)systab->vol[volnum-1]->first_free;	// look at first_free  
-  end = ((u_char *) systab->vol[volnum-1]->map)		// start
-	+ (systab->vol[volnum-1]->vollab->max_block / 8); // plus bits
+  c = (u_char *)SHM_GET(shm_vols[volnum-1]->first_free_ref);	// look at first_free
+  end = ((u_char *) SHM_GET(shm_vols[volnum-1]->map_ref))		// start
+	+ (SHM_GET(shm_vols[volnum-1]->vollab_ref)->max_block / 8); // plus bits
   while (c <= end)					// scan map
   { if (*c != 255)					// is there space
-    { blknum = (c - ((u_char *) systab->vol[volnum-1]->map)) * 8; // base number
+    { blknum = (c - ((u_char *) SHM_GET(shm_vols[volnum-1]->map_ref))) * 8; // base number
       for (i = 0; ((1 << i) & *c); i++);		// find first free bit
       blknum = blknum + i;				// add the little bit
-      if (blknum <= systab->vol[volnum-1]->vollab->max_block)
+      if (blknum <= SHM_GET(shm_vols[volnum-1]->vollab_ref)->max_block)
       { *c |= (1 << i);					// mark block as used
 	Mark_map_dirty(volnum-1, blknum);		// mark map dirty
         blk[level]->block = blknum;			// save in structure
@@ -611,10 +611,10 @@ short New_block()					// get new block
         REFD_NEW_INIT(blk[level]);                      // mark referenced
         Link_GBD(blk[level]);
         CacheRingRemember(ring, blk[level]);
-	bzero(blk[level]->mem, systab->vol[volnum-1]->vollab->block_size);
+	bzero(SHM_GET(blk[level]->mem_ref), SHM_GET(shm_vols[volnum-1]->vollab_ref)->block_size);
         MEM_BARRIER;
-	systab->vol[volnum-1]->first_free = c;		// save this
-        systab->vol[volnum-1]->stats.blkalloc++;        // update stats
+	SHM_SET(shm_vols[volnum-1]->first_free_ref, c);		// save this
+        shm_vols[volnum-1]->stats.blkalloc++;        // update stats
         DBG(mv1log(0,"New_block: blk=%d",blknum));
 #ifdef MV1_CACHE_IO
         fprintf(stderr,"%d %20lld A %d\r\n",mypid,monotonic_time(),blk[level]->block);
@@ -636,10 +636,10 @@ void WriteBlock(gbd *gbdptr)				// write GBD
   int dbfd;
 
 //  if (!writing)
-//    systab->vol[volnum-1]->stats.eventcnt++;            // update stats
+//    shm_vols[volnum-1]->stats.eventcnt++;            // update stats
 
 #ifdef MV1_CACHE_DEBUG
-  fprintf(stderr,"WriteBlock: %d %p\r\n",gbdptr->block,gbdptr->dirty);fflush(stderr);
+  fprintf(stderr,"WriteBlock: %d %p\r\n",gbdptr->block,SHM_GET(gbdptr->dirty_ref));fflush(stderr);
 #endif
 #ifdef MV1_CACHE_IO
   fprintf(stderr,"%d %20lld W %d\r\n",mypid,monotonic_time(),gbdptr->block);
@@ -652,21 +652,21 @@ void WriteBlock(gbd *gbdptr)				// write GBD
                 "WriteBlock", 0, 0, 1);         
   file_off = (off_t) blkno - 1;		                // block#
   file_off = (file_off * (off_t)
-	systab->vol[volnum-1]->vollab->block_size)
-	+ (off_t) systab->vol[volnum-1]->vollab->header_bytes;
+	SHM_GET(shm_vols[volnum-1]->vollab_ref)->block_size)
+	+ (off_t) SHM_GET(shm_vols[volnum-1]->vollab_ref)->header_bytes;
   file_off = lseek( dbfd, file_off, SEEK_SET);          // seek to block
   if (file_off < 1)
-  { systab->vol[volnum-1]->stats.diskerrors++;	        // count an error
+  { shm_vols[volnum-1]->stats.diskerrors++;	        // count an error
     mv1_panic("lseek failed in WriteBlock()!!");        // die on error
   }
-  i = DB_WriteFull( dbfd, gbdptr->mem,
-	 systab->vol[volnum-1]->vollab->block_size);    // write it
+  i = DB_WriteFull( dbfd, SHM_GET(gbdptr->mem_ref),
+	 SHM_GET(shm_vols[volnum-1]->vollab_ref)->block_size);    // write it
   if (i < 0)
-  { systab->vol[volnum-1]->stats.diskerrors++;	        // count an error
+  { shm_vols[volnum-1]->stats.diskerrors++;	        // count an error
     mv1_panic("write failed in WriteBlock()!!");
   }
-  systab->vol[volnum-1]->stats.phywt++;                 // count a write
-  gbdptr->dirty = NULL;
+  shm_vols[volnum-1]->stats.phywt++;                 // count a write
+  SHM_SET(gbdptr->dirty_ref, NULL);
   MEM_BARRIER;
 }							// end write code
 
@@ -708,7 +708,7 @@ void Get_GBDsEx(int greqd, int haslock)			// get n free GBDs
   gbd *ptr;						// and pointer
   time_t now;						// current time
   int pass = 0;						// pass number
-  int num_gbd = systab->vol[volnum-1]->num_gbd;         // local var
+  int num_gbd = shm_vols[volnum-1]->num_gbd;         // local var
   // int locked[5], clean, freelst;
 
 start:
@@ -716,13 +716,13 @@ start:
     while (SemOp(SEM_GLOBAL, WRITE));                   // get write lock
   haslock = 0;                                          // clear for next turns
   curr = 0;						// clear current  
-  ptr = systab->vol[volnum-1]->gbd_hash [GBD_HASH];	// head of free list
+  ptr = SHM_GET(shm_vols[volnum-1]->gbd_hash_ref [GBD_HASH]);	// head of free list
   while (ptr != NULL)					// while some there
   { curr++;						// count it
     if (curr >= greqd)					// if enough there
     { return;						// just exit
     }
-    ptr = ptr->next;					// point at next
+    ptr = SHM_GET(ptr->next_ref);					// point at next
   }							// end while
 
   now = MTIME(0) + 1;				        // get current time
@@ -730,9 +730,9 @@ start:
   // fprintf(stderr,"Get_GBDs(): search begin\r\n"); fflush(stderr);
 
   // clean = 0; freelst = 0; for (i = 0; i < 5; i++) locked[i] = 0;
-  i = (systab->vol[volnum-1]->hash_start + 1) % num_gbd;// where to start
+  i = (shm_vols[volnum-1]->hash_start + 1) % num_gbd;// where to start
   for (j = 0; j < num_gbd; j++, i = (i + 1) % num_gbd)
-  { ptr = &systab->vol[volnum-1]->gbd_head[i];
+  { ptr = &SHM_GET(shm_vols[volnum-1]->gbd_head_ref)[i];
     // if (GBD_HASH == ptr->hash) freelst++;
     // if (DIRTY_RESERVED(ptr)) locked[(int) ptr->dirty]++;
     if ((GBD_HASH == ptr->hash)                       	// skip GBDs on free lst
@@ -751,7 +751,7 @@ start:
       continue;					        // next ptr
     }							// end - no block
     // if (ptr->dirty == NULL) clean++;
-    if ((ptr->dirty == NULL) &&				// if free
+    if ((SHM_GET(ptr->dirty_ref) == NULL) &&				// if free
         (now > ptr->last_accessed) &&                   //   and not viewed
         (0   < ptr->last_accessed))			//   and there is a time
     { curr++;					        // count that
@@ -767,10 +767,10 @@ start:
   { int reserved = 0, dirty = 0, pinned = 0;
     char msg[256];
     for (j = 0; j < num_gbd; j++)
-    { ptr = &systab->vol[volnum-1]->gbd_head[j];
+    { ptr = &SHM_GET(shm_vols[volnum-1]->gbd_head_ref)[j];
       if (GBD_HASH == ptr->hash) continue;
       if (DIRTY_RESERVED(ptr)) reserved++;
-      else if (ptr->dirty) dirty++;
+      else if (SHM_GET(ptr->dirty_ref)) dirty++;
       else if (ptr->block && ptr->last_accessed <= 0) pinned++;
     }
     snprintf(msg, sizeof(msg),
@@ -783,7 +783,7 @@ start:
     return;
   }
   if (0 == (pass & 3))                                  // will wait ?
-    systab->vol[volnum - 1]->stats.gbswait++;           //   update stats
+    shm_vols[volnum - 1]->stats.gbswait++;           //   update stats
   SemOp(SEM_GLOBAL, -curr_lock);			// release our lock
   if (pass & 3)
     SchedYield();                                       // yield
@@ -816,7 +816,7 @@ gbd* GetGBDEx(cache_ring **ring_out)				        // get a GBD
   gbd *ptr;						// loop gbd ptr
   gbd *oldptr;					        // remember last unrefd
   int avail;                                            // flag available blk
-  int num_gbd = systab->vol[volnum-1]->num_gbd;         // local var
+  int num_gbd = shm_vols[volnum-1]->num_gbd;         // local var
   int oldpos, k;
   u_int oldval;
   cache_ring *ring = CacheRingForVolume();
@@ -831,11 +831,11 @@ gbd* GetGBDEx(cache_ring **ring_out)				        // get a GBD
   oldval  = (u_int) -1;
   oldptr = NULL;
   oldpos = -1;
-  if (systab->vol[volnum-1]->gbd_hash [GBD_HASH])	// any free?
-  { oldptr = systab->vol[volnum-1]->gbd_hash [GBD_HASH];// get one
+  if (SHM_GET(shm_vols[volnum-1]->gbd_hash_ref [GBD_HASH]))	// any free?
+  { oldptr = SHM_GET(shm_vols[volnum-1]->gbd_hash_ref [GBD_HASH]);// get one
     ASSERT(GBD_HASH == oldptr->hash);                   // in free list
-    systab->vol[volnum-1]->gbd_hash [GBD_HASH]
-      = oldptr->next;			                // unlink it
+    SHM_SET(shm_vols[volnum-1]->gbd_hash_ref [GBD_HASH]
+      , SHM_GET(oldptr->next_ref));			                // unlink it
     // fprintf(stderr,"Get_GBD(): from free list\r\n"); fflush(stderr);
 #ifdef MV1_CACHE_IO
     fprintf(stderr,"%d %20lld F\r\n",mypid,monotonic_time());
@@ -850,9 +850,9 @@ gbd* GetGBDEx(cache_ring **ring_out)				        // get a GBD
   if (oldptr) goto unlink_gbd;                     // leave global CLOCK hand alone
   if (ring) ring->fallback++;
 
-  i = (systab->vol[volnum-1]->hash_start + 1) % num_gbd;// where to start
+  i = (shm_vols[volnum-1]->hash_start + 1) % num_gbd;// where to start
   for (j = 0; j < num_gbd; j++, i = (i + 1) % num_gbd)  // for each GBD
-  { ptr = &systab->vol[volnum-1]->gbd_head[i];
+  { ptr = &SHM_GET(shm_vols[volnum-1]->gbd_head_ref)[i];
     if (DIRTY_RESERVED(ptr))                            // skip if reserved
       continue;
     if (!writing)
@@ -869,7 +869,7 @@ gbd* GetGBDEx(cache_ring **ring_out)				        // get a GBD
       // fflush(stderr);
       goto unlink_gbd;				        // common exit code
     }							// end found expired
-    avail = (ptr->dirty == NULL) &&			// if free
+    avail = (SHM_GET(ptr->dirty_ref) == NULL) &&			// if free
 	    (now > ptr->last_accessed) &&               //   and not viewed
             (0   < ptr->last_accessed);                 //   and not being read
     if (avail)
@@ -899,9 +899,9 @@ gbd* GetGBDEx(cache_ring **ring_out)				        // get a GBD
   // - every ref should be decremented by (oldval-1)
   if (oldval && --oldval)
   { for (i = 0; i < num_gbd; i++)                       // for each GBD
-    { ptr = &systab->vol[volnum-1]->gbd_head[i];
+    { ptr = &SHM_GET(shm_vols[volnum-1]->gbd_head_ref)[i];
       if ((0    == ptr->block) ||                       // no block ?
-          (NULL != ptr->dirty))                         //   or dirty ?
+          (NULL != SHM_GET(ptr->dirty_ref)))                         //   or dirty ?
         continue;
       avail = (now > ptr->last_accessed) &&             // not viewed
               (0   < ptr->last_accessed);               //   and not being read
@@ -918,7 +918,7 @@ unlink_gbd:
   fflush(stderr);
 #endif
   if (!ring || ring->reuse_slot < 0)
-    systab->vol[volnum-1]->hash_start = oldpos;
+    shm_vols[volnum-1]->hash_start = oldpos;
 
   // fprintf(stderr,"Get_GBD(): before Unlink_GBD\r\n"); fflush(stderr);
   if (oldptr->hash != -1)
@@ -928,20 +928,20 @@ unlink_gbd:
 exit:
   oldptr->block = 0;			                // no block attached
   // fprintf(stderr,"Get_GBD(): exit\r\n"); fflush(stderr);
-  oldptr->next = NULL;				        // clear link
+  SHM_SET(oldptr->next_ref, NULL);				        // clear link
   if (writing)                                          // writing?
   { Reserve_GBD(oldptr);                                //   reserve it
   }
   else
-  { oldptr->dirty = NULL;                               // clear dirty
+  { SHM_SET(oldptr->dirty_ref, NULL);                               // clear dirty
   }
   oldptr->last_accessed = (time_t) 0;		        // and time
   REFD_READ_INIT(oldptr);                               // mark refd
-  oldptr->prev = NULL;                                  // clear prev link
+  SHM_SET(oldptr->prev_ref, NULL);                                  // clear prev link
   oldptr->hash = -1;                                    // clear hash chain
   MEM_BARRIER;
-  idx = (u_short *) oldptr->mem;			// set this up
-  iidx = (int *) oldptr->mem;			        // and this
+  idx = (u_short *) SHM_GET(oldptr->mem_ref);			// set this up
+  iidx = (int *) SHM_GET(oldptr->mem_ref);			        // and this
   return oldptr; 
 }
 
@@ -967,7 +967,7 @@ void Free_GBD(int vol, gbd *free)			// Free a GBD
 
   ASSERT(0 <= vol);                                     // valid vol[] index
   ASSERT(vol < MAX_VOL);
-  ASSERT(NULL != systab->vol[vol]->vollab);             // mounted
+  ASSERT(NULL != SHM_GET(shm_vols[vol]->vollab_ref));             // mounted
   ASSERT(free->vol == vol);                             // same volume
 
   ASSERT(WRITE == curr_lock);                           // need WRITE lock
@@ -976,13 +976,13 @@ void Free_GBD(int vol, gbd *free)			// Free a GBD
   { Unlink_GBD(vol, free);                              // unlink GBD ptr
   }
 
-  free->prev = NULL;
+  SHM_SET(free->prev_ref, NULL);
   REFD_CLEAR(free);
   free->hash = GBD_HASH;
-  free->next = systab->vol[vol]->gbd_hash[GBD_HASH];    // get free list
-  systab->vol[vol]->gbd_hash[GBD_HASH] = free; 	        // link it in
+  SHM_SET(free->next_ref, SHM_GET(shm_vols[vol]->gbd_hash_ref[GBD_HASH]));    // get free list
+  SHM_SET(shm_vols[vol]->gbd_hash_ref[GBD_HASH], free); 	        // link it in
   free->block = 0;					// clear this
-  free->dirty = NULL;					// and this
+  SHM_SET(free->dirty_ref, NULL);					// and this
   free->last_accessed = (time_t) 0;			// and this
   MEM_BARRIER;
   return;						// and exit

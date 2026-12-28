@@ -316,7 +316,7 @@ int INIT_Start( char *file,                     // database
     return(errno);                              // and return with error
   }
   
-  systab = shmat(shar_mem_id, UTIL_ShmAt(), 0); // map it
+  systab = UTIL_MapShare(shar_mem_id); // map it
   if (systab == (void *)-1) 	                // die on error
   { fprintf( stderr, "Unable to attach to systab correctly\n"); // give error
     fprintf( stderr, "error may be: %s\n", strerror(errno)); // give error
@@ -328,9 +328,10 @@ int INIT_Start( char *file,                     // database
   fprintf( stderr, "Systab attached at %lx\n", (u_long) systab);
 
   bzero(systab, share_size);			// zot the lot
-  systab->address = systab;                     // store the address for ron
+  systab->shm_abi = UTIL_ShmABI();
+  systab->vol_offset = sjlt_size;               // locate volume descriptors
 
-  systab->jobtab =                              // setup jobtab pointer
+  shm_jobs =                              // setup jobtab pointer
      (jobtab_t *)((void *)systab + sizeof(systab_struct));
   systab->maxjob = jobs;                        // save max jobs
   systab->start_user = getuid();		// remember who started this
@@ -352,85 +353,85 @@ int INIT_Start( char *file,                     // database
     systab->dgpSTART[i] = 0;
   systab->locbufTO = 0;				// disable local buffers
 
-  systab->lockstart =				// locktab
-    (void *)((void *)systab->jobtab + (sizeof(jobtab_t)*netjobs));
+  SHM_SET(systab->lockstart_ref,				// locktab
+    (void *)((void *)shm_jobs + (sizeof(jobtab_t)*netjobs)));
   systab->locksize = locksize;			// the size
-  systab->lockhead = NULL;			// no locks currently
-  systab->lockfree = (locktab *) systab->lockstart; // free space
-  systab->lockfree->fwd_link = NULL;		// only one
-  systab->lockfree->size = locksize;		// the whole space
-  systab->lockfree->job = -1;			// means free
+  SHM_SET(systab->lockhead_ref, NULL);			// no locks currently
+  SHM_SET(systab->lockfree_ref, (locktab *) SHM_GET(systab->lockstart_ref)); // free space
+  SHM_SET(SHM_GET(systab->lockfree_ref)->fwd_link_ref, NULL);		// only one
+  SHM_GET(systab->lockfree_ref)->size = locksize;		// the whole space
+  SHM_GET(systab->lockfree_ref)->job = -1;			// means free
   systab->addoff = addoff;                      // Add buffer offset
   systab->addsize = addmb * MBYTE;              // and size in bytes
   systab->numcpu2 = 2 * numcpu;                 // number of CPUs x 2
 
   for (i = 0; i < MAX_VOL; i++)                 // foreach vol[]
-    systab->vol[i] = (vol_def *) ((void *)systab + sjlt_size
+    shm_vols[i] = (vol_def *) ((void *)systab + sjlt_size
                                         + i * sizeof(vol_def));
 						                        // volume set memory
 
-  systab->vol[0]->vollab =
-    (label_block *) ((void *)systab->vol[0] + MAX_VOL * sizeof(vol_def));
+  SHM_SET(shm_vols[0]->vollab_ref,
+    (label_block *) ((void *)shm_vols[0] + MAX_VOL * sizeof(vol_def)));
 						// and point to label blk
 
-  systab->vol[0]->map =
-    //(void*)((void *)systab->vol[0]->vollab + sizeof(label_block));
-    (void*)((void *)systab->vol[0]->vollab + SIZEOF_LABEL_BLOCK);
+  SHM_SET(shm_vols[0]->map_ref,
+    //(void*)((void *)shm_vols[0]->vollab + sizeof(label_block));
+    (void*)((void *)SHM_GET(shm_vols[0]->vollab_ref) + SIZEOF_LABEL_BLOCK));
 						// and point to map
-  systab->vol[0]->first_free = systab->vol[0]->map;	// init first free
+  SHM_SET(shm_vols[0]->first_free_ref, SHM_GET(shm_vols[0]->map_ref));	// init first free
 
-  systab->vol[0]->chgmap =			// change map
-    (u_char *)((void *)systab->vol[0]->vollab + hbuf[2]);
+  SHM_SET(shm_vols[0]->chgmap_ref,			// change map
+    (u_char *)((void *)SHM_GET(shm_vols[0]->vollab_ref) + hbuf[2]));
 
-  systab->vol[0]->gbd_head =			// gbds
-    (gbd *) ((void *)systab->vol[0]->vollab + 
+  SHM_SET(shm_vols[0]->gbd_head_ref,			// gbds
+    (gbd *) ((void *)SHM_GET(shm_vols[0]->vollab_ref) +
 		hbuf[2] + 			// label blk + map
-		hbuf[2] - SIZEOF_LABEL_BLOCK);	// change map
-  systab->vol[0]->num_gbd = n_gbd;		// number of gbds
+		hbuf[2] - SIZEOF_LABEL_BLOCK));	// change map
+  shm_vols[0]->num_gbd = n_gbd;		// number of gbds
 
-  systab->vol[0]->global_buf =
-    (void *) &systab->vol[0]->gbd_head[n_gbd];  //glob buffs
-  systab->vol[0]->zero_block =
-    (void *) &(((u_char *)systab->vol[0]->global_buf)[gmb*MBYTE]);
+  SHM_SET(shm_vols[0]->global_buf_ref,
+    (void *) &SHM_GET(shm_vols[0]->gbd_head_ref)[n_gbd]);  //glob buffs
+  SHM_SET(shm_vols[0]->zero_block_ref,
+    (void *) &(((u_char *)SHM_GET(shm_vols[0]->global_buf_ref))[gmb*MBYTE]));
 						// pointer to zero blk
 
-  systab->vol[0]->jrnbuf =                      // JRN buf
-    (void *)((void *)systab->vol[0]->zero_block + hbuf[3]);
-  systab->vol[0]->jrnbufcap  = jkb * KBYTE;     // the size
-  systab->vol[0]->jrnbufsize = 0;               // buffer empty
-  systab->vol[0]->syncjrn    = syncjrn;         // sync flag
+  SHM_SET(shm_vols[0]->jrnbuf_ref,                      // JRN buf
+    (void *)((void *)SHM_GET(shm_vols[0]->zero_block_ref) + hbuf[3]));
+  shm_vols[0]->jrnbufcap  = jkb * KBYTE;     // the size
+  shm_vols[0]->jrnbufsize = 0;               // buffer empty
+  shm_vols[0]->syncjrn    = syncjrn;         // sync flag
 
-  systab->vol[0]->last_blk_used =               // setup last_blk_used[]
-    (void *) ((void*)systab->vol[0]->jrnbuf + jkb * KBYTE);
-  systab->vol[0]->last_idx_used =               // setup last_idx_used[]
-    (void *) ((void*)systab->vol[0]->last_blk_used + sizeof(u_int)*netjobs);
-  systab->vol[0]->last_blk_written =            // setup last_blk_written[]
-    (void *) ((void*)systab->vol[0]->last_idx_used + sizeof(u_int)*netjobs);
+  SHM_SET(shm_vols[0]->last_blk_used_ref,               // setup last_blk_used[]
+    (void *) ((void*)SHM_GET(shm_vols[0]->jrnbuf_ref) + jkb * KBYTE));
+  SHM_SET(shm_vols[0]->last_idx_used_ref,               // setup last_idx_used[]
+    (void *) ((void*)SHM_GET(shm_vols[0]->last_blk_used_ref) + sizeof(u_int)*netjobs));
+  SHM_SET(shm_vols[0]->last_blk_written_ref,            // setup last_blk_written[]
+    (void *) ((void*)SHM_GET(shm_vols[0]->last_idx_used_ref) + sizeof(u_int)*netjobs));
 
-  systab->vol[0]->rbd_head =                    //rbds
-    (void *) ((void*)systab->vol[0]->last_blk_written + sizeof(u_int)*netjobs);
-  systab->vol[0]->rbd_end = ((void *)systab 
-	+ share_size - systab->addsize); 	// end of share
+  SHM_SET(shm_vols[0]->rbd_head_ref,                    //rbds
+    (void *) ((void*)SHM_GET(shm_vols[0]->last_blk_written_ref) + sizeof(u_int)*netjobs));
+  SHM_SET(shm_vols[0]->rbd_end_ref, ((void *)systab
+	+ share_size - systab->addsize)); 	// end of share
 
-  systab->vol[0]->shm_id = shar_mem_id;		// set up share id
+  shm_vols[0]->shm_id = shar_mem_id;		// set up share id
   systab->sem_id = sem_id;			// set up semaphore id
-  systab->vol[0]->map_dirty_flag = 0;		// clear dirty map flag
-  systab->vol[0]->hash_start = 0;               // start searching here
-  systab->vol[0]->volset_size = volset_size;    // save vol_def size
-  systab->vol[0]->gmb         = gmb;            // global bufffer cache in MB
-  systab->vol[0]->jkb         = jkb;            // jrn buffer cache in KB
-  systab->vol[0]->gbsync      = DEFAULT_GBSYNC; // global buffer sync in sec
+  shm_vols[0]->map_dirty_flag = 0;		// clear dirty map flag
+  shm_vols[0]->hash_start = 0;               // start searching here
+  shm_vols[0]->volset_size = volset_size;    // save vol_def size
+  shm_vols[0]->gmb         = gmb;            // global bufffer cache in MB
+  shm_vols[0]->jkb         = jkb;            // jrn buffer cache in KB
+  shm_vols[0]->gbsync      = DEFAULT_GBSYNC; // global buffer sync in sec
 
   bzero(semtab, sizeof(semtab));
 
   if ( (realpath( file, fullpathvol) ) )	// get full path
     { if (strlen(fullpathvol) < VOL_FILENAME_MAX) // if can fit in our struct
-        { strcpy( systab->vol[0]->file_name, 	// copy this full path into
+        { strcpy( shm_vols[0]->file_name, 	// copy this full path into
 		  fullpathvol );		// the vol_def structure
         }					// end if path will fit
       else						// otherwise
         { i = VOL_FILENAME_MAX - strlen(fullpathvol);	// copy as much as
-          strcpy( systab->vol[0]->file_name,		// is possible, thats
+          strcpy( shm_vols[0]->file_name,		// is possible, thats
 		  &fullpathvol[i] );			// the best we can do
         }						// end length testing
     }							// end realpath worked
@@ -443,7 +444,7 @@ int INIT_Start( char *file,                     // database
 
   i = shmctl(shar_mem_id, (IPC_STAT), &sbuf);	// get status for later
   i = lseek(dbfd, 0, SEEK_SET);			// re-point at start of file
-  i = read(dbfd, systab->vol[0]->vollab, hbuf[2]); // read label & map block
+  i = read(dbfd, SHM_GET(shm_vols[0]->vollab_ref), hbuf[2]); // read label & map block
   if (i < hbuf[2])                              // in case of error
   { fprintf( stderr, "Read of label/map block failed\n - %s\n", //complain
             strerror(errno));                   // what was returned
@@ -453,19 +454,19 @@ int INIT_Start( char *file,                     // database
     return(errno);                              // exit with error
   }
 
-  if (systab->vol[0]->vollab->clean == 0)	// if not a clean dismount
+  if (SHM_GET(shm_vols[0]->vollab_ref)->clean == 0)	// if not a clean dismount
   { fprintf(stderr, "WARNING: Volume was not dismounted properly!\n");
-    systab->vol[0]->upto = 1;			// mark for cleaning
+    shm_vols[0]->upto = 1;			// mark for cleaning
   }
   else
-  { systab->vol[0]->vollab->clean = 0;		// mark as mounted, was 1
-    systab->vol[0]->map_dirty_flag |= VOLLAB_DIRTY; // and map needs writing
+  { SHM_GET(shm_vols[0]->vollab_ref)->clean = 0;		// mark as mounted, was 1
+    shm_vols[0]->map_dirty_flag |= VOLLAB_DIRTY; // and map needs writing
   }
   jobs = jobs/DAEMONS;                          // number of daemons
   if (jobs < MIN_DAEMONS) jobs = MIN_DAEMONS;   // minimum of MIN_DAEMONS
   if (jobs > MAX_DAEMONS) jobs = MAX_DAEMONS;	// and the max
-  systab->vol[0]->num_of_daemons = jobs;	// initalise this
-  systab->vol[0]->num_of_net_daemons = netdaemons;
+  shm_vols[0]->num_of_daemons = jobs;	// initalise this
+  shm_vols[0]->num_of_net_daemons = netdaemons;
 
   curr_lock = 0;                                // clear lock on globals
 #ifdef MV1_SHSEM
@@ -478,8 +479,8 @@ int INIT_Start( char *file,                     // database
   volnum = 1;
 
 #ifdef MV1_CKIT
-  ck_ring_init(&systab->vol[volnum-1]->dirtyQ, NUM_DIRTY);
-  ck_ring_init(&systab->vol[volnum-1]->garbQ,  NUM_GARB);
+  ck_ring_init(&shm_vols[volnum-1]->dirtyQ, NUM_DIRTY);
+  ck_ring_init(&shm_vols[volnum-1]->garbQ,  NUM_GARB);
 #endif
 
   while (SemOp( SEM_WD, WRITE));		// lock WD
@@ -499,35 +500,36 @@ int INIT_Start( char *file,                     // database
   if (systab->maxjob == 1)			// if in single user mode
   { fprintf(stderr, "WARNING: Single user, journaling not started.\n");
   }
-  else if ((systab->vol[0]->vollab->journal_requested) &&
-           (systab->vol[0]->vollab->journal_file[0]))
+  else if ((SHM_GET(shm_vols[0]->vollab_ref)->journal_requested) &&
+           (SHM_GET(shm_vols[0]->vollab_ref)->journal_file[0]))
   { while (SemOp( SEM_GLOBAL, WRITE));		// lock GLOBAL
     OpenJournal(0, 1);
-    if (systab->vol[0]->vollab->journal_available)// available ?
-      systab->vol[0]->jnl_seq = 1;		//   start jnl sequence
+    if (SHM_GET(shm_vols[0]->vollab_ref)->journal_available)// available ?
+      shm_vols[0]->jnl_seq = 1;		//   start jnl sequence
     SemOp( SEM_GLOBAL, -WRITE);			// unlock global
   }						// end journal stuff
   
   SemOp( SEM_WD, -WRITE);			// release WD lock
 
-  gptr = systab->vol[0]->gbd_head; 		// get start of gbds
-  ptr = (u_char *) systab->vol[0]->global_buf;	// get start of Globuff
-  for (i = 0; i < systab->vol[0]->num_gbd; i++)	// for each GBD
-  { gptr[i].mem = (struct DB_BLOCK *) ptr;	// point at block
-    ptr += systab->vol[0]->vollab->block_size;	// point at next
-    if (i < (systab->vol[0]->num_gbd - 1))	// all but the last
-    { gptr[i].next = &gptr[i+1];		// link to next
+  gptr = SHM_GET(shm_vols[0]->gbd_head_ref); 		// get start of gbds
+  ptr = (u_char *) SHM_GET(shm_vols[0]->global_buf_ref);	// get start of Globuff
+  for (i = 0; i < shm_vols[0]->num_gbd; i++)	// for each GBD
+  { SHM_SET(gptr[i].mem_ref, (struct DB_BLOCK *) ptr);	// point at block
+    ptr += SHM_GET(shm_vols[0]->vollab_ref)->block_size;	// point at next
+    if (i < (shm_vols[0]->num_gbd - 1))	// all but the last
+    { SHM_SET(gptr[i].next_ref, &gptr[i+1]);		// link to next
     }
     else					// the last
-    { gptr[i].next = NULL;			// end of list
+    { SHM_SET(gptr[i].next_ref, NULL);			// end of list
     }
-    systab->vol[0]->gbd_hash[ GBD_HASH ] = gptr; // head of free list
-    gptr[i].prev = NULL;                        // no prev in free list
+    SHM_SET(shm_vols[0]->gbd_hash_ref[ GBD_HASH ], gptr); // head of free list
+    SHM_SET(gptr[i].prev_ref, NULL);                        // no prev in free list
     gptr[i].hash = GBD_HASH;                    // store hash
     gptr[i].vol = 0;                            // vol[] index
   }						// end setup gbds
 
   Routine_Init();				// and the routine junk
+  __atomic_store_n(&systab->shm_magic, SHM_MAGIC, __ATOMIC_RELEASE);
   i = shmdt(systab);                            // detach the shared mem
   i = close(dbfd);                              // close the database
   printf( "MUMPS environment initialized.\n");  // say something

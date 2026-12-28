@@ -60,11 +60,11 @@ short getvol(cstring *vol)			// get vol number for vol
   s = vol->len;					// get len
   if (s < MAX_NAME_BYTES) s++;			// include term null if poss
   for (i = 0; i < MAX_VOL; i++)			// scan the volumes
-  { if (systab->vol[i]->vollab == NULL) break;  // continue if none in slot
-    if (systab->vol[i]->local_name[0])
-      ptr = &systab->vol[i]->local_name[0];
+  { if (SHM_GET(shm_vols[i]->vollab_ref) == NULL) break;  // continue if none in slot
+    if (shm_vols[i]->local_name[0])
+      ptr = &shm_vols[i]->local_name[0];
     else
-      ptr = &systab->vol[i]->vollab->volnam.var_cu[0];
+      ptr = &SHM_GET(shm_vols[i]->vollab_ref)->volnam.var_cu[0];
     if (bcmp(ptr, vol->buf, s) != 0) continue;	// if not the same continue
     return (short) i + 1;			// return vol number
   }
@@ -79,7 +79,7 @@ short getuci(cstring *uci, int vol)		// get uci number
   if (vol == 0) vol = partab.jobtab->vol;	// get current vol
   vol--;					// make internal reference
   for (i = 0; i < UCIS; i++)			// scan the ucis
-  { if (bcmp(&systab->vol[vol]->vollab->uci[i].name.var_cu[0],
+  { if (bcmp(&SHM_GET(shm_vols[vol]->vollab_ref)->uci[i].name.var_cu[0],
 	     uci->buf, s) == 0) return (short) i + 1;
   }
   return (-ERRM26);				// complain - no such
@@ -134,7 +134,7 @@ short buildmvar(mvar *var, int nul_ok, int asp) // build an mvar
       X_Clear(var->name.var_xu);		// clear the name
     }
     else
-    { p = (rbd *) (partab.jobtab->dostk[partab.jobtab->cur_do].routine);
+    { p = (rbd *) (SHM_GET(partab.jobtab->dostk[partab.jobtab->cur_do].routine_ref));
       //vt = (chr_q *) (((u_char *) p) + p->var_tbl); // point at var table
       //var->name.var_qu = vt[i];		// get the var name
       vt = (chr_x *) (((u_char *) p) + p->var_tbl); // point at var table

@@ -94,13 +94,13 @@ static short Get_data_once(int dir)		                        // locate a record
     }
   }
 
-  if (systab->vol[db_var.volset-1]->vollab == NULL)	// vol still mounted?
+  if (SHM_GET(shm_vols[db_var.volset-1]->vollab_ref) == NULL)	// vol still mounted?
   { return logit(2,(-ERRM26));				// no - error
   }
-  if (systab->vol[db_var.volset-1]->local_name[0])      // remote VOL?
+  if (shm_vols[db_var.volset-1]->local_name[0])      // remote VOL?
   { return logit(21,-(ERRZ91 + ERRMLAST));
   }
-  if (systab->vol[volnum-1]->flags & VOL_PROTECT)
+  if (shm_vols[volnum-1]->flags & VOL_PROTECT)
     return -(ERRZ92 + ERRMLAST);
   // Check the deadline after acquiring the real read lock; a waiting job
   // must not use a snapshot which expired while it was waiting.
@@ -109,19 +109,19 @@ static short Get_data_once(int dir)		                        // locate a record
   // A local snapshot starts at the directory or its private leaf hint,
   // never at a live allocation bitmap/last-used hint of a newer tree.
   if (gbd_local_state != LB_DISABLED &&
-      systab->vol[volnum-1]->last_blk_used[MV1_PID])
-    systab->vol[volnum-1]->last_blk_used[MV1_PID] = 0;
+      SHM_GET(shm_vols[volnum-1]->last_blk_used_ref)[MV1_PID])
+    SHM_GET(shm_vols[volnum-1]->last_blk_used_ref)[MV1_PID] = 0;
   if (gbd_local_state == LB_ENABLED && dir == 0 && db_var.slen &&
       bcmp("$GLOBAL\0", &db_var.name.var_cu[0], 8))
   { ptr = LB_LastLeaf();
     if (ptr)
-    { ATOMIC_INCREMENT(systab->vol[volnum-1]->stats.lasttry);
+    { ATOMIC_INCREMENT(shm_vols[volnum-1]->stats.lasttry);
       level = LAST_USED_LEVEL;
       blk[level] = ptr;
       s = Locate(&db_var.slen);
       if (s >= 0 ||
-          (s == -ERRM7 && Index <= ptr->mem->last_idx && Index > LOW_INDEX))
-      { ATOMIC_INCREMENT(systab->vol[volnum-1]->stats.lastok);
+          (s == -ERRM7 && Index <= SHM_GET(ptr->mem_ref)->last_idx && Index > LOW_INDEX))
+      { ATOMIC_INCREMENT(shm_vols[volnum-1]->stats.lastok);
         for (i = 0; i < level; i++) blk[i] = NULL;
         return s < 0 ? s : record->len;
       }
@@ -133,23 +133,23 @@ static short Get_data_once(int dir)		                        // locate a record
       (bcmp("$GLOBAL\0", &db_var.name.var_cu[0], 8) == 0) || // if ^$G
       (dir != 0) || (!db_var.slen) ||					// or level or backward
       /* NB. we CAN write without journaling */
-      (// (systab->vol[volnum - 1]->vollab->journal_available) && // or journaling
+      (// (shm_vols[volnum - 1]->vollab->journal_available) && // or journaling
        (writing + wanna_writing)))		        // and writing
-  { systab->vol[volnum - 1]->last_blk_used[MV1_PID] = 0; // zot this
+  { SHM_GET(shm_vols[volnum - 1]->last_blk_used_ref)[MV1_PID] = 0; // zot this
   }
   else
-  { i = systab->vol[volnum - 1]->last_blk_used[MV1_PID];// get last used
+  { i = SHM_GET(shm_vols[volnum - 1]->last_blk_used_ref)[MV1_PID];// get last used
     if ((i) &&                                          // any used ?
-        ((((u_char *)systab->vol[volnum-1]->map)[i>>3]) &(1<<(i&7))))
+        ((((u_char *)SHM_GET(shm_vols[volnum-1]->map_ref))[i>>3]) &(1<<(i&7))))
 							// still allocated ?
-    { ATOMIC_INCREMENT(systab->vol[volnum-1]->stats.lasttry); // count a try
-      ptr = systab->vol[volnum-1]->gbd_hash[GBD_BUCKET(i)]; // get listhead
+    { ATOMIC_INCREMENT(shm_vols[volnum-1]->stats.lasttry); // count a try
+      ptr = SHM_GET(shm_vols[volnum-1]->gbd_hash_ref[GBD_BUCKET(i)]); // get listhead
       while (ptr != NULL)				// for each in list
       { if (ptr->block == i)				// found it
         { //if ((ptr->mem->global != db_var.name.var_qu) || // wrong global or
-          if ((X_NE(ptr->mem->global,
+          if ((X_NE(SHM_GET(ptr->mem_ref)->global,
                                 db_var.name.var_xu)) || // wrong global or
-	      (ptr->mem->type != (db_var.uci + 64)) ||	// wrong uci/type or
+	      (SHM_GET(ptr->mem_ref)->type != (db_var.uci + 64)) ||	// wrong uci/type or
 	      (GBD_ACCESSED(ptr) <= (time_t) 0))	// not available
           { break;					// exit the loop
 	  }
@@ -158,9 +158,9 @@ static short Get_data_once(int dir)		                        // locate a record
 	  s = Locate(&db_var.slen);	                // check for the key
 	  if ((s >= 0) ||				// if found or
 	      ((s == -ERRM7) &&				// not found and
-	       (Index <= blk[level]->mem->last_idx) &&	// still in block
+	       (Index <= SHM_GET(blk[level]->mem_ref)->last_idx) &&	// still in block
 	       (Index > LOW_INDEX)))			// not at begining
-	  { ATOMIC_INCREMENT(systab->vol[volnum-1]->stats.lastok);
+	  { ATOMIC_INCREMENT(shm_vols[volnum-1]->stats.lastok);
                                                         // count success
 	    GBD_TOUCH(blk[level]);	// accessed
             REFD_MARK(blk[level]);
@@ -170,7 +170,7 @@ static short Get_data_once(int dir)		                        // locate a record
 	    if (!s)					// if ok
 	    { s = record->len;				// get the dbc
 	    }
-	    if ((writing) && (blk[level]->dirty == NULL)) // if writing
+	    if ((writing) && (SHM_GET(blk[level]->dirty_ref) == NULL)) // if writing
 	    { Reserve_GBD(blk[level]);                  //  reserve it
 	    }
 	    if ((!db_var.slen) && (!s) &&
@@ -184,13 +184,13 @@ static short Get_data_once(int dir)		                        // locate a record
 	  level = 0;					// and this
 	  break;					// and exit loop
         }						// end found block
-        ptr = ptr->next;				// get next
+        ptr = SHM_GET(ptr->next_ref);				// get next
       }							// end while ptr
     }							// end last used stuff
-    systab->vol[volnum - 1]->last_blk_used[MV1_PID] = 0;// zot it
+    SHM_GET(shm_vols[volnum - 1]->last_blk_used_ref)[MV1_PID] = 0;// zot it
   }
 
-  i = systab->vol[db_var.volset-1]->vollab->uci[db_var.uci-1].global;
+  i = SHM_GET(shm_vols[db_var.volset-1]->vollab_ref)->uci[db_var.uci-1].global;
 							// get directory blk#
   if (!i)						// if nosuch
   { return logit(4,(-ERRM26));				// then error
@@ -245,10 +245,10 @@ static short Get_data_once(int dir)		                        // locate a record
   if (s < 0)						// error?
   { return logit(9,s);					// give up
   }
-  while (blk[level]->mem->type < 65)			// while we have ptrs
+  while (SHM_GET(blk[level]->mem_ref)->type < 65)			// while we have ptrs
   { 
     //if (blk[level]->mem->global != db_var.name.var_qu)
-    if (X_NE(blk[level]->mem->global, db_var.name.var_xu))
+    if (X_NE(SHM_GET(blk[level]->mem_ref)->global, db_var.name.var_xu))
     { return logit(10,-(ERRMLAST+ERRZ61));		// database stuffed
     }
     s = Locate(&db_var.slen);				// locate the key
@@ -282,15 +282,15 @@ static short Get_data_once(int dir)		                        // locate a record
   }							// end while ptr
 
   //if (blk[level]->mem->global != db_var.name.var_qu)
-  if (X_NE(blk[level]->mem->global, db_var.name.var_xu))
+  if (X_NE(SHM_GET(blk[level]->mem_ref)->global, db_var.name.var_xu))
   { return logit(14,-(ERRMLAST+ERRZ61));		// database stuffed
   }
   s = Locate(&db_var.slen);				// locate key in data
   if (dir < 1 && gbd_local_state != LB_DISABLED)
     LB_RememberLeaf(i);
   if (dir < 1 && gbd_local_state == LB_DISABLED)					        // if not a pointer
-  { systab->vol[volnum - 1]->last_blk_used[MV1_PID] = i;// set last used
-    systab->vol[volnum - 1]->last_idx_used[MV1_PID] = Index;
+  { SHM_GET(shm_vols[volnum - 1]->last_blk_used_ref)[MV1_PID] = i;// set last used
+    SHM_GET(shm_vols[volnum - 1]->last_idx_used_ref)[MV1_PID] = Index;
   }
   if ((!db_var.slen) && (!s) &&
       ((partab.jobtab->last_block_flags[volnum - 1] & GL_TOP_DEFINED) == 0))
@@ -325,7 +325,7 @@ short DB_RestartRead(void)
   if (s < 0) return s;
   // Preflight may itself drop the lock. No tree pointers are live here.
   Get_GBDsEx(MAXTREEDEPTH + 2, 1);
-  systab->vol[volnum-1]->last_blk_used[MV1_PID] = 0;
+  SHM_GET(shm_vols[volnum-1]->last_blk_used_ref)[MV1_PID] = 0;
   return 0;
 }
 

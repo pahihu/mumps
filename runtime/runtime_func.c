@@ -151,7 +151,7 @@ int mv1log(int depth,const char *fmt,...)
 
   if (!dolog) return 0;
 
-  fprintf(stderr,"\n#%08llX ",0xFFFFFFFF & systab->vol[volnum-1]->vollab->txid);
+  fprintf(stderr,"\n#%08llX ",0xFFFFFFFF & SHM_GET(shm_vols[volnum-1]->vollab_ref)->txid);
   for (i = 0; i < depth; i++)
      fprintf(stderr,"  ");
 
@@ -1246,19 +1246,19 @@ short Dstack1x(u_char *ret_buffer, int level, int job)
 { int i;					// a usefull int
   ret_buffer[0] = '\0';				// null terminate
   if (level < -1) return 0;			// junk
-  i = systab->jobtab[job].cur_do;		// default
-  if (systab->jobtab[job].error_frame > systab->jobtab[job].cur_do)
-    i = systab->jobtab[job].error_frame;	// ensure we have the error bit
+  i = shm_jobs[job].cur_do;		// default
+  if (shm_jobs[job].error_frame > shm_jobs[job].cur_do)
+    i = shm_jobs[job].error_frame;	// ensure we have the error bit
   if (level > i) return 0;			// nothing there
   if (level == -1)
     return itocstring(ret_buffer, i);		// return the number
   if (level == 0)
-  { if (systab->jobtab[job].dostk[0].type == TYPE_JOB)
+  { if (shm_jobs[job].dostk[0].type == TYPE_JOB)
       return mcopy((u_char *) "JOB", ret_buffer, 3);	// for a JOB command
     return mcopy((u_char *) "RUN", ret_buffer, 3);		// normal run
   }
-  if (level == systab->jobtab[job].error_frame) level = STM1_FRAME; // err frame
-  i = systab->jobtab[job].dostk[level].type & 127; // get the type
+  if (level == shm_jobs[job].error_frame) level = STM1_FRAME; // err frame
+  i = shm_jobs[job].dostk[level].type & 127; // get the type
   if (i == TYPE_RUN) return mcopy((u_char *) "BREAK", ret_buffer, 5);
   if (i == TYPE_DO) return mcopy((u_char *) "DO", ret_buffer, 2);
   if (i == TYPE_EXTRINSIC) return mcopy((u_char *) "$$", ret_buffer, 2);
@@ -1286,9 +1286,9 @@ short Dstack2x(u_char *ret_buffer, int level, cstring *code, int job)
 
   ret_buffer[0] = '\0';				// null terminate
   if (level < 0) return 0;			// junk
-  i = systab->jobtab[job].cur_do;		// default
-  if (systab->jobtab[job].error_frame > systab->jobtab[job].cur_do)
-    i = systab->jobtab[job].error_frame;	// ensure we have the error bit
+  i = shm_jobs[job].cur_do;		// default
+  if (shm_jobs[job].error_frame > shm_jobs[job].cur_do)
+    i = shm_jobs[job].error_frame;	// ensure we have the error bit
   if (level > i) return 0;			// nothing there
   if (strncasecmp((const char *) code->buf, "ecode\0", 6) == 0) arg2 = 1;
   else if (strncasecmp((const char *) code->buf, "mcode\0", 6) == 0) arg2 = 2;
@@ -1311,32 +1311,32 @@ short Dstack2x(u_char *ret_buffer, int level, cstring *code, int job)
     if (s == -ERRM6) s = 0;			// allow for not there
     return s;
   }
-  if ((level == systab->jobtab[job].error_frame) &&
+  if ((level == shm_jobs[job].error_frame) &&
       (level)) level = STM1_FRAME; 		// err frame adjust
-  if ((((systab->jobtab[job].dostk[level].type & 127) == TYPE_XECUTE) ||
-       ((systab->jobtab[job].dostk[level].type & 127) == TYPE_RUN) ||
-       ((systab->jobtab[job].dostk[level].type & 127) == TYPE_JOB)) &&
-       //(systab->jobtab[job].dostk[level].rounam.var_qu == 0))
-       (X_Empty(systab->jobtab[job].dostk[level].rounam.var_xu)))
+  if ((((shm_jobs[job].dostk[level].type & 127) == TYPE_XECUTE) ||
+       ((shm_jobs[job].dostk[level].type & 127) == TYPE_RUN) ||
+       ((shm_jobs[job].dostk[level].type & 127) == TYPE_JOB)) &&
+       //(shm_jobs[job].dostk[level].rounam.var_qu == 0))
+       (X_Empty(shm_jobs[job].dostk[level].rounam.var_xu)))
   { if (arg2 == 2)				// "MCODE"
     { ret_buffer[0] = '\0';			// JIC
-      if (systab->jobtab[job].cur_do < level) return 0; // no can do
+      if (shm_jobs[job].cur_do < level) return 0; // no can do
       if (job != MV1_PID) return (0); // can't find
-      p = (u_char *)systab->jobtab[job].dostk[level].routine;
+      p = (u_char *)SHM_GET(shm_jobs[job].dostk[level].routine_ref);
       if (p == NULL) return 0;			// nothing there
       for (i = 0; ((ret_buffer[i] = p[i])); i++); // copy it
       return i;					// return the count
     }
     return mcopy((u_char *) "XECUTE", ret_buffer, 6);	// "PLACE"
   }
-  rounam = &(systab->jobtab[job].dostk[level].rounam); // point at routine name
-  line = systab->jobtab[job].dostk[level].line_num; // get line number
+  rounam = &(shm_jobs[job].dostk[level].rounam); // point at routine name
+  line = shm_jobs[job].dostk[level].line_num; // get line number
   if (arg2 == 2)				// "MCODE"
   { var = (mvar *) ret_buffer;			// use same space for mvar
     var->nsubs = 255;
     X_set("$ROUTINE", &var->name.var_cu[0], 8); // copy in $ROUTINE
-    var->volset = systab->jobtab[job].rvol;	// vol number
-    var->uci = systab->jobtab[job].ruci;	// uci number
+    var->volset = shm_jobs[job].rvol;	// vol number
+    var->uci = shm_jobs[job].ruci;	// uci number
     if (rounam->var_cu[0] == '%')               // check for a percent rou
     { var->uci    = 1; 
       var->volset = 1;
@@ -1577,12 +1577,12 @@ short Dview(u_char *ret_buffer, int chan, int loc,
 
   if (chan > -1 || chan < -MAX_VOL) return -(ERRMLAST+ERRZ63);	// must be negative for now
   chan = (-chan) - 1;				// negate it and 0 base
-  if (partab.jobtab->view[chan] == NULL)	// got a block
+  if (SHM_GET(partab.jobtab->view_ref[chan]) == NULL)	// got a block
     return -(ERRMLAST+ERRZ63);			// no - die
-  vb = (u_char *) partab.jobtab->view[chan]->mem; // get block mem address
+  vb = (u_char *) SHM_GET(SHM_GET(partab.jobtab->view_ref[chan])->mem_ref); // get block mem address
   if ((loc < 0) || 
       (size < 1) ||
-      ((loc + size) > systab->vol[chan]->vollab->block_size))
+      ((loc + size) > SHM_GET(shm_vols[chan]->vollab_ref)->block_size))
     return -(ERRMLAST+ERRZ63);			// out of range - die
   vb = vb + loc;				// offset to locn
   if (value == NULL)				// a read?
@@ -2459,11 +2459,11 @@ short Dzincrement2P(cstring *ret, mvar *var, cstring *expr, int reserve)
     { return s;
     }
 
-    if (systab->vol[volnum - 1]->flags & VOL_RDONLY)// read-only ?
+    if (shm_vols[volnum - 1]->flags & VOL_RDONLY)// read-only ?
     { return -(ERRZ93 + ERRMLAST);		//   exit on error
     }
 
-    if (systab->vol[volnum-1]->local_name[0])  	// remote VOL ?
+    if (shm_vols[volnum-1]->local_name[0])  	// remote VOL ?
     { if (s > 0)
         return -(ERRM38);
       return DGP_ZIncrement(volnum-1, ret, &db_var, expr);
@@ -2543,7 +2543,7 @@ short Dzincrement2(cstring *ret, mvar *var, cstring *expr)
     s = Copy2local(var, "SEQ");
     if (s < 0) return s;
     if (s > 0) return -ERRM38;
-    if (systab->vol[volnum-1]->flags & VOL_RDONLY)
+    if (shm_vols[volnum-1]->flags & VOL_RDONLY)
       return -(ERRZ93+ERRMLAST);
     resolved = db_var;
     UTIL_Mvar2Simple(&resolved, &ref);

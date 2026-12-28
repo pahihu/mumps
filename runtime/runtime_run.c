@@ -1276,7 +1276,7 @@ short run(long savasp, long savssp)		// run compiled code
       case VARJ:				// $J[OB]
 	cptr = (cstring *) &sstk[ssp];		// where we will put it
 	cptr->len = itocstring(cptr->buf,
-  	            (partab.jobtab - systab->jobtab) + 1); // return it
+                    (partab.jobtab - shm_jobs) + 1); // return it
 	ssp = ssp + sizeof(short) + cptr->len + 1; // point past it
 	astk[asp++] = (u_char *) cptr;		// stack it
 	break;
@@ -1955,14 +1955,14 @@ short run(long savasp, long savssp)		// run compiled code
 	  if (var->volset)			// vol specified ?
 	  { 					// NEED VOLSET CHECKS LATER
 	    if (var->volset != 1) ERROR(-ERRM26) // not there
-	    list = &systab->vol[0]->vollab->volnam; // point at vol name
+	    list = &SHM_GET(shm_vols[0]->vollab_ref)->volnam; // point at vol name
 	    for (args = 0; args < MAX_NAME_BYTES; args++)// use a random int
 	    { if (list->var_cu[args] == 0) break; // quit on null
 	      cptr->buf[i++] = list->var_cu[args]; // copy a character
 	    }
 	    cptr->buf[i++] = ',';		// add the comma
 	  }					// end volset processing
-	  list = &systab->vol[0]->vollab->uci[var->uci - 1].name; // ucitab
+	  list = &SHM_GET(shm_vols[0]->vollab_ref)->uci[var->uci - 1].name; // ucitab
 	  for (args = 0; args < MAX_NAME_BYTES; args++)	// use a random int
 	  { if (list->var_cu[args] == 0) break; // quit on null
 	    cptr->buf[i++] = list->var_cu[args]; // copy a character
@@ -2117,26 +2117,26 @@ short run(long savasp, long savssp)		// run compiled code
 	  i = -i;				// negate i
 	  if (i > MAX_VOL) ERROR(-(ERRMLAST+ERRZ63)) // junk
 	  if (j > -1)				// a release or get?
-	  { if (partab.jobtab->view[i - 1] != NULL) // anything there?
-            { s =DB_ViewRel(i, partab.jobtab->view[i - 1]); // yes - release it
+	  { if (SHM_GET(partab.jobtab->view_ref[i - 1]) != NULL) // anything there?
+            { s =DB_ViewRel(i, SHM_GET(partab.jobtab->view_ref[i - 1])); // yes - release it
               if (s < 0) ERROR(s)               // failed? then die
             }
-	    partab.jobtab->view[i - 1] = NULL;	// say it's released
+	    SHM_SET(partab.jobtab->view_ref[i - 1], NULL);	// say it's released
 	    if (j == 0) break;			// done if release
-	    partab.jobtab->view[i - 1] =
-	      DB_ViewGet(i, j);			// get another block
-	    if (partab.jobtab->view[i - 1] == NULL) // failed?
+	    SHM_SET(partab.jobtab->view_ref[i - 1],
+	      DB_ViewGet(i, j));			// get another block
+	    if (SHM_GET(partab.jobtab->view_ref[i - 1]) == NULL) // failed?
 	      ERROR(-(ERRMLAST+ERRZ63))		// die
 	    break;				// and exit
 	  }
 	  j = -j;				// negate block number
-	  if (partab.jobtab->view[i - 1] == NULL) // do we have a block?
+	  if (SHM_GET(partab.jobtab->view_ref[i - 1]) == NULL) // do we have a block?
 	    ERROR(-(ERRMLAST+ERRZ63))		// no - die
-	  if (partab.jobtab->view[i - 1]->block != j)
+	  if (SHM_GET(partab.jobtab->view_ref[i - 1])->block != j)
 	    ERROR(-(ERRMLAST+ERRZ63))		// wrong block - die
-	  s = DB_ViewPut(i, partab.jobtab->view[i - 1]); // mark for write
+	  s = DB_ViewPut(i, SHM_GET(partab.jobtab->view_ref[i - 1])); // mark for write
           if (s < 0) ERROR(s)                   // failed? then die
-	  partab.jobtab->view[i - 1] = NULL;	// say it's released
+	  SHM_SET(partab.jobtab->view_ref[i - 1], NULL);	// say it's released
 	  break;				// and exit
 	}
 	ERROR(-(ERRMLAST+ERRZ63))		// general VIEW error
@@ -2156,7 +2156,7 @@ short run(long savasp, long savssp)		// run compiled code
           if (0 == i)                           // no VOL?
           { i = partab.jobtab->rvol;            //   use ROUTINE_VOL
           }
-          if (systab->vol[i - 1]->local_name[0])// cannot compile
+          if (shm_vols[i - 1]->local_name[0])// cannot compile
             ERROR(-(ERRMLAST+ERRZ84))           //  on remote volume
 	  j = Compile_Routine(var,		// compile this routine
 			      var2,		// from here
@@ -2337,7 +2337,7 @@ short run(long savasp, long savssp)		// run compiled code
 	      (partab.jobtab->rvol == partab.jobtab->dostk[i].vol))
 	  { bcopy( &partab.jobtab->dostk[i], curframe, sizeof(do_frame));
 	    curframe->flags = 0;		// flag no attach etc
-	    rouadd = (rbd *) partab.jobtab->dostk[i].routine; // setup rou addr
+	    rouadd = (rbd *) SHM_GET(partab.jobtab->dostk[i].routine_ref); // setup rou addr
 	    break;				// copy and exit
 	  }
 	if (rouadd == NULL)			// if the above failed
@@ -2356,7 +2356,7 @@ short run(long savasp, long savssp)		// run compiled code
 	  { partab.jobtab->cur_do--;		// back to original frame
 	    ERROR(-(ERRZ59+ERRMLAST))		// give up
 	  }
-	  curframe->routine = (u_char *) rouadd; // save address
+	  SHM_SET(curframe->routine_ref, (u_char *) rouadd); // save address
 	  curframe->symbol = NULL;		// symbol table
 	  //curframe->rounam.var_qu = rou;	// routine name
 	  curframe->rounam.var_xu = rou;	// routine name
@@ -2717,14 +2717,14 @@ short run(long savasp, long savssp)		// run compiled code
 	  if (X_EQ(rou, partab.jobtab->dostk[i].rounam.var_xu) &&
 	      (partab.jobtab->ruci == partab.jobtab->dostk[i].uci) &&
 	      (partab.jobtab->rvol == partab.jobtab->dostk[i].vol))
-	  { rouadd = (rbd *) partab.jobtab->dostk[i].routine; // remember rou
+	  { rouadd = (rbd *) SHM_GET(partab.jobtab->dostk[i].routine_ref); // remember rou
 	    if (i != partab.jobtab->cur_do)
 	    { if (curframe->flags & DO_FLAG_ATT) // if current was an attach
-	      { ST_SymDet(((rbd *) curframe->routine)->num_vars,
+	      { ST_SymDet(((rbd *) SHM_GET(curframe->routine_ref))->num_vars,
 	                  curframe->symbol); 	// detach symbols
-	 	Routine_Detach((rbd *) curframe->routine); // detach it
+                Routine_Detach((rbd *) SHM_GET(curframe->routine_ref)); // detach it
 	      }
-	      curframe->routine = (u_char *) rouadd; // where the routine is
+	      SHM_SET(curframe->routine_ref, (u_char *) rouadd); // where the routine is
 	      curframe->symbol = partab.jobtab->dostk[i].symbol; // same symb
 	      //curframe->rounam.var_qu = rou;		// the routine name
 	      curframe->rounam.var_xu = rou;		// the routine name
@@ -2743,11 +2743,11 @@ short run(long savasp, long savssp)		// run compiled code
 	  if (rouadd == ((rbd *)(-2)))		// wrong version
 	    ERROR(-(ERRZ59+ERRMLAST))		// give up
 	  if (curframe->flags & DO_FLAG_ATT)	// if current was an attach
-	  { ST_SymDet(((rbd *) curframe->routine)->num_vars,
+	  { ST_SymDet(((rbd *) SHM_GET(curframe->routine_ref))->num_vars,
 	              curframe->symbol); 	// detach symbols
-	    Routine_Detach((rbd *) curframe->routine); // detach it
+	    Routine_Detach((rbd *) SHM_GET(curframe->routine_ref)); // detach it
 	  }
-	  curframe->routine = (u_char *) rouadd; // save address
+	  SHM_SET(curframe->routine_ref, (u_char *) rouadd); // save address
 	  curframe->symbol = NULL;		// symbol table
 	  //curframe->rounam.var_qu = rou;	// routine name
 	  curframe->rounam.var_xu = rou;	// routine name
@@ -2829,7 +2829,7 @@ short run(long savasp, long savssp)		// run compiled code
 	partab.jobtab->dostk[partab.jobtab->cur_do].pc = mumpspc;
 	partab.jobtab->cur_do++;		// increment do frame
 	mumpspc = cptr->buf;			// new pc
-	partab.jobtab->dostk[partab.jobtab->cur_do].routine = tmp->buf;
+	SHM_SET(partab.jobtab->dostk[partab.jobtab->cur_do].routine_ref, tmp->buf);
 	partab.jobtab->dostk[partab.jobtab->cur_do].pc = mumpspc;
 	partab.jobtab->dostk[partab.jobtab->cur_do].symbol = NULL;
 	partab.jobtab->dostk[partab.jobtab->cur_do].newtab = NULL;
@@ -2903,9 +2903,9 @@ short run(long savasp, long savssp)		// run compiled code
 	infor = curframe->flags & DO_FLAG_FOR;	// reset for flag if reqd
 	if (curframe->flags & DO_FLAG_ATT) 	// if we attached
 	{ if (curframe->symbol != NULL)		// had some vars?
-	    ST_SymDet(((rbd *) curframe->routine)->num_vars,
+	    ST_SymDet(((rbd *) SHM_GET(curframe->routine_ref))->num_vars,
 	              curframe->symbol);	// detach symbols
-	  Routine_Detach((rbd *) curframe->routine); // detach routine
+	  Routine_Detach((rbd *) SHM_GET(curframe->routine_ref)); // detach routine
 	}
 	cptr = NULL;				// shut up the c compiler
 	if (opc == CMQUITA)			// if there was an arg
@@ -2976,7 +2976,7 @@ short run(long savasp, long savssp)		// run compiled code
 	  list[args++].var_xu = var->name.var_xu; // get each name
 	  if (X_Empty(list[args - 1].var_xu))	// an index type?
 	  { rouadd =
-	     (rbd *) (partab.jobtab->dostk[partab.jobtab->cur_do].routine);
+	     (rbd *) (SHM_GET(partab.jobtab->dostk[partab.jobtab->cur_do].routine_ref));
 	    //vt = (chr_q *) (((u_char *) rouadd) + rouadd->var_tbl);
 	    //list[args - 1].var_qu = vt[var->volset - 1]; // get the var name
 	    vt = (chr_x *) (((u_char *) rouadd) + rouadd->var_tbl);
@@ -3063,7 +3063,7 @@ short run(long savasp, long savssp)		// run compiled code
 	    ERROR(-(ERRMLAST+ERRZ13))		// not permitted
 	  if (var->volset)			// index type?
 	  { rouadd = (rbd *)
-	      (partab.jobtab->dostk[partab.jobtab->cur_do].routine);
+	      (SHM_GET(partab.jobtab->dostk[partab.jobtab->cur_do].routine_ref));
 	    //vt = (chr_q *) (((u_char *) rouadd) + rouadd->var_tbl);
 	    vt = (chr_x *) (((u_char *) rouadd) + rouadd->var_tbl);
 	    					// point at var table

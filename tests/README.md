@@ -26,6 +26,15 @@ Clean again before returning to the default backend. On macOS, the native
 shared-memory locks remain the default. Shut down all environments before
 switching binaries/backends; the shared-memory layouts differ.
 
+`make test-shared-memory` (also part of `test-database`) starts a disposable
+environment without a fixed hint, occupies its startup mapping in an
+independent API client, and requires that the client successfully attach at
+a different address. It executes an already-cached routine, accesses globals,
+takes locks, checks local snapshots, and verifies asynchronous writeback and
+reopen. It rejects incompatible headers and checks that another process
+reclaims a killed job's routine, lock and pinned VIEW references. An unusable hint must fall back to a normal kernel-selected address.
+Use the normal ASLR configuration; do not disable address randomization.
+
 The single-job test uses a one-megabyte cache, repeated writes and KILL of
 a much larger tree, reads and reopen checks. The native shared lock must
 queue exclusive daemon requests promptly when READ and WRITE have the same

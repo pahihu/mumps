@@ -79,7 +79,7 @@ int DB_ic(int volume, int block)                  	 // integrity checker
   if (volume < 1 || volume > MAX_VOL)					// within limits?
   { return (-ERRM26);					// no - error
   }
-  if (systab->vol[volume-1]->vollab == NULL)		// is it mounted?
+  if (SHM_GET(shm_vols[volume-1]->vollab_ref) == NULL)		// is it mounted?
   { return (-ERRM26);					// no - error
   }
   volnum = volume;					// save this
@@ -90,8 +90,8 @@ int DB_ic(int volume, int block)                  	 // integrity checker
   icerr = 0;						// clear errors
   doing_full = 0;					// and this
   outc = (cstring *) wrt_buf;				// for reporting
-  used = ((u_char *) systab->vol[volnum-1]->map);	// point at map
-  volsiz = systab->vol[volnum-1]->vollab->max_block;	// number of blocks
+  used = ((u_char *) SHM_GET(shm_vols[volnum-1]->map_ref));	// point at map
+  volsiz = SHM_GET(shm_vols[volnum-1]->vollab_ref)->max_block;	// number of blocks
   gbd_expired = 0;					// clear this
   for (level = 0; level < MAXTREEDEPTH; blk[level++] = NULL);
 
@@ -144,7 +144,7 @@ void ic_full()						// full check
   dlnk[0] = 1;						// say blk 0 used
 
   for (uci = 0; uci < UCIS; uci++)			// scan uci table
-  { b1 = systab->vol[volnum-1]->vollab->uci[uci].global; // get GD
+  { b1 = SHM_GET(shm_vols[volnum-1]->vollab_ref)->uci[uci].global; // get GD
     if (b1 == 0)					// if none
     { continue;						// ignore it
     }
@@ -307,21 +307,21 @@ u_int ic_block(u_int block, u_int points_at,
   { s = SemOp( SEM_GLOBAL, -curr_lock);		        // release the lock
     outc->len = sprintf((char *)&outc->buf[0],
       "%10d <- %10d marked free, type = %d",
-      block, points_at, blk[level]->mem->type);		// error msg
+      block, points_at, SHM_GET(blk[level]->mem_ref)->type);		// error msg
       icerr++;						// count it
       s = SQ_Write(outc);				// output it
       s = SQ_WriteFormat(SQ_LF);			// and a !
       return 0;						// give up
   }
 
-  eob = (u_char *) blk[level]->mem
-        + systab->vol[volnum-1]->vollab->block_size - 1;
+  eob = (u_char *) SHM_GET(blk[level]->mem_ref)
+        + SHM_GET(shm_vols[volnum-1]->vollab_ref)->block_size - 1;
 
-  if (blk[level]->dirty == NULL)
-  { blk[level]->dirty = (gbd *) 3;			// reserve it
+  if (SHM_GET(blk[level]->dirty_ref) == NULL)
+  { SHM_SET(blk[level]->dirty_ref, (gbd *) 3);			// reserve it
   }
 
-  isdata = ((blk[level]->mem->type > 64) && (level));	// blk type
+  isdata = ((SHM_GET(blk[level]->mem_ref)->type > 64) && (level));	// blk type
   Llevel = level;					// save this
   Lgbd = blk[level];					// and this
   s = SemOp( SEM_GLOBAL, -curr_lock);			// release the lock
@@ -329,7 +329,7 @@ u_int ic_block(u_int block, u_int points_at,
   //if (global)
   //{ if (global != blk[level]->mem->global)		// check global
   if (p_global)
-  { if (_X_NE(p_global, &blk[level]->mem->global))		// check global
+  { if (_X_NE(p_global, &SHM_GET(blk[level]->mem_ref)->global))		// check global
     { outc->len = sprintf((char *)&outc->buf[0],
         "%10d <- %10d - global is wrong",
         block, points_at);				// error msg
@@ -361,7 +361,7 @@ u_int ic_block(u_int block, u_int points_at,
   }
 
   if (!isdata)						// if a pointer
-  { Llast = blk[level]->mem->last_idx;			// remember this
+  { Llast = SHM_GET(blk[level]->mem_ref)->last_idx;			// remember this
     lb = 0;						// clear this
     brl = 0;						// and this
     for (Lidx = LOW_INDEX; Lidx <= Llast; Lidx++)
@@ -370,8 +370,8 @@ u_int ic_block(u_int block, u_int points_at,
       { continue;					// for $GLOBAL in GD
       }
       blk[level] = Lgbd;				// and this
-      idx = (u_short *) blk[level]->mem;		// point at the block
-      iidx = (int *) blk[level]->mem;			// point at the block
+      idx = (u_short *) SHM_GET(blk[level]->mem_ref);		// point at the block
+      iidx = (int *) SHM_GET(blk[level]->mem_ref);			// point at the block
       chunk = (cstring *) &iidx[idx[Lidx]];		// point at the chunk
       if (!level)					// a GD
       { k[0] = '\0';					// empty key
@@ -426,7 +426,7 @@ u_int ic_block(u_int block, u_int points_at,
       level++;						// down a level
       if (level > 1)					// from a pointer
       //{ brl = ic_block(b1, block, k, blk[level-1]->mem->global); // check block
-      { brl = ic_block(b1, block, k, &blk[level-1]->mem->global); // check block
+      { brl = ic_block(b1, block, k, &SHM_GET(blk[level-1]->mem_ref)->global); // check block
       }
       else						// from GD
       //{ brl = ic_block(b1, block, k, 0); // check the block (DO BETTER LATER)
@@ -436,17 +436,17 @@ u_int ic_block(u_int block, u_int points_at,
   }							// end if (!isdata)
   level = Llevel;					// restore this
   blk[level] = Lgbd;					// and this
-  idx = (u_short *) blk[level]->mem;			// point at the block
-  iidx = (int *) blk[level]->mem;			// point at the block
+  idx = (u_short *) SHM_GET(blk[level]->mem_ref);			// point at the block
+  iidx = (int *) SHM_GET(blk[level]->mem_ref);			// point at the block
 
-  if ((blk[level]->mem->right_ptr) && (doing_full))	// if we have a RL
-  { ic_bits(blk[level]->mem->right_ptr, 1, block);	// say so
+  if ((SHM_GET(blk[level]->mem_ref)->right_ptr) && (doing_full))	// if we have a RL
+  { ic_bits(SHM_GET(blk[level]->mem_ref)->right_ptr, 1, block);	// say so
   }
-  if (blk[level]->dirty == (gbd *) 3)			// if we reserved it
-  { blk[level]->dirty = NULL;				// clear it
+  if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 3)			// if we reserved it
+  { SHM_SET(blk[level]->dirty_ref, NULL);				// clear it
   }
 
-  if (blk[level]->mem->last_idx < LOW_INDEX)
+  if (SHM_GET(blk[level]->mem_ref)->last_idx < LOW_INDEX)
   { outc->len = sprintf((char *)&outc->buf[0],
         "%10d <- %10d - last_idx is too low",
         block, points_at);				// error msg
@@ -455,7 +455,7 @@ u_int ic_block(u_int block, u_int points_at,
     s = SQ_WriteFormat(SQ_LF);				// and a !
   }
 
-  if (((blk[level]->mem->last_free*2 + 1 - blk[level]->mem->last_idx)*2) < 0)
+  if (((SHM_GET(blk[level]->mem_ref)->last_free*2 + 1 - SHM_GET(blk[level]->mem_ref)->last_idx)*2) < 0)
   { outc->len = sprintf((char *)&outc->buf[0],
         "%10d <- %10d - last_idx too high or last_free too low",
         block, points_at);				// error msg
@@ -463,12 +463,12 @@ u_int ic_block(u_int block, u_int points_at,
     s = SQ_Write(outc);					// output it
     s = SQ_WriteFormat(SQ_LF);				// and a !
   }
-  isdata = ((blk[level]->mem->type > 64) && (level));
-  isx = (u_short *) blk[level]->mem;
-  iix = (u_int *) blk[level]->mem;
+  isdata = ((SHM_GET(blk[level]->mem_ref)->type > 64) && (level));
+  isx = (u_short *) SHM_GET(blk[level]->mem_ref);
+  iix = (u_int *) SHM_GET(blk[level]->mem_ref);
   k1[0] = 0;
 
-  for (i = LOW_INDEX; i <= blk[level]->mem->last_idx; i++)
+  for (i = LOW_INDEX; i <= SHM_GET(blk[level]->mem_ref)->last_idx; i++)
   { c = (cstring *) &iix[isx[i]];
     if (&c->buf[c->len - 3] > eob)
     { outc->len = sprintf((char *)&outc->buf[0],
@@ -522,7 +522,7 @@ u_int ic_block(u_int block, u_int points_at,
     }
     bcopy(k2, k1, k2[0] + 1);
   }
-  return blk[level]->mem->right_ptr;			// save for return
+  return SHM_GET(blk[level]->mem_ref)->right_ptr;			// save for return
 }
 
 //-----------------------------------------------------------------------------
@@ -548,32 +548,32 @@ void ic_map(int flag, int vol, int dbfd)		// check the map
 
   ASSERT(0 <= vol);                                     // valid vol[] index
   ASSERT(vol < MAX_VOL);
-  ASSERT(NULL != systab->vol[vol]->vollab);             // mounted
+  ASSERT(NULL != SHM_GET(shm_vols[vol]->vollab_ref));             // mounted
 
   lock = (flag == -1) ? READ : WRITE;			// what we need
-  c = (u_char *) systab->vol[vol]->map;		        // point at it
-  e = &c[systab->vol[vol]->vollab->max_block >> 3];     // and the end
+  c = (u_char *) SHM_GET(shm_vols[vol]->map_ref);		        // point at it
+  e = &c[SHM_GET(shm_vols[vol]->vollab_ref)->max_block >> 3];     // and the end
   off = 1;						// start at 1
   while (c <= e)					// scan the map
-  { base = ((u_int) (c - (u_char *) systab->vol[vol]->map)) << 3;
+  { base = ((u_int) (c - (u_char *) SHM_GET(shm_vols[vol]->map_ref))) << 3;
 							// base block number
     while (SemOp(SEM_GLOBAL, lock));
     if (flag != -1 && flag != -3)
-    { short s = systab->vol[vol]->bkprunning ? -ERRM38 : DB_WriteGuard();
+    { short s = shm_vols[vol]->bkprunning ? -ERRM38 : DB_WriteGuard();
       if (s < 0) { icerr = s; SemOp(SEM_GLOBAL, -curr_lock); return; }
     }
 
     for (off = off+0; off < 8; off++)			// scan the byte
     { block = base + off;				// the block#
       status = -1;					// not yet known
-      if (block > systab->vol[vol]->vollab->max_block)
+      if (block > SHM_GET(shm_vols[vol]->vollab_ref)->max_block)
       { continue;
       }
-      ptr = systab->vol[vol]->gbd_hash[GBD_BUCKET(block)];
+      ptr = SHM_GET(shm_vols[vol]->gbd_hash_ref[GBD_BUCKET(block)]);
       while (ptr != NULL)				// scan for block
       { if (ptr->block == block)			// if found
-	{ type_byte = ptr->mem->type;			// save this
-	  if (ptr->mem->type)				// if used
+	{ type_byte = SHM_GET(ptr->mem_ref)->type;			// save this
+	  if (SHM_GET(ptr->mem_ref)->type)				// if used
 	  { status = 1;					// say used
 	  }
 	  else
@@ -581,13 +581,13 @@ void ic_map(int flag, int vol, int dbfd)		// check the map
 	  }
 	  break;					// and quit loop
 	}
-	ptr = ptr->next;				// point at next
+	ptr = SHM_GET(ptr->next_ref);				// point at next
       }							// end memory check
       if (status == -1)					// if not found
       { file_off = (off_t) block - 1;			// block#
         file_off = (file_off * (off_t)
-    			systab->vol[vol]->vollab->block_size)
-		 + (off_t) systab->vol[vol]->vollab->header_bytes;
+                        SHM_GET(shm_vols[vol]->vollab_ref)->block_size)
+		 + (off_t) SHM_GET(shm_vols[vol]->vollab_ref)->header_bytes;
         file_off = lseek( dbfd, file_off, SEEK_SET);	// Seek to block
         if (file_off < 1)
         { mv1_panic("ic_map: lseek failed!!");		// die on error
@@ -620,11 +620,11 @@ void ic_map(int flag, int vol, int dbfd)		// check the map
     c++;						// point at next
     off = 0;						// now start at 0
     if (flag == -3)					// daemon?
-    { systab->vol[vol]->upto = ((u_int) (e - c)) << 3;
+    { shm_vols[vol]->upto = ((u_int) (e - c)) << 3;
     }
   }							// end main while
   if (flag == -3)					// daemon?
-  { systab->vol[vol]->upto = 0;			        // clear this
+  { shm_vols[vol]->upto = 0;			        // clear this
   }
   return;						// done
 }

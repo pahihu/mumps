@@ -87,7 +87,7 @@ short Kill_data_ex(int what)				// remove tree
 
   SemOp( SEM_GLOBAL, -curr_lock);			// release read lock
 
-  systab->vol[volnum - 1]->last_blk_used[MV1_PID] = 0;  // clear last
+  SHM_GET(shm_vols[volnum - 1]->last_blk_used_ref)[MV1_PID] = 0;  // clear last
 
   writing = 1;						// say we are killing
   Ensure_GarbQ();                                       // ensure this many
@@ -101,8 +101,8 @@ short Kill_data_ex(int what)				// remove tree
   { Release_GBDs(1);
     return s;						// return it
   }
-  if ((systab->vol[volnum - 1]->vollab->journal_available) &&
-      (systab->vol[volnum - 1]->vollab->journal_requested) &&
+  if ((SHM_GET(shm_vols[volnum - 1]->vollab_ref)->journal_available) &&
+      (SHM_GET(shm_vols[volnum - 1]->vollab_ref)->journal_requested) &&
       (partab.jobtab->last_block_flags[volnum - 1] & 
                                         GL_JOURNAL))    // if journaling
   { jrnrec jj;						// jrn structure
@@ -134,8 +134,8 @@ FullGlobalKill:
     tmp[0] = (u_char) i;				// add the count
     s = Locate(tmp);					// search for it
     if (s == -ERRM7)
-    { if (blk[level]->dirty == (gbd *) 1)		// if reserved
-      { blk[level]->dirty = NULL;			// clear it
+    { if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)		// if reserved
+      { SHM_SET(blk[level]->dirty_ref, NULL);			// clear it
       }
       return 0;						// nothing to do
     }
@@ -148,8 +148,8 @@ FullGlobalKill:
     else
       ((u_int *) record)[1] &= ~GL_TOP_DEFINED;         // clear top node
 
-    if (blk[level]->dirty == (gbd *) 1)			// if reserved
-    { blk[level]->dirty = blk[level];			// set it
+    if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)			// if reserved
+    { SHM_SET(blk[level]->dirty_ref, blk[level]);			// set it
       TXSET(blk[level]);
       Queit();						// and que for write
     }
@@ -164,8 +164,8 @@ FullGlobalKill:
       chunk = (cstring *) &iidx[idx[LOW_INDEX]];	// point at the chunk
       record = (cstring *) &chunk->buf[chunk->buf[1] + 2]; // point at record
       record->len = 0;			                // mark empty
-      if (blk[level]->dirty == (gbd *) 1)
-      { blk[level]->dirty = blk[level];
+      if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)
+      { SHM_SET(blk[level]->dirty_ref, blk[level]);
 	TXSET(blk[level]);
         Queit();
       }
@@ -177,7 +177,7 @@ FullGlobalKill:
     return 0;						// and exit
   }							// end full kill
 
-  systab->vol[volnum - 1]->last_blk_used[MV1_PID] = 0;  // clear last
+  SHM_GET(shm_vols[volnum - 1]->last_blk_used_ref)[MV1_PID] = 0;  // clear last
   Release_GBDs(0);
 
   db_var.key[db_var.slen++] = 255;			// modify key
@@ -192,7 +192,7 @@ FullGlobalKill:
   { rblk[i] = blk[i];					// copy gbd
   }
   level = 0;						// reset level
-  systab->vol[volnum - 1]->last_blk_used[MV1_PID] = 0;  // clear last
+  SHM_GET(shm_vols[volnum - 1]->last_blk_used_ref)[MV1_PID] = 0;  // clear last
   s = Get_data(-1);					// get left side
   if ((s < 0) && (s != -ERRM7))				// error, not undef
   { return s;						// return it
@@ -208,7 +208,7 @@ FullGlobalKill:
   if (level == rlevel)					// all in 1 data block
 							// NEVER first one
   { i = Index;						// start here
-    while (i <= blk[level]->mem->last_idx)		// while in block
+    while (i <= SHM_GET(blk[level]->mem_ref)->last_idx)		// while in block
     { chunk = (cstring *) &iidx[idx[i]];		// point at the chunk
       bcopy(&chunk->buf[2], &keybuf[chunk->buf[0]+1],
             chunk->buf[1]);				// fix the key
@@ -247,15 +247,15 @@ FullGlobalKill:
         goto FullGlobalKill;                          
       }
     }
-    if (blk[level]->dirty == (gbd *) 1)			// if reserved
-    { blk[level]->dirty = blk[level];			// set it
+    if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)			// if reserved
+    { SHM_SET(blk[level]->dirty_ref, blk[level]);			// set it
       TXSET(blk[level]);
       Queit();						// and que for write
     }
 
     for (level = 0; level < rlevel; level++)		// scan the levels
-    { if (blk[level]->dirty == (gbd *) 1)		// reserved?
-      { blk[level]->dirty = NULL;			// yes, clear it
+    { if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)		// reserved?
+      { SHM_SET(blk[level]->dirty_ref, NULL);			// yes, clear it
       }
     }
     return 0;					        // and exit
@@ -271,8 +271,8 @@ FullGlobalKill:
 
   top = level;						// save for ron
   for (i = 0; i < top; i++)				// scan upper bit
-  { if (blk[i]->dirty == (gbd *) 1)			// reserved?
-    { blk[i]->dirty = NULL;				// yes, clear it
+  { if (SHM_GET(blk[i]->dirty_ref) == (gbd *) 1)			// reserved?
+    { SHM_SET(blk[i]->dirty_ref, NULL);				// yes, clear it
     }
   }
   for (level = top; level <= rlevel; level++)		// scan left edge
@@ -280,7 +280,7 @@ FullGlobalKill:
     if ((s < 0) && (s != -ERRM7))			// error?
     { return s;						// give up
     }				// WARNING: This leaves blocks reserved
-    for (i = Index; i <= blk[level]->mem->last_idx; i++) // scan block
+    for (i = Index; i <= SHM_GET(blk[level]->mem_ref)->last_idx; i++) // scan block
     { chunk = (cstring *) &iidx[idx[i]];		// point at the chunk
       bcopy(&chunk->buf[2], &keybuf[chunk->buf[0]+1],
 	    chunk->buf[1]);				// update the key
@@ -312,23 +312,23 @@ FullGlobalKill:
       else						// its a data blk
       { record->len = NODE_UNDEFINED;			// mark as junk
       }
-      blk[level]->mem->flags |= BLOCK_DIRTY;		// mark it so
+      SHM_GET(blk[level]->mem_ref)->flags |= BLOCK_DIRTY;		// mark it so
     }							// end block scan
-    if (blk[level]->mem->flags & BLOCK_DIRTY)		// if we changed it
+    if (SHM_GET(blk[level]->mem_ref)->flags & BLOCK_DIRTY)		// if we changed it
     { Tidy_block();					// tidy it
     }
     if (level > top)					// not at top
-    { blk[level]->mem->right_ptr = rblk[level]->block;	// hook to right edge
+    { SHM_GET(blk[level]->mem_ref)->right_ptr = rblk[level]->block;	// hook to right edge
     }
   }							// end left edge scan
 
   for (level = rlevel; level > top; level--)		// scan right edge (up)
   { leftblk = blk[level];				// save left here
     blk[level] = rblk[level];				// get right one
-    idx = (u_short *) blk[level]->mem;			// point at the block
-    iidx = (int *) blk[level]->mem;			// point at the block
+    idx = (u_short *) SHM_GET(blk[level]->mem_ref);			// point at the block
+    iidx = (int *) SHM_GET(blk[level]->mem_ref);			// point at the block
     Index = LOW_INDEX;					// start at the start
-    while (Index <= blk[level]->mem->last_idx)		// scan the block
+    while (Index <= SHM_GET(blk[level]->mem_ref)->last_idx)		// scan the block
     { chunk = (cstring *) &iidx[idx[Index]];		// point at the chunk
       bcopy(&chunk->buf[2], &keybuf[chunk->buf[0]+1],
 	    chunk->buf[1]);				// update the key
@@ -368,17 +368,17 @@ FullGlobalKill:
       else						// it's data
       { record->len = NODE_UNDEFINED;			// mark as junk
       }
-      blk[level]->mem->flags |= BLOCK_DIRTY;		// mark it so
+      SHM_GET(blk[level]->mem_ref)->flags |= BLOCK_DIRTY;		// mark it so
       Index++;						// next
     }							// end block scan
-    if (blk[level]->mem->flags & BLOCK_DIRTY)		// if we changed it
+    if (SHM_GET(blk[level]->mem_ref)->flags & BLOCK_DIRTY)		// if we changed it
     { Tidy_block();					// tidy it
     }
 
     if ((level < rlevel) &&				// if in a ptr blk
 	(rblk[level + 1] != NULL))			// and is lower level
-    { idx = (u_short *) rblk[level + 1]->mem;		// point at the block
-      iidx = (int *) rblk[level + 1]->mem;		// point at the block
+    { idx = (u_short *) SHM_GET(rblk[level + 1]->mem_ref);		// point at the block
+      iidx = (int *) SHM_GET(rblk[level + 1]->mem_ref);		// point at the block
       chunk = (cstring *) &iidx[idx[LOW_INDEX]];	// point at first chunk
       p = &chunk->buf[1];				// point at the key
       s = Locate(p);					// see if it's there
@@ -398,23 +398,23 @@ FullGlobalKill:
       }							//
     }							// end of insert ptr
 
-    if (((((leftblk->mem->last_free*2 + 1 - leftblk->mem->last_idx)*2)
-        +((blk[level]->mem->last_free*2 + 1 - blk[level]->mem->last_idx)*2))
-	> (systab->vol[volnum-1]->vollab->block_size - BLK_HDR_SIZE))
+    if (((((SHM_GET(leftblk->mem_ref)->last_free*2 + 1 - SHM_GET(leftblk->mem_ref)->last_idx)*2)
+        +((SHM_GET(blk[level]->mem_ref)->last_free*2 + 1 - SHM_GET(blk[level]->mem_ref)->last_idx)*2))
+	> (SHM_GET(shm_vols[volnum-1]->vollab_ref)->block_size - BLK_HDR_SIZE))
                                                         // if will fit in 1
-	|| (blk[level]->mem->last_idx < LOW_INDEX))	// or empty blk
+	|| (SHM_GET(blk[level]->mem_ref)->last_idx < LOW_INDEX))	// or empty blk
     { ptr = blk[level];					// right edge
       blk[level] = leftblk;				// left edge
-      idx = (u_short *) blk[level]->mem;		// point at the block
-      iidx = (int *) blk[level]->mem;			// point at the block
-      if (ptr->mem->last_idx > LOW_INDEX-1)		// if any data
+      idx = (u_short *) SHM_GET(blk[level]->mem_ref);		// point at the block
+      iidx = (int *) SHM_GET(blk[level]->mem_ref);			// point at the block
+      if (SHM_GET(ptr->mem_ref)->last_idx > LOW_INDEX-1)		// if any data
       { DBG(mv1log(0,"Kill_data: will fit in 1, blk=%d\n",blk[level]->block));
         Copy_data(ptr, LOW_INDEX);			// copy to left edge
       }
       else
         DBG(mv1log(0,"Kill_data: ptr was empty\n"));
-      blk[level]->mem->right_ptr = ptr->mem->right_ptr;	// copy right ptr
-      ptr->mem->type = 65;				// say type = data!!
+      SHM_GET(blk[level]->mem_ref)->right_ptr = SHM_GET(ptr->mem_ref)->right_ptr;	// copy right ptr
+      SHM_GET(ptr->mem_ref)->type = 65;				// say type = data!!
       ptr->last_accessed = MTIME(0) + 86400;	        // clear last access
       REFD_MARK(ptr);
       Garbit(ptr->block);				// dump the block
@@ -425,8 +425,8 @@ FullGlobalKill:
 
 // Now ensure that the right edge has a pointer in [top] - (level == top)
   if (rblk[top + 1] != NULL)				// and there is level+1
-  { idx = (u_short *) rblk[top + 1]->mem;		// point at the block
-    iidx = (int *) rblk[top + 1]->mem;			// point at the block
+  { idx = (u_short *) SHM_GET(rblk[top + 1]->mem_ref);		// point at the block
+    iidx = (int *) SHM_GET(rblk[top + 1]->mem_ref);			// point at the block
     chunk = (cstring *) &iidx[idx[LOW_INDEX]];		// point at the chunk
     p = &chunk->buf[1];					// point at the key
     s = Locate(p);					// see if it's there
@@ -449,13 +449,13 @@ FullGlobalKill:
   blk[level] = NULL;					// clear this
   for (i = top; i <= rlevel; i++)			// scan left list
   { 
-    if (blk[i]->dirty == (gbd *) 1)			// reserved?
+    if (SHM_GET(blk[i]->dirty_ref) == (gbd *) 1)			// reserved?
     { if (blk[level] == NULL)				// if list not started
-      { blk[i]->dirty = blk[i];				// point at self
+      { SHM_SET(blk[i]->dirty_ref, blk[i]);				// point at self
 	TXSET(blk[i]);
       }							// end start of list
       else						// just add it in
-      { blk[i]->dirty = blk[level];			// point at previous
+      { SHM_SET(blk[i]->dirty_ref, blk[level]);			// point at previous
 	TXSET(blk[i]);
       }
       blk[level] = blk[i];				// remember this one
@@ -464,13 +464,13 @@ FullGlobalKill:
   for (i = top + 1; i <= rlevel; i++)			// scan right list
   { if (rblk[i] != NULL)				// if anything there
     { 
-      if (rblk[i]->dirty == (gbd *) 1)			// reserved?
+      if (SHM_GET(rblk[i]->dirty_ref) == (gbd *) 1)			// reserved?
       { if (blk[level] == NULL)				// if list not started
-        { rblk[i]->dirty = rblk[i];			// point at self
+        { SHM_SET(rblk[i]->dirty_ref, rblk[i]);			// point at self
 	  TXSET(rblk[i]);
         }						// end start of list
         else						// just add it in
-        { rblk[i]->dirty = blk[level];			// point at previous
+        { SHM_SET(rblk[i]->dirty_ref, blk[level]);			// point at previous
 	  TXSET(rblk[i]);
         }
         blk[level] = rblk[i];				// remember this one

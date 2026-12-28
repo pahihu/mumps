@@ -61,14 +61,14 @@ struct GBD *DB_ViewGet(int volume, int block)		// return gbd for blk
 
   ASSERT(0 < volume);                                   // valid volume
   ASSERT(volume <= MAX_VOL);
-  ASSERT(NULL != systab->vol[volume-1]->vollab);        // mounted
-  if (systab->vol[volume-1]->local_name[0])             // remote VOL?
+  ASSERT(NULL != SHM_GET(shm_vols[volume-1]->vollab_ref));        // mounted
+  if (shm_vols[volume-1]->local_name[0])             // remote VOL?
     return NULL;
 
 #ifdef MV1_CACHE_DEBUG
   fprintf(stderr,"--- DB_ViewGet: %d\r\n",block);fflush(stderr);
 #endif
-  if ((block < 1) || (block > systab->vol[volume-1]->vollab->max_block))
+  if ((block < 1) || (block > SHM_GET(shm_vols[volume-1]->vollab_ref)->max_block))
   { return NULL;					// validate
   }
   level = 0;						// where it goes
@@ -77,13 +77,13 @@ struct GBD *DB_ViewGet(int volume, int block)		// return gbd for blk
   s = SemOp(SEM_GLOBAL, WRITE);
   if (s < 0) return NULL;
   Get_GBDsEx(1, 1);
-  if (systab->vol[volume-1]->bkprunning ||
-      systab->vol[volume-1]->writelock ||
-      (systab->vol[volume-1]->flags & (VOL_RDONLY | VOL_PROTECT)))
+  if (shm_vols[volume-1]->bkprunning ||
+      shm_vols[volume-1]->writelock ||
+      (shm_vols[volume-1]->flags & (VOL_RDONLY | VOL_PROTECT)))
   { SemOp(SEM_GLOBAL, -curr_lock); return NULL; }
   s = GetBlockRaw(block,__FILE__,__LINE__);             // get it
   if (s >= 0)
-  { partab.jobtab->view[volume-1] = blk[level]; // publish under volume lock
+  { SHM_SET(partab.jobtab->view_ref[volume-1], blk[level]); // publish under volume lock
     blk[level]->last_accessed = MTIME(0)+86400;		// push last access
   }
   if (curr_lock)
@@ -104,8 +104,8 @@ short DB_ViewPut(int volume, struct GBD *ptr)		// que block for write
 
   ASSERT(0 < volume);                                   // valid volume
   ASSERT(volume <= MAX_VOL);
-  ASSERT(NULL != systab->vol[volume-1]->vollab);        // mounted
-  if (systab->vol[volume-1]->local_name[0])             // remote VOL?
+  ASSERT(NULL != SHM_GET(shm_vols[volume-1]->vollab_ref));        // mounted
+  if (shm_vols[volume-1]->local_name[0])             // remote VOL?
     return -(ERRZ91 + ERRMLAST);
 
 #ifdef MV1_CACHE_DEBUG
@@ -117,21 +117,21 @@ short DB_ViewPut(int volume, struct GBD *ptr)		// que block for write
   if (s < 0)						// check error
   { return s;						// quit if so
   }
-  if (systab->vol[volume-1]->bkprunning ||
-      systab->vol[volume-1]->writelock ||
-      (systab->vol[volume-1]->flags & (VOL_RDONLY | VOL_PROTECT)))
+  if (shm_vols[volume-1]->bkprunning ||
+      shm_vols[volume-1]->writelock ||
+      (shm_vols[volume-1]->flags & (VOL_RDONLY | VOL_PROTECT)))
   { SemOp(SEM_GLOBAL, -curr_lock); return -ERRM38; }
   ptr->last_accessed = MTIME(0);			// reset access
-  if (ptr->mem->type)					// if used
+  if (SHM_GET(ptr->mem_ref)->type)					// if used
   { Used_block(volnum-1, ptr->block);			// mark it so
   }
   else 							// trying to free it
   { Free_block(volnum-1, ptr->block);			// do so
-    bzero(ptr->mem, systab->vol[volnum-1]->vollab->block_size); // clear it
+    bzero(SHM_GET(ptr->mem_ref), SHM_GET(shm_vols[volnum-1]->vollab_ref)->block_size); // clear it
   }
   level = 0;						// for Queit
-  if (ptr->dirty == NULL)				// check dirty ptr
-  { ptr->dirty = ptr;					// set if reqd
+  if (SHM_GET(ptr->dirty_ref) == NULL)				// check dirty ptr
+  { SHM_SET(ptr->dirty_ref, ptr);					// set if reqd
     blk[level] = ptr;					// ditto
     TXSET(blk[level]);
     Queit();						// do this
@@ -155,8 +155,8 @@ short DB_ViewRel(int volume, struct GBD *ptr)	      	// release block, gbd
 
   ASSERT(0 < volume);                                   // valid volume
   ASSERT(volume <= MAX_VOL);
-  ASSERT(NULL != systab->vol[volume-1]->vollab);        // mounted
-  if (systab->vol[volume-1]->local_name[0])             // remote VOL?
+  ASSERT(NULL != SHM_GET(shm_vols[volume-1]->vollab_ref));        // mounted
+  if (shm_vols[volume-1]->local_name[0])             // remote VOL?
     return -(ERRZ91 + ERRMLAST);
 
 #ifdef MV1_CACHE_DEBUG

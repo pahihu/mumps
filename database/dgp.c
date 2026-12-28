@@ -125,12 +125,12 @@ short DGP_Connect(int vol)
   int to;                                               // timeout
   int epid;                                             // endpoint ID
 
-  if (strlen(systab->vol[vol]->file_name) < 6)		// tcp://
+  if (strlen(shm_vols[vol]->file_name) < 6)		// tcp://
   { return -(ERRM38);
   }
-  s = DGP_GetConnectionURL(systab->vol[vol]->file_name, conn_url);
+  s = DGP_GetConnectionURL(shm_vols[vol]->file_name, conn_url);
   if (s < 0) return s;
-  s = DGP_GetRemoteVOL(systab->vol[vol]->file_name, remote_name);
+  s = DGP_GetRemoteVOL(shm_vols[vol]->file_name, remote_name);
   if (s < 0) return s;
   // fprintf(stderr,"VOL%d ConnectionURL=[%s] RemoteVOL=[%s]\r\n", vol, conn_url, remote_name);
   sock = nn_socket(AF_SP, NN_REQ);
@@ -150,7 +150,7 @@ short DGP_Connect(int vol)
   { nn_close(sock);
     return -(DGP_ErrNo()+ERRMLAST+ERRZLAST);
   }
-  if (systab->vol[vol]->vollab == NULL)			// no remote VOL label
+  if (SHM_GET(shm_vols[vol]->vollab_ref) == NULL)			// no remote VOL label
   { DGP_MkRequest(&req, DGP_MNTV, 0, NULL, -1, (u_char *) &remote_name[0]);
     s = DGP_Dialog2(-(sock + 1), &req, &rep, 0);
     if (s < 0)
@@ -177,11 +177,11 @@ short DGP_Connect(int vol)
     remote_label->txid         = ntohll(remote_label->txid);
   }
   while (SemOp( SEM_SYS, -systab->maxjob));
-  if (systab->vol[vol]->vollab == NULL)
+  if (SHM_GET(shm_vols[vol]->vollab_ref) == NULL)
   { // fprintf(stderr,"VOL%d copying vollab\r\n",vol);
-    systab->vol[vol]->vollab =
-      (label_block *) ((void *) systab->vol[vol]->remote_vollab);
-    bcopy(remote_vollab, systab->vol[vol]->vollab, SIZEOF_LABEL_BLOCK);
+    SHM_SET(shm_vols[vol]->vollab_ref,
+      (label_block *) ((void *) shm_vols[vol]->remote_vollab));
+    bcopy(remote_vollab, SHM_GET(shm_vols[vol]->vollab_ref), SIZEOF_LABEL_BLOCK);
   }
   SemOp( SEM_SYS, systab->maxjob);
 
@@ -419,7 +419,7 @@ short DGP_Dialog2(int vol, DGPRequest *req, DGPReply *rep, int do_restart)
   }
   else
   { // fprintf(stderr,"DGP_Dialog(%d): volume call\r\n",vol); fflush(stderr);
-    ASSERT(systab->vol[vol]->local_name[0]);		// ensure remote data
+    ASSERT(shm_vols[vol]->local_name[0]);		// ensure remote data
     sock = partab.dgp_sock[vol];			// called with vol
     if (-1 == sock)					// not connected yet ?
     { s = DGP_Connect(vol);				// connect DGP

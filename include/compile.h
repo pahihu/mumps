@@ -114,7 +114,7 @@ typedef struct __PACKED__ TAGS 			// define routine tags
 
 
 typedef struct __PACKED__ RBD 			// define routine buf desciptor
-{ struct RBD *fwd_link;				// forward link this hash
+{ SHM_REF(struct RBD *) fwd_link_ref;				// forward link this hash
   int chunk_size;                               // bytes in this chunk
   int attached;                                 // processes attached
   time_t last_access;                           // last used (sec since 1970)

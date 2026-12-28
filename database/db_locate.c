@@ -134,8 +134,8 @@ short Locate(u_char *key)			        // find key
   u_char *pchunk;                                       // prev. chunk
   int upd;                                              // ucc updated?
 
-  idx = (u_short *) blk[level]->mem;			// point at the block
-  iidx = (int *) blk[level]->mem;			// point at the block
+  idx = (u_short *) SHM_GET(blk[level]->mem_ref);			// point at the block
+  iidx = (int *) SHM_GET(blk[level]->mem_ref);			// point at the block
   Index = LOW_INDEX;					// start at the start
   match = 0; newmatch = 0;                              // keybuf[] part matched
   pchunk = NULL; pccc = 0;                              // prev. keybuf data
@@ -191,7 +191,7 @@ short Locate(u_char *key)			        // find key
       goto Return;
     }
     Index++;						// point at next
-    if (Index > blk[level]->mem->last_idx)		// passed the end
+    if (Index > SHM_GET(blk[level]->mem_ref)->last_idx)		// passed the end
     { s = -ERRM7;					// no such
       goto Return;
     }
@@ -208,8 +208,8 @@ Return:
 short LocateOld(u_char *key)				// find key
 { int i;						// a handy int
 
-  idx = (u_short *) blk[level]->mem;			// point at the block
-  iidx = (int *) blk[level]->mem;			// point at the block
+  idx = (u_short *) SHM_GET(blk[level]->mem_ref);			// point at the block
+  iidx = (int *) SHM_GET(blk[level]->mem_ref);			// point at the block
   Index = LOW_INDEX;					// start at the start
   while (TRUE)						// loop
   { chunk = (cstring *) &iidx[idx[Index]];		// point at the chunk
@@ -225,7 +225,7 @@ short LocateOld(u_char *key)				// find key
     { return -ERRM7;					// no such
     }
     Index++;						// point at next
-    if (Index > blk[level]->mem->last_idx)		// passed the end
+    if (Index > SHM_GET(blk[level]->mem_ref)->last_idx)		// passed the end
     { return -ERRM7;					// no such
     }
   }							// end locate loop
@@ -238,11 +238,11 @@ short Locate(u_char *key)
   int L, R;                                             // bin.search limits
   u_char *dbkey;                                        // ptr to key in blk
 
-  idx = (u_short *) blk[level]->mem;			// point at the block
-  iidx = (int *) blk[level]->mem;			// point at the block
+  idx = (u_short *) SHM_GET(blk[level]->mem_ref);			// point at the block
+  iidx = (int *) SHM_GET(blk[level]->mem_ref);			// point at the block
 
   Index = LOW_INDEX;					// start at the start
-  L = LOW_INDEX; R = blk[level]->mem->last_idx;         // setup limits
+  L = LOW_INDEX; R = SHM_GET(blk[level]->mem_ref)->last_idx;         // setup limits
 
   dbkey = &keybuf[0];
 
@@ -268,10 +268,10 @@ short Locate(u_char *key)
     return 0;						// key found, done
   }
   Index = L;                                            // not found
-  if (Index <= blk[level]->mem->last_idx)               // update if Index valid
+  if (Index <= SHM_GET(blk[level]->mem_ref)->last_idx)               // update if Index valid
     chunk = (cstring *) &iidx[idx[Index]];	        // point at the chunk
   else
-    chunk = (cstring *) &iidx[idx[blk[level]->mem->last_idx]]; // point to chunk
+    chunk = (cstring *) &iidx[idx[SHM_GET(blk[level]->mem_ref)->last_idx]]; // point to chunk
 
   bcopy(&chunk->buf[2], &keybuf[chunk->buf[0]+1],	// update the key
               chunk->buf[1]);
@@ -297,11 +297,11 @@ short Locate_next(u_char *out)				// point at next key
   short s;						// function returns
 
   Index++;						// point at next
-  if (Index > blk[level]->mem->last_idx)		// passed end?
-  { if (!blk[level]->mem->right_ptr)			// any more there?
+  if (Index > SHM_GET(blk[level]->mem_ref)->last_idx)		// passed end?
+  { if (!SHM_GET(blk[level]->mem_ref)->right_ptr)			// any more there?
     { return -ERRM7;					// no, just exit
     }
-    i = blk[level]->mem->right_ptr;			// get right block#
+    i = SHM_GET(blk[level]->mem_ref)->right_ptr;			// get right block#
     s = Get_block(i);			                // attempt to get it
     if (s < 0)                                        	// if we got an error
     { return s;                                       	// return it
@@ -328,9 +328,9 @@ void LocateCountP(gbd *ptr,u_char *key,
   cstring *chunk;
 
   cnt = 0;
-  idx = (u_short *) ptr->mem;				// point at the block
-  iidx = (int *) ptr->mem;				// point at the block
-  for (i = LOW_INDEX; i <= ptr->mem->last_idx; i++)// loop
+  idx = (u_short *) SHM_GET(ptr->mem_ref);				// point at the block
+  iidx = (int *) SHM_GET(ptr->mem_ref);				// point at the block
+  for (i = LOW_INDEX; i <= SHM_GET(ptr->mem_ref)->last_idx; i++)// loop
   { chunk = (cstring *) &iidx[idx[i]];			// point at the chunk
     keyptr = &(chunk->buf[1]);				// and the size
     s = UTIL_Key_KeyEqu(&keyptr[1], &key[1], keyptr[0], key[0]); // compare
@@ -356,10 +356,10 @@ void LocateAllP(gbd *ptr,int level,const char *path,int line)// find key
   int isdata;
   u_int blknum;
 
-  isdata = (ptr->mem->type > 64);
-  idx = (u_short *) ptr->mem;				// point at the block
-  iidx = (int *) ptr->mem;				// point at the block
-  for (i = LOW_INDEX; i <= ptr->mem->last_idx; i++)
+  isdata = (SHM_GET(ptr->mem_ref)->type > 64);
+  idx = (u_short *) SHM_GET(ptr->mem_ref);				// point at the block
+  iidx = (int *) SHM_GET(ptr->mem_ref);				// point at the block
+  for (i = LOW_INDEX; i <= SHM_GET(ptr->mem_ref)->last_idx; i++)
   { chunk = (cstring *) &iidx[idx[i]];			// point at the chunk
     if (!isdata ||					// ptr block
 	(isdata && !level))				// or top-level

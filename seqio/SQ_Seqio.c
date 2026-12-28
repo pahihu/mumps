@@ -2171,7 +2171,7 @@ int acceptSERVER (int chan, int tout)
   if ( ( s->slots > 0 ) && ( s->taken > 0 ) )
   { for ( index = 0; index < s->slots; index++ )
     { if ( s->forked[index].pid != -1 )
-      { if ( systab->jobtab[(s->forked[index].job_no - 1)].pid !=
+      { if ( shm_jobs[(s->forked[index].job_no - 1)].pid !=
 	     s->forked[index].pid )
 	{						// Child dead
 	  initFORK ( &(s->forked[index]) );
@@ -2229,7 +2229,7 @@ int acceptSERVER (int chan, int tout)
     if ( jobno > 0 )                            // Parent process; child jobno 
     {
       slot->job_no = jobno;
-      slot->pid = systab->jobtab[(jobno - 1)].pid;
+      slot->pid = shm_jobs[(jobno - 1)].pid;
       s->taken = s->taken + 1;
       close ( s->cid );
       s->cid = -1;

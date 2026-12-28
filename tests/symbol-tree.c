@@ -147,7 +147,7 @@ static void check_indexed(void)
   routine.header.num_vars = 2;
   routine.names[0] = named.name.var_xu;
   routine.names[1] = var("other", -1, -1).name.var_xu;
-  frame->routine = (u_char *)&routine;
+  SHM_SET(frame->routine_ref, (u_char *)&routine);
   frame->symbol = slots;
   indexed.volset = 1;
   X_Clear(indexed.name.var_xu);
@@ -192,7 +192,7 @@ static void check_indexed(void)
   assert(symtab[slot].usage == 1);
   ST_SymDet(2, slots);
   frame->symbol = NULL;
-  frame->routine = NULL;
+  SHM_SET(frame->routine_ref, NULL);
   assert(ST_Storage() == ST_MAX);
   puts("INDEXED LOCAL SLOTS PASS");
 }

@@ -49,14 +49,14 @@ int main(void)
     systab->maxjob = 8;
     systab->numcpu2 = 1;
     systab->Mtime = 100;
-    systab->jobtab = &job;
+    shm_jobs = &job;
     partab.jobtab = &job;
-    systab->vol[0] = &vol;
-    systab->vol[1] = &vol;
-    vol.vollab = &label;
-    vol.map = &map;
-    vol.last_blk_used = &last_used;
-    vol.gbd_head = buffers;
+    shm_vols[0] = &vol;
+    shm_vols[1] = &vol;
+    SHM_SET(vol.vollab_ref, &label);
+    SHM_SET(vol.map_ref, &map);
+    SHM_SET(vol.last_blk_used_ref, &last_used);
+    SHM_SET(vol.gbd_head_ref, buffers);
     vol.num_gbd = NBUF;
     label.block_size = sizeof(page);
     label.max_block = 7;
@@ -133,7 +133,7 @@ int main(void)
     assert(SemOp(SEM_GLOBAL, WRITE) == 0);
     for (i = 0; i < NBUF; i++)
     {
-        buffers[i].mem = (struct DB_BLOCK *)pages[i];
+        SHM_SET(buffers[i].mem_ref, (struct DB_BLOCK *)pages[i]);
         Free_GBD(0, &buffers[i]);
     }
     level = 0;
@@ -169,8 +169,8 @@ int main(void)
     assert(!SemTryUpgrade() && curr_lock == READ);
     level = 1;
     assert(Get_block(2) == DB_RESTART && curr_lock == READ);
-    assert(vol.gbd_hash[GBD_BUCKET(2)] == NULL ||
-           vol.gbd_hash[GBD_BUCKET(2)]->block != 2);
+    assert(SHM_GET(vol.gbd_hash_ref[GBD_BUCKET(2)]) == NULL ||
+           SHM_GET(vol.gbd_hash_ref[GBD_BUCKET(2)])->block != 2);
     puts("SHARED CACHE HIT AND CONTENDED UPGRADE PASS");
 
     /* A contended miss cannot continue with the old tree path. */
@@ -197,7 +197,7 @@ int main(void)
     assert(SemOp(SEM_GLOBAL, WR_TO_R) == 0 && curr_lock == READ);
     level = 0;
     assert(Get_block(2) == 0 && curr_lock == READ);
-    assert(blk[0]->block == 2 && blk[0]->mem->type == 65);
+    assert(blk[0]->block == 2 && SHM_GET(blk[0]->mem_ref)->type == 65);
     level = 1;
     assert(Get_block(3) < 0 && curr_lock == READ);
     assert(!blk[1]); /* failed disk read must not publish the buffer */
@@ -206,8 +206,8 @@ int main(void)
 
     /* No reclaimable descriptor: return with READ, do not wait or panic. */
     assert(SemOp(SEM_GLOBAL, WRITE) == 0);
-    vol.gbd_hash[GBD_HASH] = NULL;
-    for (i = 0; i < NBUF; i++) buffers[i].dirty = GBD_RESERVED;
+    SHM_SET(vol.gbd_hash_ref[GBD_HASH], NULL);
+    for (i = 0; i < NBUF; i++) SHM_SET(buffers[i].dirty_ref, GBD_RESERVED);
     assert(SemOp(SEM_GLOBAL, -curr_lock) == 0);
     assert(SemOp(SEM_GLOBAL, READ) == 0);
     level = 0;

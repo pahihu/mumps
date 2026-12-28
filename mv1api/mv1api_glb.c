@@ -57,9 +57,9 @@ short Resolve_UCI_VOLSET(MV1DB *hnd, MV1VAR* var)
 
   if (!X_Empty(var->volset))
   { for (i = 0; i < MAX_VOL; i++)
-    { if (systab->vol[i]->vollab == NULL)
+    { if (SHM_GET(shm_vols[i]->vollab_ref) == NULL)
         return -ERRM26;
-      if (X_EQ(systab->vol[i]->vollab->volnam.var_xu, var->volset))
+      if (X_EQ(SHM_GET(shm_vols[i]->vollab_ref)->volnam.var_xu, var->volset))
         break;
     }
     if (i == MAX_VOL)
@@ -71,7 +71,7 @@ short Resolve_UCI_VOLSET(MV1DB *hnd, MV1VAR* var)
 
   if (!X_Empty(var->env))
   { for (i = 0; i < UCIS; i++)
-      if (X_EQ(systab->vol[var->var_m.volset-1]->vollab->uci[i].name.var_xu,
+      if (X_EQ(SHM_GET(shm_vols[var->var_m.volset-1]->vollab_ref)->uci[i].name.var_xu,
                var->env))
         break;
     if (i == UCIS)
@@ -106,7 +106,7 @@ int Resolve_Subs(MV1DB *hnd, MV1VAR *var)
     return MV1_INVALID_VOLSET;
 
   var_m = &var->var_m;
-  vollab = systab->vol[var_m->volset-1]->vollab;
+  vollab = SHM_GET(shm_vols[var_m->volset-1]->vollab_ref);
   bcopy(&vollab->volnam.var_xu, &var->volset, MAX_NAME_BYTES);
   bcopy(&vollab->uci[var_m->uci-1].name.var_xu, &var->env, MAX_NAME_BYTES);
   var->resolved_uci_volset = 1;

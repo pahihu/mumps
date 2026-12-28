@@ -76,6 +76,9 @@ int mv1_detach(MV1DB *hnd)
   int i;
 
   i = shmdt(systab);                            // detach the shared mem
+  systab = NULL;
+  shm_jobs = NULL;
+  bzero(shm_vols, sizeof(shm_vols));
   if (hnd->dbfd)
     i = close(hnd->dbfd);                       // close the database
   if (!failed_tty)				// reset terminal if possible
@@ -134,7 +137,7 @@ int mv1_initialize_p(MV1DB *hnd,                // connection handle
   }
   if (env != NULL)				// passed in uci ?
   { hnd->env_num = 0;				// clear uci number
-    uci_ptr = &systab->vol[0]->vollab->uci[0];	// get ptr to uci table
+    uci_ptr = &SHM_GET(shm_vols[0]->vollab_ref)->uci[0];	// get ptr to uci table
     //tmp.var_qu = 0;				// zero entire name
     X_Clear(tmp.var_xu);			// zero entire name
     for (i = 0; i < MAX_NAME_BYTES; i++)	// copy in name
@@ -155,7 +158,7 @@ int mv1_initialize_p(MV1DB *hnd,                // connection handle
 
   pid = (int) getpid();				// get process id
   for (i = 0; i < systab->maxjob; i++)		// scan the slots
-  { hnd->ret = systab->jobtab[i].pid;		// get pid
+  { hnd->ret = shm_jobs[i].pid;		// get pid
     if ((hnd->ret != pid) && (hnd->ret))			// if one there and not us
     { if (kill(hnd->ret, 0))				// check the job
       { if (errno == ESRCH)			// doesn't exist
@@ -173,12 +176,12 @@ int mv1_initialize_p(MV1DB *hnd,                // connection handle
   hnd->ret = SemOp(SEM_SYS, -systab->maxjob);	// lock systab
   if (hnd->ret < 0) goto exit;			// give up on error
   for (i = 0; i < systab->maxjob; i++)		// look for a free slot
-  { if (((systab->jobtab[i].pid == 0) &&	// this one ?
+  { if (((shm_jobs[i].pid == 0) &&	// this one ?
 	 (hnd->start_type == TYPE_RUN))    ||
-	((systab->jobtab[i].pid == pid) &&	// or already done (JOB)
+	((shm_jobs[i].pid == pid) &&	// or already done (JOB)
 	 (hnd->start_type == TYPE_JOB)))
-    { bzero(&systab->jobtab[i], sizeof(jobtab_t)); // yes - zot the lot
-      partab.jobtab = &systab->jobtab[i];	// and save our jobtab address
+    { bzero(&shm_jobs[i], sizeof(jobtab_t)); // yes - zot the lot
+      partab.jobtab = &shm_jobs[i];	// and save our jobtab address
       partab.jobtab->pid = pid;			// copy in our pid
       break;					// end loop
     }
@@ -236,8 +239,8 @@ int mv1_initialize_p(MV1DB *hnd,                // connection handle
   failed_tty = tcgetattr ( 0, &hnd->tty_settings );
   i = SQ_Init();				// have seqio setup chan 0
 
-  systab->vol[0]->last_blk_used[MV1_PID] = 0;   // clear last global block
-  systab->vol[0]->last_blk_written[MV1_PID] = 0;// clear last global block wr.
+  SHM_GET(shm_vols[0]->last_blk_used_ref)[MV1_PID] = 0;   // clear last global block
+  SHM_GET(shm_vols[0]->last_blk_written_ref)[MV1_PID] = 0;// clear last global block wr.
 
   partab.debug = 0;				// clear debug flag
   partab.sstk_start = &sstk[0];			// address of sstk
@@ -253,12 +256,12 @@ int mv1_initialize_p(MV1DB *hnd,                // connection handle
   LB_Init();					// local buffering
   ST_Init();					// initialize symbol table
 
-  if ((systab->vol[0]->vollab->journal_available) &&
-      (systab->vol[0]->vollab->journal_requested)) // if journaling
-  { partab.jnl_fds[0] = OpenFile(systab->vol[0]->vollab->journal_file, O_RDWR);
+  if ((SHM_GET(shm_vols[0]->vollab_ref)->journal_available) &&
+      (SHM_GET(shm_vols[0]->vollab_ref)->journal_requested)) // if journaling
+  { partab.jnl_fds[0] = OpenFile(SHM_GET(shm_vols[0]->vollab_ref)->journal_file, O_RDWR);
     if (partab.jnl_fds[0] < 0)
     { fprintf(stderr, "Failed to open journal file %s\nerrno = %d\n",
-		systab->vol[0]->vollab->journal_file, errno);
+		SHM_GET(shm_vols[0]->vollab_ref)->journal_file, errno);
       hnd->ret = -1;
       goto exit;
     }
@@ -319,7 +322,7 @@ int mv1_xecute(MV1DB *hnd, const char *cmd)
   cptr->len = i;				// save for ron
   hnd->ssp = hnd->ssp + i + sizeof(short) + 1;		// point past it
   mumpspc = &cptr->buf[0];			// setup the mumpspc
-  partab.jobtab->dostk[0].routine = (u_char *) cmd; // where we started
+  SHM_SET(partab.jobtab->dostk[0].routine_ref, (u_char *) cmd); // where we started
   partab.jobtab->dostk[0].pc = mumpspc;	// where we started
   partab.jobtab->dostk[0].symbol = NULL;	// nowhere
   partab.jobtab->dostk[0].newtab = NULL;	// nowhere

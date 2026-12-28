@@ -30,6 +30,11 @@
   repeated name hashing on indexed hot paths. Honor usage counts, NEW/QUIT
   restoration, KILL, aliases and recursion. Subscripts use red-black trees
   with M collation; never cache an unvalidated or stale node pointer.
+- Shared memory is relocatable. Keep cross-process references as offsets
+  (SHM_REF/SHM_GET/SHM_SET), with null and GBD state markers preserved.
+  The job and volume descriptor addresses are process-local. A raw pointer
+  in an owner-only field must never be dereferenced by another job.
+  Change the shared ABI version when introducing incompatible layout changes.
 - For database changes, preserve lock ordering and consistency of shared
   buffers, dirty queues, writeback and allocation maps. Online backup must
   permit concurrent writers; retain the multipass changed-block scan.

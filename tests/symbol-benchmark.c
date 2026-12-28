@@ -88,7 +88,7 @@ static void bench_hot(void)
   routine.header.num_vars = 1;
   partab.jobtab = &job;
   job.cur_do = 1;
-  job.dostk[1].routine = (u_char *)&routine;
+  SHM_SET(job.dostk[1].routine_ref, (u_char *)&routine);
   job.dostk[1].symbol = slots;
   v.uci = UCI_IS_LOCALVAR;
   v.volset = 1;

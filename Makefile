@@ -123,11 +123,11 @@ api_test: api_test.o libmv1api.a
 clean:
 	rm -f ${OBJS} ${PROG} ${PROG}.core
 	rm -f ${LIBOBJS} libmv1api.a api_test.o api_test
-	rm -f tests/database-io tests/database-lock tests/database-ring tests/symbol-tree tests/symbol-benchmark
+	rm -f tests/database-io tests/database-lock tests/database-ring tests/symbol-tree tests/symbol-benchmark tests/shared-memory-address
 
 # Database regression uses disposable databases (including concurrent jobs).
 .PHONY: test-database
-test-database: ${PROG} libmv1api.a
+test-database: ${PROG} libmv1api.a test-shared-memory
 	${CC} ${EXTRA} -o tests/database-io tests/database-io.c libmv1api.a ${LIBS}
 	./tests/database-io
 	${CC} ${EXTRA} -o tests/database-lock tests/database-lock.c libmv1api.a ${LIBS}
@@ -141,6 +141,12 @@ test-database: ${PROG} libmv1api.a
 	python3 tests/database-single-user.py
 	python3 tests/database-local-buffer.py
 	python3 tests/database-backup.py
+
+# The API attaches while its requested address is already occupied.
+.PHONY: test-shared-memory
+test-shared-memory: ${PROG} libmv1api.a
+	${CC} ${EXTRA} -o tests/shared-memory-address tests/shared-memory-address.c libmv1api.a ${LIBS}
+	python3 tests/shared-memory-address.py
 
 # Process-local symbol table regression; no database required for the C test.
 .PHONY: test-symbol

@@ -433,7 +433,8 @@ short UTIL_mvartolock( mvar *var, u_char *buf);	// convert mvar to string
 typedef u_int64 usec_t;
 usec_t UTIL_GetMicroSec(void);			// microsec timestamp
 void UTIL_Mvar2Simple(mvar *var, simple_mvar *svar);
-void* UTIL_ShmAt(void);                         // SHM address to attach to
+uint32_t UTIL_ShmABI(void);                      // shared layout signature
+void* UTIL_MapShare(int id);                    // attach at any available address
 int UTIL_time2horolog(time_t sec, char *ret_buffer); //cvt. time to $H format
 
 // Share and semaphore stuff

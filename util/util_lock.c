@@ -79,7 +79,7 @@ short LCK_HasRemote(int count, cstring *list, u_char *remote_vols)
     if (luci != UCI_IS_LOCALVAR)
     { lvol = current->buf[0];
       // fprintf(stderr, "lvol=%d\r\n", lvol); fflush(stderr);
-      if (systab->vol[lvol-1]->local_name[0])	// remote VOL ?
+      if (shm_vols[lvol-1]->local_name[0])	// remote VOL ?
       { if (0 == remote_vols[lvol-1])		// not marked yet ?
           vol_count++;				//   count it
         remote_vols[lvol-1] = 1;		// mark volume
@@ -117,7 +117,7 @@ short LCK_CopyRemote(int count,			// no. of LOCKs
     docpy = 0;					// assume don't copy
     if (luci != UCI_IS_LOCALVAR)
     { lvol = current->buf[0];			// lock VOL
-      if (systab->vol[lvol-1]->local_name[0])	// remote VOL ?
+      if (shm_vols[lvol-1]->local_name[0])	// remote VOL ?
       { docpy = local_vol == lvol;		//   filter by input param
       }
     }
@@ -191,9 +191,9 @@ short LCK_LockToString(int count, const cstring *list, u_char *out)
     lvol = current->buf[0];
 
     ASSERT(luci != UCI_IS_LOCALVAR);		// check global var
-    ASSERT(systab->vol[lvol-1]->local_name[0]);	// check remote VOL
+    ASSERT(shm_vols[lvol-1]->local_name[0]);	// check remote VOL
 
-    label = systab->vol[lvol-1]->vollab;
+    label = SHM_GET(shm_vols[lvol-1]->vollab_ref);
 
     str = &ptr->buf[0];				// begin building string
     p = 0;
@@ -251,7 +251,7 @@ short UTIL_String_Lock( locktab *var,         	// address of lock entry
   { str[p++] = '^';                             // lead off with the caret
     str[p++] = '[';                             // open bracket
     str[p++] = '"';                             // a leading quote
-    up = systab->vol[var->vol - 1]->vollab->uci[var->uci - 1]; // uci pointer
+    up = SHM_GET(shm_vols[var->vol - 1]->vollab_ref)->uci[var->uci - 1]; // uci pointer
     for (i=0; i<MAX_NAME_BYTES; i++)            // for each possible character
     { if (up.name.var_cu[i] == '\0') break;     // done if we hit a null
       str[p++] = up.name.var_cu[i];             // copy the character
@@ -259,7 +259,7 @@ short UTIL_String_Lock( locktab *var,         	// address of lock entry
     str[p++] = '"';                             // a trailing quote
     str[p++] = ',';                             // comma
     str[p++] = '"';                             // start quote for vol
-    vp = systab->vol[var->vol - 1]->vollab->volnam.var_cu; // point at name
+    vp = SHM_GET(shm_vols[var->vol - 1]->vollab_ref)->volnam.var_cu; // point at name
     for (i=0; i<MAX_NAME_BYTES; i++)            // for each possible character
     { if (vp[i] == '\0') break;                 // done if we hit a null
       str[p++] = vp[i];                         // copy the character
@@ -299,7 +299,7 @@ short UTIL_mvartolock( mvar *var, u_char *buf)	// convert mvar to string
 
   if (var->uci == UCI_IS_LOCALVAR)              // if local
   { if (var->volset)                            // if index type
-    { p = (rbd *) (partab.jobtab->dostk[partab.jobtab->cur_do].routine);
+    { p = (rbd *) (SHM_GET(partab.jobtab->dostk[partab.jobtab->cur_do].routine_ref));
       //vt = (chr_q *) (((u_char *) p) + p->var_tbl); // point at var table
       //*((chr_q *) &buf[2]) = vt[var->volset - 1]; // get the var name
       vt = (chr_x *) (((u_char *) p) + p->var_tbl); // point at var table
@@ -370,13 +370,13 @@ short LCK_Combine(locktab *ptr)
   while (TRUE)
   { next = (locktab *) (((u_char *) (ptr)) + ptr->size); // where next
     if (((char *) next) >= 
-        (((char *) systab->lockstart) + systab->locksize))
+        (((char *) SHM_GET(systab->lockstart_ref)) + systab->locksize))
       break;                                    // quit when done
-    if (next != ptr->fwd_link) break;           // quit if next not free
+    if (next != SHM_GET(ptr->fwd_link_ref)) break;           // quit if next not free
     if (next->job > -1)
       mv1_panic("Attempt to combine non-free in LCK_Combine()");
-    ptr->size += ptr->fwd_link->size;           // increment the new free space
-    ptr->fwd_link = next->fwd_link;             // new block now points correct
+    ptr->size += SHM_GET(ptr->fwd_link_ref)->size;           // increment the new free space
+    SHM_SET(ptr->fwd_link_ref, SHM_GET(next->fwd_link_ref));             // new block now points correct
   }                                             // prev block/this block merge
   return 0;                                     // finished OK
 }                                               // end function LCK_Combine()
@@ -392,19 +392,19 @@ short LCK_Free(locktab *ptr)
   if (ptr == NULL)
     mv1_panic("Null pointer passed to LCK_Free()");// die
 
-  currptr = systab->lockfree;                   // start here
+  currptr = SHM_GET(systab->lockfree_ref);                   // start here
   if (ptr < currptr)                            // freeing at start of mem sect
-  { ptr->fwd_link = currptr;                    // this block becomes new
-    systab->lockfree = ptr;                     // head of free list
-    return LCK_Combine(systab->lockfree);       // see if we can combine the 2
+  { SHM_SET(ptr->fwd_link_ref, currptr);                    // this block becomes new
+    SHM_SET(systab->lockfree_ref, ptr);                     // head of free list
+    return LCK_Combine(SHM_GET(systab->lockfree_ref));       // see if we can combine the 2
   }
 
   while ((currptr != NULL) && (ptr > currptr)) // while more to look at
   { prevptr = currptr;                          // save current to prev
-    currptr = currptr->fwd_link;                // move on
+    currptr = SHM_GET(currptr->fwd_link_ref);                // move on
   }
-  ptr->fwd_link = currptr;                      // point at next or NULL
-  prevptr->fwd_link = ptr;                      // link us in here
+  SHM_SET(ptr->fwd_link_ref, currptr);                      // point at next or NULL
+  SHM_SET(prevptr->fwd_link_ref, ptr);                      // link us in here
   return LCK_Combine(prevptr);                  // see if we can combine the 2
 }
 
@@ -418,7 +418,7 @@ locktab *LCK_Insert(int size)	// go thru share section for chunk of size
   locktab *p = NULL;                            // handy ptr
   locktab *prevptr = NULL;                      // another handy ptr
   int ret = systab->locksize + 1;               // size comparitor
-  free_curr = systab->lockfree;                 // start here
+  free_curr = SHM_GET(systab->lockfree_ref);                 // start here
 
   while (free_curr != NULL)                     // while more locktabs
   {
@@ -428,7 +428,7 @@ locktab *LCK_Insert(int size)	// go thru share section for chunk of size
       ret = free_curr->size;                    // than last space, use
     }                                           // this one instead
     free_prev = free_curr;                      // save prev ptr
-    free_curr = free_curr->fwd_link;            // check next one
+    free_curr = SHM_GET(free_curr->fwd_link_ref);            // check next one
   }                                             // end while
   if ((ptr == NULL) || (ret == (systab->locksize + 1))) // if neither has chgd
   { 	return NULL;                            // no space available
@@ -437,19 +437,19 @@ locktab *LCK_Insert(int size)	// go thru share section for chunk of size
   {	// **** the 64 on the next line will be # defined shortly
     if ((size + 64) < ptr->size)                // if way too big
     { p = (locktab *) ((u_char *) ptr + size);	// setup for new block
-      p->fwd_link = ptr->fwd_link;              // point it at same
+      SHM_SET(p->fwd_link_ref, SHM_GET(ptr->fwd_link_ref));              // point it at same
       p->size = ptr->size - size;               // init the size
       p->job = -1;                              // mark as free
       p->lock_count = 0;                        // initialise
       p->byte_count = 0;                        // these two also
-      if (prevptr == NULL) systab->lockfree = p; // new head of freelist
-      else prevptr->fwd_link = p;               // else link as usual
+      if (prevptr == NULL) SHM_SET(systab->lockfree_ref, p); // new head of freelist
+      else SHM_SET(prevptr->fwd_link_ref, p);               // else link as usual
 
       ptr->size = size;                         // set this NOW
     }                                           // end if way too big
     else                                        // size just right
-    { if (prevptr == NULL) systab->lockfree = ptr->fwd_link; // link here
-      else prevptr->fwd_link = ptr->fwd_link;	// or here
+    { if (prevptr == NULL) SHM_SET(systab->lockfree_ref, SHM_GET(ptr->fwd_link_ref)); // link here
+      else SHM_SET(prevptr->fwd_link_ref, SHM_GET(ptr->fwd_link_ref));	// or here
     }                                           // end else size OK
     return ptr;                                 // tell them where
   }                                             // end else get some space
@@ -469,7 +469,7 @@ short LCK_Order(cstring *ent, u_char *buf, int dir) // get next/prev entry
   x = SemOp(SEM_LOCK, -1);                      // read lock SEM_LOCK
   if (x < 0) return x;                          // return error
 
-  lptr = systab->lockhead;                      // get the list head
+  lptr = SHM_GET(systab->lockhead_ref);                      // get the list head
   plptr = NULL;                                 // init previous ptr
   while (lptr != NULL)                          // while more locktabs
   { i = ent->len;                               // length of entry
@@ -485,7 +485,7 @@ short LCK_Order(cstring *ent, u_char *buf, int dir) // get next/prev entry
       break;                                    // and quit
     }                                           // end if found in back dir
     plptr = lptr;                               // remember that one
-    lptr = lptr->fwd_link;                      // get the next one
+    lptr = SHM_GET(lptr->fwd_link_ref);                      // get the next one
   }                                             // end while more locktabs
   if ((dir < 0) && (lptr == NULL)) lptr = plptr; // adjust for last on ,-1)
   buf[0] = '\0';                                // null terminate
@@ -508,7 +508,7 @@ short LCK_Get(cstring *ent, u_char *buf)        // get job#,lock_count
   x = SemOp(SEM_LOCK, -1);                      // read lock SEM_LOCK
   if (x < 0) return x;                          // return the error
 
-  lptr = systab->lockhead;                      // init current locktab pointer
+  lptr = SHM_GET(systab->lockhead_ref);                      // init current locktab pointer
   i = ent->len;                                 // get length of supplied entry
   while (lptr != NULL)                          // while more lock tabs
   { if ((i == lptr->byte_count)	&&              // if bytes counts match
@@ -518,7 +518,7 @@ short LCK_Get(cstring *ent, u_char *buf)        // get job#,lock_count
       s = s + itocstring(&buf[s], lptr->lock_count); // cvt count to str
       break;                                    // found it
     }                                           // end if exact match
-    lptr = lptr->fwd_link;                      // get next
+    lptr = SHM_GET(lptr->fwd_link_ref);                      // get next
   }                                             // end while more lock tabs
   x = SemOp(SEM_LOCK, 1);                       // release SEM_LOCK
   return s;                                     // return the count
@@ -532,20 +532,20 @@ short LCK_Kill(cstring *ent)                    // remove an entry
   locktab *plptr;                               // previous locktab entry
   int i;                                        // a handy int
 
-  lptr = systab->lockhead;                      // init current locktab pointer
+  lptr = SHM_GET(systab->lockhead_ref);                      // init current locktab pointer
   plptr = NULL;                                 // init prev locktab pointer
   i = ent->len;                                 // get length of supplied entry
   while (lptr != NULL)                          // while more lock tabs
   { if (i == lptr->byte_count)                  // if bytes counts match
     { if (bcmp(ent->buf, &lptr->vol, i) == 0)	// is there a match ?
       { if (plptr == NULL)                      // killing head of lock tabs
-        { systab->lockhead = lptr->fwd_link;	// bypass it
+        { SHM_SET(systab->lockhead_ref, SHM_GET(lptr->fwd_link_ref));	// bypass it
 	  lptr->job = -1;                           // flag it as free
           LCK_Free(lptr);                       // add to the free list
           break;                                // finished OK
         }                                       // end if killing head of locks
         if ((plptr != NULL) && (lptr != NULL))	// killing mid list
-        { plptr->fwd_link = lptr->fwd_link;     // bypass it
+        { SHM_SET(plptr->fwd_link_ref, SHM_GET(lptr->fwd_link_ref));     // bypass it
           lptr->job = -1;                       // flag it as free
           LCK_Free(lptr);                       // add to the free list
           break;                                // finished OK
@@ -554,7 +554,7 @@ short LCK_Kill(cstring *ent)                    // remove an entry
     }                                           // end if byte counts match
 
     plptr = lptr;                               // make current, previous
-    lptr = lptr->fwd_link;                      // check next locktab
+    lptr = SHM_GET(lptr->fwd_link_ref);                      // check next locktab
   }                                             // end while more lock tabs
 
   return 0;                                     // finished OK
@@ -573,9 +573,9 @@ void LCK_Remove(int job)                        // remove all locks for a job
   if ((job <= MAX_JOB) ||			// local job ?
       (255 == DGP_SYSID(job)))			//   OR system shutdown
   { for (i = 0; i < MAX_VOL; i++)		// for each VOL
-    { if (systab->vol[i]->vollab == NULL)	// break if not mounted
+    { if (SHM_GET(shm_vols[i]->vollab_ref) == NULL)	// break if not mounted
         break;
-      if (systab->vol[i]->local_name[0])	// remote VOL ?
+      if (shm_vols[i]->local_name[0])	// remote VOL ?
       { DGP_UnLock(i, job);			//   remove remote LOCKs
       }
     }
@@ -584,29 +584,29 @@ void LCK_Remove(int job)                        // remove all locks for a job
   x = SemOp(SEM_LOCK, -systab->maxjob);         // write lock SEM_LOCK
   if (x < 0) return;                            // return on error
 
-  lptr = systab->lockhead;                      // init current locktab pointer
+  lptr = SHM_GET(systab->lockhead_ref);                      // init current locktab pointer
   plptr = NULL;                                 // init prev locktab pointer
   while (lptr != NULL)                          // while more lock tabs
   { if ((lptr->job == job) ||                   // if we own it
         ((255 == DGP_SYSID(job)) && 		//   OR system shutdown
          (DGP_SYSID(lptr->job) == (job&255))))	//   AND same system ID
     { if (plptr == NULL)                        // remove top node
-      { systab->lockhead = lptr->fwd_link;      // link in new head lock node
+      { SHM_SET(systab->lockhead_ref, SHM_GET(lptr->fwd_link_ref));      // link in new head lock node
         lptr->job = -1;                         // flag it as free
         LCK_Free(lptr);                         // add to the free list
-        lptr = systab->lockhead;                // point at next
+        lptr = SHM_GET(systab->lockhead_ref);                // point at next
         plptr = NULL;                           // prev ptr still NULL
       }                                         // end if removing top node
       if ((plptr != NULL) && (lptr != NULL))	// if both ptrs defined
-      { plptr->fwd_link = lptr->fwd_link;       // bypass it
+      { SHM_SET(plptr->fwd_link_ref, SHM_GET(lptr->fwd_link_ref));       // bypass it
         lptr->job = -1;                         // flag it as free
         LCK_Free(lptr);                         // add to the free list
-        lptr = plptr->fwd_link;                 // point at next
+        lptr = SHM_GET(plptr->fwd_link_ref);                 // point at next
       }                                         // end if both pointers defined
     }                                           // end if job numbers match
     else                                        // byte counts don't match
     { plptr = lptr;                             // make current, previous
-      lptr = lptr->fwd_link;                    // check next locktab
+      lptr = SHM_GET(lptr->fwd_link_ref);                    // check next locktab
     }                                           // end else job numbers !=
   }                                             // end while more lock tabs
   x = SemOp(SEM_LOCK, systab->maxjob);          // unlock SEM_LOCK
@@ -621,34 +621,34 @@ void LCK_RemoveVOL(int volume)                  // remove all locks for a volume
   short x;                                      // for SEM's
 
   ASSERT((0 < volume) && (volume <= MAX_VOL));
-  if (NULL == systab->vol[volume-1]->vollab)	// not mounted ?
+  if (NULL == SHM_GET(shm_vols[volume-1]->vollab_ref))	// not mounted ?
     return;					// just return
 
   x = SemOp(SEM_LOCK, -systab->maxjob);         // write lock SEM_LOCK
   if (x < 0) return;                            // return on error
 
-  lptr = systab->lockhead;                      // init current locktab pointer
+  lptr = SHM_GET(systab->lockhead_ref);                      // init current locktab pointer
   plptr = NULL;                                 // init prev locktab pointer
   while (lptr != NULL)                          // while more lock tabs
   { if (lptr->vol == volume)                    // if we own it
     { systab->dgpSTART[lptr->job - 1] = 1;	// send RESTART to job
       if (plptr == NULL)                        // remove top node
-      { systab->lockhead = lptr->fwd_link;      // link in new head lock node
+      { SHM_SET(systab->lockhead_ref, SHM_GET(lptr->fwd_link_ref));      // link in new head lock node
         lptr->job = -1;                         // flag it as free
         LCK_Free(lptr);                         // add to the free list
-        lptr = systab->lockhead;                // point at next
+        lptr = SHM_GET(systab->lockhead_ref);                // point at next
         plptr = NULL;                           // prev ptr still NULL
       }                                         // end if removing top node
       if ((plptr != NULL) && (lptr != NULL))	// if both ptrs defined
-      { plptr->fwd_link = lptr->fwd_link;       // bypass it
+      { SHM_SET(plptr->fwd_link_ref, SHM_GET(lptr->fwd_link_ref));       // bypass it
         lptr->job = -1;                         // flag it as free
         LCK_Free(lptr);                         // add to the free list
-        lptr = plptr->fwd_link;                 // point at next
+        lptr = SHM_GET(plptr->fwd_link_ref);                 // point at next
       }                                         // end if both pointers defined
     }                                           // end if job numbers match
     else                                        // byte counts don't match
     { plptr = lptr;                             // make current, previous
-      lptr = lptr->fwd_link;                    // check next locktab
+      lptr = SHM_GET(lptr->fwd_link_ref);                    // check next locktab
     }                                           // end else job numbers !=
   }                                             // end while more lock tabs
   x = SemOp(SEM_LOCK, systab->maxjob);          // unlock SEM_LOCK
@@ -712,7 +712,7 @@ int failed(lck_add_ctx *pctx)                 	// common code
     { lvol = current->buf[0];			// get lock VOL,UCI
       luci = current->buf[1];
       if (luci != UCI_IS_LOCALVAR)		// check if local var
-      { systab->vol[lvol-1]->stats.lckwait++; 	// update stats
+      { shm_vols[lvol-1]->stats.lckwait++; 	// update stats
       }
     }
     x = SemOp(SEM_LOCK, systab->maxjob);      	// unlock SEM_LOCK
@@ -811,10 +811,10 @@ short LCK_AddP(int p_count, cstring *list, int p_to, int job) // lock plus
     reqd = sizeof(short)*2 + sizeof(int)*2 + sizeof(locktab *) + current->len;
                 
     if (reqd & 7) reqd = (reqd & ~7) + 8;       // round up to 8 byte boundary
-    lptr = systab->lockhead;                    // start at first locktab
+    lptr = SHM_GET(systab->lockhead_ref);                    // start at first locktab
     plptr = NULL;                               // init previous pointer
     if (lptr == NULL)                           // add first lock
-    { systab->lockfree->fwd_link = NULL;        // make sure JIC
+    { SHM_SET(SHM_GET(systab->lockfree_ref)->fwd_link_ref, NULL);        // make sure JIC
       nlptr = LCK_Insert(reqd);                 // try and get some space
       if (nlptr == NULL)
       { tryagain = 1;                           // set retry flag
@@ -839,8 +839,8 @@ short LCK_AddP(int p_count, cstring *list, int p_to, int job) // lock plus
         nlptr->lock_count = 1;                  // init lock count
         nlptr->byte_count = current->len;       // init data length
         bcopy(current->buf, &nlptr->vol, current->len); // copy in data
-        nlptr->fwd_link = systab->lockhead;     // link it in sorted order
-        systab->lockhead = nlptr;               // link it in sorted order
+        SHM_SET(nlptr->fwd_link_ref, SHM_GET(systab->lockhead_ref));     // link it in sorted order
+        SHM_SET(systab->lockhead_ref, nlptr);               // link it in sorted order
       }
     }                                           // end if first lock
     while (lptr != NULL)                        // while more locktabs to see
@@ -849,7 +849,7 @@ short LCK_AddP(int p_count, cstring *list, int p_to, int job) // lock plus
       while ((lptr != NULL) &&                  // while more to look
              (memcmp(current->buf, &lptr->vol, i) > 0)) // until found or past
       { plptr = lptr;                           // save current to previous
-        lptr = lptr->fwd_link;                  // get next locktab
+        lptr = SHM_GET(lptr->fwd_link_ref);                  // get next locktab
         if (lptr == NULL) break;                // run out of locktabs
         i = current->len;                       // get length of this one
         if (lptr->byte_count < i) i = lptr->byte_count; // find shortest length
@@ -862,7 +862,7 @@ short LCK_AddP(int p_count, cstring *list, int p_to, int job) // lock plus
                  (lptr->byte_count < current->len) // length is less
                 )
           { plptr = lptr;
-            lptr = lptr->fwd_link;              // have a look at next one
+            lptr = SHM_GET(lptr->fwd_link_ref);              // have a look at next one
             if (lptr == NULL) break;            // run out of locktabs
             i = current->len;                   // get length
             if (lptr->byte_count < i) i = lptr->byte_count; // get shortest
@@ -898,10 +898,10 @@ short LCK_AddP(int p_count, cstring *list, int p_to, int job) // lock plus
                   nlptr->byte_count = current->len; // length of data
                   bcopy(current->buf, &nlptr->vol, current->len); // copy data
                   if (plptr != NULL)            // not inserting at list head
-                    plptr->fwd_link = nlptr;	// link it in this way
+                    SHM_SET(plptr->fwd_link_ref, nlptr);	// link it in this way
                   else				// inserting at list head
-                    systab->lockhead = nlptr;	// so link it in this way
-                  nlptr->fwd_link = lptr;		// link it in
+                    SHM_SET(systab->lockhead_ref, nlptr);	// so link it in this way
+                  SHM_SET(nlptr->fwd_link_ref, lptr);		// link it in
                   lptr = NULL;                  // NULLIFY ptr, finished entry
                 }
               }                                 // end else gone past it
@@ -930,8 +930,8 @@ short LCK_AddP(int p_count, cstring *list, int p_to, int job) // lock plus
                 nlptr->lock_count = 1;          // init lock count
                 nlptr->byte_count = current->len; // length of data
                 bcopy(current->buf, &nlptr->vol, current->len); // copy data
-                plptr->fwd_link = nlptr;		// link it in
-                nlptr->fwd_link = lptr;         // link it in
+                SHM_SET(plptr->fwd_link_ref, nlptr);		// link it in
+                SHM_SET(nlptr->fwd_link_ref, lptr);         // link it in
                 lptr = NULL;                    // NULLIFY ptr, finished entry
               }
             }                                   // end else memcmp no longer 0
@@ -961,8 +961,8 @@ short LCK_AddP(int p_count, cstring *list, int p_to, int job) // lock plus
               nlptr->lock_count = 1;            // init lock count
               nlptr->byte_count = current->len; // length of data
               bcopy(current->buf, &nlptr->vol, current->len); // copy data
-              plptr->fwd_link = nlptr;          // link it in
-              nlptr->fwd_link = lptr;           // link it in
+              SHM_SET(plptr->fwd_link_ref, nlptr);          // link it in
+              SHM_SET(nlptr->fwd_link_ref, lptr);           // link it in
               lptr = NULL;                      // NULLIFY ptr, finished entry
             }
           }                                     // end else, lptr not defined
@@ -1010,13 +1010,13 @@ short LCK_AddP(int p_count, cstring *list, int p_to, int job) // lock plus
             nlptr->lock_count = 1;              // init lock count
             nlptr->byte_count = current->len;	// length of data
             bcopy(current->buf, &nlptr->vol, current->len); // copy the data
-            nlptr->fwd_link = lptr;             // link it in
+            SHM_SET(nlptr->fwd_link_ref, lptr);             // link it in
             lptr = NULL;                        // NULLIFY ptr, finished entry
             if (plptr == NULL)                  // insert as new top node
-            { systab->lockhead = nlptr;         // link this way
+            { SHM_SET(systab->lockhead_ref, nlptr);         // link this way
             }                                   // end if insert as new top node
             else                                // insert mid list
-            { plptr->fwd_link = nlptr;          // or link this way
+            { SHM_SET(plptr->fwd_link_ref, nlptr);          // or link this way
             }                                   // end else insert mid list
           }
         }                                       // end if match result greater
@@ -1045,13 +1045,13 @@ short LCK_AddP(int p_count, cstring *list, int p_to, int job) // lock plus
               nlptr->lock_count = 1;            // init lock count
               nlptr->byte_count = current->len;	// length of data
               bcopy(current->buf, &nlptr->vol, current->len); // copy data
-              nlptr->fwd_link = lptr;           // link it in
+              SHM_SET(nlptr->fwd_link_ref, lptr);           // link it in
               lptr = NULL;                      // NULLIFY ptr, finished entry
               if (plptr == NULL)                // insert as new top node
-              { systab->lockhead = nlptr;		// link it in this way
+              { SHM_SET(systab->lockhead_ref, nlptr);		// link it in this way
               }                                 // end if new top node
               else                              // insert mid list
-              { plptr->fwd_link = nlptr;		// or link it in this way
+              { SHM_SET(plptr->fwd_link_ref, nlptr);		// or link it in this way
               }                                 // end else insert mid list
             }
           }                                     // end if run out of locktabs
@@ -1150,7 +1150,7 @@ short LCK_SubP(int count, cstring *list, int job)// lock minus
   while (done < count)                          // while more to do
   { 
     current = (cstring *) &((u_char *)list)[pos]; // extract this entry
-    lptr = systab->lockhead;                    // start at first locktab
+    lptr = SHM_GET(systab->lockhead_ref);                    // start at first locktab
     plptr = NULL;                               // init previous pointer
     while (lptr != NULL)                        // while more locktabs to see
     { i = current->len;                         // get the length of this one
@@ -1158,7 +1158,7 @@ short LCK_SubP(int count, cstring *list, int job)// lock minus
       while ((lptr != NULL) &&                  // while more locktabs do
              (memcmp(current->buf, &lptr->vol, i) > 0)) // until found or past
       { plptr = lptr;                           // save current to previous
-        lptr = lptr->fwd_link;                  // get next locktab
+        lptr = SHM_GET(lptr->fwd_link_ref);                  // get next locktab
         if (lptr == NULL) break;                // if we run out, stop
         i = current->len;                       // get length of this one
         if (lptr->byte_count < i) i = lptr->byte_count; // find shortest length
@@ -1170,7 +1170,7 @@ short LCK_SubP(int count, cstring *list, int job)// lock minus
                  (memcmp(current->buf, &lptr->vol, i) == 0) && // 1st bit match
                  (lptr->byte_count < current->len) // length is smaller
                 )                               // while those things
-          { lptr = lptr->fwd_link;              // look at next one
+          { lptr = SHM_GET(lptr->fwd_link_ref);              // look at next one
             if (lptr == NULL) break;            // run out of locktabs, stop
             i = current->len;                   // save length
             if (lptr->byte_count < i) i = lptr->byte_count; // get shorter one
@@ -1181,19 +1181,19 @@ short LCK_SubP(int count, cstring *list, int job)// lock minus
               { lptr->lock_count--;             // decrement the lockcount
                 if (lptr->lock_count <= 0)      // if becomes un-wanted
                 { r = LCK_Kill(current);        // Kill it
-                  lptr = lptr->fwd_link;        // NULLIFY ptr, finished entry
+                  lptr = SHM_GET(lptr->fwd_link_ref);        // NULLIFY ptr, finished entry
                 }                               // end if kill-able
-                else lptr = lptr->fwd_link;     // NULLIFY ptr, finished entry
+                else lptr = SHM_GET(lptr->fwd_link_ref);     // NULLIFY ptr, finished entry
               }                                 // end if exact match
-              else lptr = lptr->fwd_link;       // NULLIFY ptr, finished entry
+              else lptr = SHM_GET(lptr->fwd_link_ref);       // NULLIFY ptr, finished entry
             }                                   // end if entries match length
-            else lptr = lptr->fwd_link;         // NULLIFY ptr, finished entry
+            else lptr = SHM_GET(lptr->fwd_link_ref);         // NULLIFY ptr, finished entry
           }                                     // end if still point at lock
         }                                       // end if we own it
-        else lptr = lptr->fwd_link;             // NULLIFY ptr, finished entry
+        else lptr = SHM_GET(lptr->fwd_link_ref);             // NULLIFY ptr, finished entry
       }                                         // end if we match to length
       else
-      { if (lptr != NULL) lptr = lptr->fwd_link; // NULLIFY ptr, finished entry
+      { if (lptr != NULL) lptr = SHM_GET(lptr->fwd_link_ref); // NULLIFY ptr, finished entry
       }
     }                                           // end while more locktabs
     size = sizeof(short) + current->len + sizeof(char); // calc length of entry
@@ -1241,11 +1241,11 @@ void Dump_lt()
   if (x < 0) return;                            // return the error
 
 
-  lptr = (locktab *) systab->lockstart;
+  lptr = (locktab *) SHM_GET(systab->lockstart_ref);
   
   printf("Dump of Lockspace starting at %#lx\r\n", (u_long)lptr);
-  printf("Lock Head starts at %#lx\r\n", (u_long)systab->lockhead);
-  printf("Lock Free starts at %#lx\r\n", (u_long)systab->lockfree);
+  printf("Lock Head starts at %#lx\r\n", (u_long)SHM_GET(systab->lockhead_ref));
+  printf("Lock Free starts at %#lx\r\n", (u_long)SHM_GET(systab->lockfree_ref));
   printf("Lptr           Fwd_link       Size    Job  Lcnt Bcnt Vol  Uci   Var  Key\r\n");
 
   while (lptr != NULL)
@@ -1259,11 +1259,11 @@ void Dump_lt()
       }
     }
     printf("%#14lx %#14lx %5d   %4d %4d %4d %4d %4d  %s%s\r\n",
-           (u_long)lptr, (u_long)lptr->fwd_link,
+           (u_long)lptr, (u_long)SHM_GET(lptr->fwd_link_ref),
            lptr->size, lptr->job, lptr->lock_count, lptr->byte_count,
            lptr->vol, lptr->uci, lptr->name.var_cu, keystr);
     lptr = (locktab *) (((u_char *) lptr) + lptr->size);
-    if ((u_char *) lptr >= ((u_char *) systab->lockstart) + systab->locksize)
+    if ((u_char *) lptr >= ((u_char *) SHM_GET(systab->lockstart_ref)) + systab->locksize)
     { break;
     }
   }

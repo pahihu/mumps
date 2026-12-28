@@ -68,8 +68,8 @@ void LB_Init(void)
     return;
   }
   for (i = 0; i < MAX_LOCBUF; i++)
-    partab.gbd_local[i].mem =
-      (struct DB_BLOCK *)(partab.gbd_mem + i * MAX_LOCBLK);
+    SHM_SET(partab.gbd_local[i].mem_ref,
+      (struct DB_BLOCK *)(partab.gbd_mem + i * MAX_LOCBLK));
 }
 
 gbd *LB_GetBlock(u_int blknum)
@@ -88,8 +88,8 @@ gbd *LB_GetBlock(u_int blknum)
 // same private snapshot, and carries the directory flags of that lookup.
 gbd *LB_LastLeaf(void)
 { if (last_leaf && last_leaf->vol == volnum - 1 &&
-      last_leaf->mem->type == db_var.uci + 64 &&
-      !X_NE(last_leaf->mem->global, db_var.name.var_xu))
+      SHM_GET(last_leaf->mem_ref)->type == db_var.uci + 64 &&
+      !X_NE(SHM_GET(last_leaf->mem_ref)->global, db_var.name.var_xu))
   { partab.jobtab->last_block_flags[volnum - 1] = last_flags;
     return last_leaf;
   }
@@ -106,7 +106,7 @@ void LB_AddBlock(gbd *ptr)
   if (!partab.gbd_local || LB_Config() != snapshot_config)
     return;
   ASSERT(curr_lock == READ || curr_lock == WRITE);
-  size = systab->vol[volnum-1]->vollab->block_size;
+  size = SHM_GET(shm_vols[volnum-1]->vollab_ref)->block_size;
   if (size > MAX_LOCBLK || partab.gbd_nlocal == MAX_LOCBUF)
     return;
   if (LB_GetBlock(ptr->block)) return;
@@ -115,8 +115,8 @@ void LB_AddBlock(gbd *ptr)
   if (!snapshot_start) return;
   i = partab.gbd_nlocal++;
   partab.gbd_local[i].block = ptr->block;
-  bcopy(ptr->mem, partab.gbd_local[i].mem, size);
-  partab.gbd_local[i].dirty = NULL;
+  bcopy(SHM_GET(ptr->mem_ref), SHM_GET(partab.gbd_local[i].mem_ref), size);
+  SHM_SET(partab.gbd_local[i].dirty_ref, NULL);
   partab.gbd_local[i].last_accessed = 1;
   partab.gbd_local[i].refd = 1;
   partab.gbd_local[i].vol = volnum - 1;

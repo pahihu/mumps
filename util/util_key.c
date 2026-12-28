@@ -452,7 +452,7 @@ short UTIL_String_Mvar( mvar *var,            	// address of mvar
       str[p++] = '"';				// a leading quote
       vol = var->volset;			// get vol
       if (vol == 0) vol = partab.jobtab->vol;	// if none, get default
-      up = &systab->vol[vol-1]->vollab->uci[var->uci-1]; // uci tab pointer
+      up = &SHM_GET(shm_vols[vol-1]->vollab_ref)->uci[var->uci-1]; // uci tab pointer
 /*
       for (i=0; i<MAX_NAME_BYTES; i++)		// for each possible character
       { if (up.name.var_cu[i] == '\0') break;	// done if we hit a null
@@ -465,14 +465,14 @@ short UTIL_String_Mvar( mvar *var,            	// address of mvar
       { str[p++] = ',';				// copy in a comma
         str[p++] = '"';				// a leading quote
 /*
-	ptr = systab->vol[var->volset-1]->vollab->volnam.var_cu;
+	ptr = shm_vols[var->volset-1]->vollab->volnam.var_cu;
         for (i=0; i<MAX_NAME_BYTES; i++)	// for each possible character
         { if (ptr[i] == '\0') break;		// done if we hit a null
           str[p++] = ptr[i];			// copy the character
         }
 */
 	p += UTIL_Cat_VarU(str + p, 		// copy VOL name
-                           &systab->vol[var->volset-1]->vollab->volnam);
+                           &SHM_GET(shm_vols[var->volset-1]->vollab_ref)->volnam);
         str[p++] = '"';				// a trailing quote
       }
       str[p++] = ']';				// closing bracket
@@ -480,7 +480,7 @@ short UTIL_String_Mvar( mvar *var,            	// address of mvar
   }						// end global specific stuf
   if ((var->uci == UCI_IS_LOCALVAR) &&
       (var->volset))				// special index type
-  { r = (rbd *) (partab.jobtab->dostk[partab.jobtab->cur_do].routine);
+  { r = (rbd *) (SHM_GET(partab.jobtab->dostk[partab.jobtab->cur_do].routine_ref));
     //vt = (chr_q *) (((u_char *) r) + r->var_tbl); // point at var table
     //var->name.var_qu = vt[var->volset - 1];	// get the var name
     vt = (chr_x *) (((u_char *) r) + r->var_tbl); // point at var table
@@ -560,10 +560,10 @@ short UTIL_MvarFromCStr( const cstring *src,	// the string
         }
         ptr++;					// go past closing "
         for (i = 0; i < MAX_VOL; i++)		// scan vol list
-        { if (NULL == systab->vol[i]->vollab)   // vol not here ?
+        { if (NULL == SHM_GET(shm_vols[i]->vollab_ref))   // vol not here ?
             return -ERRM26;                     //   complain
-          //if (systab->vol[i]->vollab->volnam.var_qu == vol.var_qu)
-          if (X_EQ(systab->vol[i]->vollab->volnam.var_xu, vol.var_xu))
+          //if (shm_vols[i]->vollab->volnam.var_qu == vol.var_qu)
+          if (X_EQ(SHM_GET(shm_vols[i]->vollab_ref)->volnam.var_xu, vol.var_xu))
 	    break;				// quit if found
         }
         if (i == MAX_VOL) return -ERRM26;	// no such, complain
@@ -571,9 +571,9 @@ short UTIL_MvarFromCStr( const cstring *src,	// the string
       }
       if (var->volset == 0) var->volset = partab.jobtab->vol; // default
       for (i = 0; i < UCIS; i++)		// scan uci list (vol 0)
-        //if (systab->vol[var->volset-1]->vollab->uci[i].name.var_qu
+        //if (shm_vols[var->volset-1]->vollab->uci[i].name.var_qu
         //      == nam.var_qu)
-        if (X_EQ(systab->vol[var->volset-1]->vollab->uci[i].name.var_xu,
+        if (X_EQ(SHM_GET(shm_vols[var->volset-1]->vollab_ref)->uci[i].name.var_xu,
               nam.var_xu))
 	  break;				// quit if found
       if (i == UCIS) return -ERRM26;		// no such, complain

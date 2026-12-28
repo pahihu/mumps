@@ -137,7 +137,7 @@ short ST_LocateIdx(int idx)                     // var index
 
   fwd = partab.jobtab->dostk[partab.jobtab->cur_do].symbol[idx];
   if (fwd > -1) return fwd;			// got it
-  p = (rbd *) (partab.jobtab->dostk[partab.jobtab->cur_do].routine);
+  p = (rbd *) (SHM_GET(partab.jobtab->dostk[partab.jobtab->cur_do].routine_ref));
   //vt = (chr_q *) (((u_char *) p) + p->var_tbl); // point at var table
   vt = (chr_x *) (((u_char *) p) + p->var_tbl); // point at var table
   var = vt[idx];                 		// get the var name

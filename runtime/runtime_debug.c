@@ -244,7 +244,7 @@ short Debug(long savasp, long savssp, int dot)	// drop into debug
   { partab.jobtab->cur_do++;			// increment do frame
     mumpspc = &cmp[sizeof(short)];		// where it is
     src[0] = '\0';				// a spare null
-    partab.jobtab->dostk[partab.jobtab->cur_do].routine = src;
+    SHM_SET(partab.jobtab->dostk[partab.jobtab->cur_do].routine_ref, src);
     partab.jobtab->dostk[partab.jobtab->cur_do].pc = mumpspc;
     partab.jobtab->dostk[partab.jobtab->cur_do].symbol = NULL;
     partab.jobtab->dostk[partab.jobtab->cur_do].newtab = NULL;
@@ -318,7 +318,7 @@ short Debug(long savasp, long savssp, int dot)	// drop into debug
     partab.jobtab->cur_do++;			// increment do frame
     mumpspc = cmp;				// where it is
     src[0] = '\0';				// a spare null
-    partab.jobtab->dostk[partab.jobtab->cur_do].routine = src;
+    SHM_SET(partab.jobtab->dostk[partab.jobtab->cur_do].routine_ref, src);
     partab.jobtab->dostk[partab.jobtab->cur_do].pc = mumpspc;
     partab.jobtab->dostk[partab.jobtab->cur_do].symbol = NULL;
     partab.jobtab->dostk[partab.jobtab->cur_do].newtab = NULL;

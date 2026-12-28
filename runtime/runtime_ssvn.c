@@ -206,9 +206,9 @@ short SS_Get(mvar *var, u_char *buf)            // get ssvn data
       i = cstringtoi(subs[0]) - 1;		// make an int of job#
       if ((i < 0) || (i >= systab->maxjob))	// in range?
 	return (-ERRM23);			// no - complain
-      if (systab->jobtab[i].pid == 0)		// process id?
+      if (shm_jobs[i].pid == 0)		// process id?
 	return (-ERRM23);			// complain if no such
-      if (kill(systab->jobtab[i].pid, 0))	// check the job
+      if (kill(shm_jobs[i].pid, 0))	// check the job
       { if (errno == ESRCH)			// doesn't exist
         { CleanJob(i + 1);			// zot if not there
 	  return (-ERRM23);			// no - complain
@@ -221,72 +221,72 @@ short SS_Get(mvar *var, u_char *buf)            // get ssvn data
           return itocstring(buf, BitTrusted());
         }
         if (strncasecmp( (char *) subs[1]->buf, "$io\0", 4) == 0)
-	  return itocstring(buf, systab->jobtab[i].io); // ^$J(n,"$io")
+	  return itocstring(buf, shm_jobs[i].io); // ^$J(n,"$io")
         if (strncasecmp( (char *) subs[1]->buf, "$reference\0", 11) == 0)
-        { vp = &systab->jobtab[i].last_ref;	// addr of $R
+        { vp = &shm_jobs[i].last_ref;	// addr of $R
 	  if (vp->name.var_cu[0] == '\0') return 0; // return null string
 	  bcopy(vp, tmp, vp->slen + MVAR_SIZE); // copy to tmp
 	  vp = (mvar *) tmp;			// point at tmp
-	  if (vp->uci == 0) vp->uci = systab->jobtab[i].uci;
-	  if (vp->volset == 0) vp->volset = systab->jobtab[i].vol;
+	  if (vp->uci == 0) vp->uci = shm_jobs[i].uci;
+	  if (vp->volset == 0) vp->volset = shm_jobs[i].vol;
 	  return UTIL_String_Mvar(vp, buf, 32767); // ^$J(n,"$reference")
         }
         if (strncasecmp( (char *) subs[1]->buf, "$stack\0", 7) == 0)
-	  return itocstring(buf, systab->jobtab[i].cur_do);
+	  return itocstring(buf, shm_jobs[i].cur_do);
         if (strncasecmp( (char *) subs[1]->buf, "character\0", 10) == 0)
 	  return mcopy((u_char *)"M", buf, 1);	// just an M
         if (strncasecmp( (char *) subs[1]->buf, "commands\0", 9) == 0)
-	  return uitocstring(buf, systab->jobtab[i].commands);
+	  return uitocstring(buf, shm_jobs[i].commands);
         if (strncasecmp( (char *) subs[1]->buf, "global\0", 7) == 0)
-	  return itocstring(buf, systab->jobtab[i].uci);
+	  return itocstring(buf, shm_jobs[i].uci);
         if (strncasecmp( (char *) subs[1]->buf, "global_vol\0", 11) == 0)
-	  return itocstring(buf, systab->jobtab[i].vol);
+	  return itocstring(buf, shm_jobs[i].vol);
         if (strncasecmp( (char *) subs[1]->buf, "grefs\0", 6) == 0)
-	  return uitocstring(buf, systab->jobtab[i].grefs);
+	  return uitocstring(buf, shm_jobs[i].grefs);
         if (strncasecmp( (char *) subs[1]->buf, "lock\0", 5) == 0)
-	  return itocstring(buf, systab->jobtab[i].luci);
+	  return itocstring(buf, shm_jobs[i].luci);
         if (strncasecmp( (char *) subs[1]->buf, "lock_vol\0", 9) == 0)
-	  return itocstring(buf, systab->jobtab[i].lvol);
+	  return itocstring(buf, shm_jobs[i].lvol);
         if (strncasecmp( (char *) subs[1]->buf, "owner\0", 6) == 0)
-	{ pp = getpwuid((uid_t) systab->jobtab[i].user);	// get pw
+	{ pp = getpwuid((uid_t) shm_jobs[i].user);	// get pw
 	  if (pp == NULL) 					// on fail
-	    return itocstring(buf, systab->jobtab[i].user);	// return numb
+	    return itocstring(buf, shm_jobs[i].user);	// return numb
 	  strcpy((char *)buf, pp->pw_name);			// copy it
 	  return strlen((char *)buf);				// return len
 	}
         if (strncasecmp( (char *) subs[1]->buf, "owner_id\0", 9) == 0)
-	  return itocstring(buf, systab->jobtab[i].user);
+	  return itocstring(buf, shm_jobs[i].user);
         if (strncasecmp( (char *) subs[1]->buf, "precision\0", 10) == 0)
-	  return itocstring(buf, systab->jobtab[i].precision);
+	  return itocstring(buf, shm_jobs[i].precision);
         if (strncasecmp( (char *) subs[1]->buf, "routine\0", 8) == 0)
-	  return itocstring(buf, systab->jobtab[i].ruci);
+	  return itocstring(buf, shm_jobs[i].ruci);
         if (strncasecmp( (char *) subs[1]->buf, "routine_name\0", 13) == 0)
-	{ j = systab->jobtab[i].cur_do;		// get current do
-	  rounam = &systab->jobtab[i].dostk[j].rounam; // point at routine name
+	{ j = shm_jobs[i].cur_do;		// get current do
+	  rounam = &shm_jobs[i].dostk[j].rounam; // point at routine name
 	  for (s = 0; s < MAX_NAME_BYTES; s++)	// for each character
 	    if ((buf[s] = rounam->var_cu[s]) == 0) break; // copy it
 	  buf[s] = '\0';			// null terminate
 	  return s;  				// return length
 	}
         if (strncasecmp( (char *) subs[1]->buf, "routine_vol\0", 12) == 0)
-	  return itocstring(buf, systab->jobtab[i].rvol);
+	  return itocstring(buf, shm_jobs[i].rvol);
         if (strncasecmp( (char *) subs[1]->buf, "pid\0", 4) == 0)
-	  return itocstring(buf, systab->jobtab[i].pid);
+	  return itocstring(buf, shm_jobs[i].pid);
         if (strncasecmp( (char *) subs[1]->buf, "priority\0", 9) == 0)
 	{ errno = 0;
-	  j = getpriority(PRIO_PROCESS, systab->jobtab[i].pid);
+	  j = getpriority(PRIO_PROCESS, shm_jobs[i].pid);
 	  if (errno != 0) return -(ERRMLAST+ERRZLAST+errno);
 	  return itocstring(buf, j);
 	}
         if (strncasecmp( (char *) subs[1]->buf, "priv\0", 5) == 0)
-	  return itocstring(buf, systab->jobtab[i].priv);
+	  return itocstring(buf, shm_jobs[i].priv);
         if (strncasecmp( (char *) subs[1]->buf, "process_start\0", 14) == 0)
-	  return mcopy(systab->jobtab[i].start_dh,	// the data
+	  return mcopy(shm_jobs[i].start_dh,	// the data
 		       buf,				// the destination
-		       systab->jobtab[i].start_len);	// and length
+		       shm_jobs[i].start_len);	// and length
         if (strncasecmp( (char *) subs[1]->buf, "zju\0", 4) == 0)
-        { strcpy((char *) buf, (char *) systab->jobtab[i].zjuDATA);
-          return systab->jobtab[i].zjuDATA_len;		// return the length
+        { strcpy((char *) buf, (char *) shm_jobs[i].zjuDATA);
+          return shm_jobs[i].zjuDATA_len;		// return the length
         }
       }						// end of two sub case
       else if (nsubs == 3)			// three sub case
@@ -294,10 +294,10 @@ short SS_Get(mvar *var, u_char *buf)            // get ssvn data
 	{ j = cstringtoi(subs[2]);		// get chan as int
 	  if ((j < 0) || (j >= MAX_SEQ_IO))
 	    return (-ERRM38);			// out of range
-	  if (systab->jobtab[i].seqio[j].type == SQ_FREE)
+	  if (shm_jobs[i].seqio[j].type == SQ_FREE)
 	    return 0;				// not in use
-	  cnt = strlen((char *)systab->jobtab[i].seqio[j].name); // get length
-	  return mcopy(systab->jobtab[i].seqio[j].name,
+	  cnt = strlen((char *)shm_jobs[i].seqio[j].name); // get length
+	  return mcopy(shm_jobs[i].seqio[j].name,
 		       buf, cnt);		// copy and exit
 	}					// end $io,n)
         if (strncasecmp( (char *) subs[1]->buf, "$stack\0", 7) == 0)
@@ -475,130 +475,130 @@ short SS_Get(mvar *var, u_char *buf)            // get ssvn data
 	  return (-ERRM38);			// junk
 	if (nsubs < 3) return (-ERRM38);	// must be 3 subs
 	if (strncasecmp( (char *) subs[2]->buf, "file\0", 5) == 0)
-	{ strcpy((char *)buf, systab->vol[i]->file_name); // copy it
+	{ strcpy((char *)buf, shm_vols[i]->file_name); // copy it
 	  return strlen((char *)buf);		// return the length
 	}
 	if (strncasecmp( (char *) subs[2]->buf, "journal_buffer_size\0", 20) == 0)
-        { j = systab->vol[i]->jkb;
-          if (0 == systab->vol[i]->syncjrn)
+        { j = shm_vols[i]->jkb;
+          if (0 == shm_vols[i]->syncjrn)
             j = -j;
 	  return itocstring(buf, j);
         }
         if (strncasecmp( (char *) subs[2]->buf, "blocks_changed\0", 15) == 0)
-          return itocstring(buf, systab->vol[i]->blkchanged);
+          return itocstring(buf, shm_vols[i]->blkchanged);
         if (strncasecmp( (char *) subs[2]->buf, "track_changes\0", 14) == 0)
-          return itocstring(buf, systab->vol[i]->track_changes);
+          return itocstring(buf, shm_vols[i]->track_changes);
         if (strncasecmp( (char *) subs[2]->buf, "backup_running\0", 15) == 0)
-          return itocstring(buf, !!systab->vol[i]->bkprunning);
+          return itocstring(buf, !!shm_vols[i]->bkprunning);
 	if (strncasecmp( (char *) subs[2]->buf, "writelock\0", 10) == 0)
-	  return itocstring(buf, systab->vol[i]->writelock);
+	  return itocstring(buf, shm_vols[i]->writelock);
 	if (strncasecmp( (char *) subs[2]->buf, "protected\0", 10) == 0)
-	  return itocstring(buf, systab->vol[i]->flags & VOL_PROTECT ? 1:0);
+	  return itocstring(buf, shm_vols[i]->flags & VOL_PROTECT ? 1:0);
 	if (strncasecmp( (char *) subs[2]->buf, "readonly\0", 9) == 0)
-	  return itocstring(buf, systab->vol[i]->flags & VOL_RDONLY ? 1:0);
+	  return itocstring(buf, shm_vols[i]->flags & VOL_RDONLY ? 1:0);
 	if (strncasecmp( (char *) subs[2]->buf, "blkalloc\0", 9) == 0)
-	  return uitocstring(buf, systab->vol[i]->stats.blkalloc);
+	  return uitocstring(buf, shm_vols[i]->stats.blkalloc);
 	if (strncasecmp( (char *) subs[2]->buf, "blkdeall\0", 9) == 0)
-	  return uitocstring(buf, systab->vol[i]->stats.blkdeall);
+	  return uitocstring(buf, shm_vols[i]->stats.blkdeall);
 	if (strncasecmp( (char *) subs[2]->buf, "blkreorg\0", 9) == 0)
-	  return uitocstring(buf, systab->vol[i]->stats.blkreorg);
+	  return uitocstring(buf, shm_vols[i]->stats.blkreorg);
 	if (strncasecmp( (char *) subs[2]->buf, "dbdat\0", 6) == 0)
-	  return uitocstring(buf, systab->vol[i]->stats.dbdat);
+	  return uitocstring(buf, shm_vols[i]->stats.dbdat);
 	if (strncasecmp( (char *) subs[2]->buf, "dbget\0", 6) == 0)
-	  return uitocstring(buf, systab->vol[i]->stats.dbget);
+	  return uitocstring(buf, shm_vols[i]->stats.dbget);
 	if (strncasecmp( (char *) subs[2]->buf, "dbkil\0", 6) == 0)
-	  return uitocstring(buf, systab->vol[i]->stats.dbkil);
+	  return uitocstring(buf, shm_vols[i]->stats.dbkil);
 	if (strncasecmp( (char *) subs[2]->buf, "dbord\0", 6) == 0)
-	  return uitocstring(buf, systab->vol[i]->stats.dbord);
+	  return uitocstring(buf, shm_vols[i]->stats.dbord);
 	if (strncasecmp( (char *) subs[2]->buf, "dbqry\0", 6) == 0)
-	  return uitocstring(buf, systab->vol[i]->stats.dbqry);
+	  return uitocstring(buf, shm_vols[i]->stats.dbqry);
 	if (strncasecmp( (char *) subs[2]->buf, "dbset\0", 6) == 0)
-	  return uitocstring(buf, systab->vol[i]->stats.dbset);
+	  return uitocstring(buf, shm_vols[i]->stats.dbset);
 	if (strncasecmp( (char *) subs[2]->buf, "lastok\0", 7) == 0)
-	  return uitocstring(buf, systab->vol[i]->stats.lastok);
+	  return uitocstring(buf, shm_vols[i]->stats.lastok);
 	if (strncasecmp( (char *) subs[2]->buf, "lasttry\0", 8) == 0)
-	  return uitocstring(buf, systab->vol[i]->stats.lasttry);
+	  return uitocstring(buf, shm_vols[i]->stats.lasttry);
 	if (strncasecmp( (char *) subs[2]->buf, "lastwtok\0", 9) == 0)
-	  return uitocstring(buf, systab->vol[i]->stats.lastwtok);
+	  return uitocstring(buf, shm_vols[i]->stats.lastwtok);
 	if (strncasecmp( (char *) subs[2]->buf, "lastwttry\0", 10) == 0)
-	  return uitocstring(buf, systab->vol[i]->stats.lastwttry);
+	  return uitocstring(buf, shm_vols[i]->stats.lastwttry);
 	if (strncasecmp( (char *) subs[2]->buf, "eventcnt\0", 9) == 0)
-	  return uitocstring(buf, systab->vol[i]->stats.eventcnt);
+	  return uitocstring(buf, shm_vols[i]->stats.eventcnt);
 	if (strncasecmp( (char *) subs[2]->buf, "logrd\0", 6) == 0)
-	  return uitocstring(buf, systab->vol[i]->stats.logrd);
+	  return uitocstring(buf, shm_vols[i]->stats.logrd);
 	if (strncasecmp( (char *) subs[2]->buf, "logwt\0", 6) == 0)
-	  return uitocstring(buf, systab->vol[i]->stats.logwt);
+	  return uitocstring(buf, shm_vols[i]->stats.logwt);
 	if (strncasecmp( (char *) subs[2]->buf, "phyrd\0", 6) == 0)
-	  return uitocstring(buf, systab->vol[i]->stats.phyrd);
+	  return uitocstring(buf, shm_vols[i]->stats.phyrd);
 	if (strncasecmp( (char *) subs[2]->buf, "phywt\0", 6) == 0)
-	  return uitocstring(buf, systab->vol[i]->stats.phywt);
+	  return uitocstring(buf, shm_vols[i]->stats.phywt);
 	if (strncasecmp( (char *) subs[2]->buf, "diskerrors\0", 11) == 0)
-	  return uitocstring(buf, systab->vol[i]->stats.diskerrors);
+	  return uitocstring(buf, shm_vols[i]->stats.diskerrors);
 	if (strncasecmp( (char *) subs[2]->buf, "dqstall\0", 8) == 0)
-	  return uitocstring(buf, systab->vol[i]->stats.dqstall);
+	  return uitocstring(buf, shm_vols[i]->stats.dqstall);
 	if (strncasecmp( (char *) subs[2]->buf, "gqstall\0", 8) == 0)
-	  return uitocstring(buf, systab->vol[i]->stats.gqstall);
+	  return uitocstring(buf, shm_vols[i]->stats.gqstall);
 	if (strncasecmp( (char *) subs[2]->buf, "gbwait\0", 7) == 0)
-	  return uitocstring(buf, systab->vol[i]->stats.gbwait);
+	  return uitocstring(buf, shm_vols[i]->stats.gbwait);
 	if (strncasecmp( (char *) subs[2]->buf, "gbswait\0", 8) == 0)
-	  return uitocstring(buf, systab->vol[i]->stats.gbswait);
+	  return uitocstring(buf, shm_vols[i]->stats.gbswait);
 	if (strncasecmp( (char *) subs[2]->buf, "rdwait\0", 7) == 0)
-	  return uitocstring(buf, systab->vol[i]->stats.rdwait);
+	  return uitocstring(buf, shm_vols[i]->stats.rdwait);
 	if (strncasecmp( (char *) subs[2]->buf, "brdwait\0", 8) == 0)
-	  return uitocstring(buf, systab->vol[i]->stats.brdwait);
+	  return uitocstring(buf, shm_vols[i]->stats.brdwait);
 	if (strncasecmp( (char *) subs[2]->buf, "bwrwait\0", 8) == 0)
-	  return uitocstring(buf, systab->vol[i]->stats.bwrwait);
+	  return uitocstring(buf, shm_vols[i]->stats.bwrwait);
 	if (strncasecmp( (char *) subs[2]->buf, "lckwait\0", 8) == 0)
-	  return uitocstring(buf, systab->vol[i]->stats.lckwait);
+	  return uitocstring(buf, shm_vols[i]->stats.lckwait);
 	if (strncasecmp( (char *) subs[2]->buf, "local_name\0", 11) == 0)
-	{ strcpy((char *) buf, (char *) systab->vol[i]->local_name);
+	{ strcpy((char *) buf, (char *) shm_vols[i]->local_name);
 	  return strlen((char *) buf);
 	}
 
-	if (systab->vol[i]->vollab == NULL)	// check volume
+	if (SHM_GET(shm_vols[i]->vollab_ref) == NULL)	// check volume
 	  return -(ERRZ90 + ERRMLAST);		//   mounted
 
 	if (strncasecmp( (char *) subs[2]->buf, "block\0", 6) == 0)
-	  return uitocstring(buf, systab->vol[i]->vollab->block_size);
+	  return uitocstring(buf, SHM_GET(shm_vols[i]->vollab_ref)->block_size);
 	if (strncasecmp( (char *) subs[2]->buf, "free\0", 5) == 0)
 	  return uitocstring(buf, DB_Free(i + 1)); // return free blocks
 	if (strncasecmp( (char *) subs[2]->buf, "header\0", 7) == 0)
-	  return itocstring(buf, systab->vol[i]->vollab->header_bytes);
+	  return itocstring(buf, SHM_GET(shm_vols[i]->vollab_ref)->header_bytes);
 	if (strncasecmp( (char *) subs[2]->buf, "journal_available\0", 18) == 0)
-	  return itocstring(buf, systab->vol[i]->vollab->journal_available);
+	  return itocstring(buf, SHM_GET(shm_vols[i]->vollab_ref)->journal_available);
 	if (strncasecmp( (char *) subs[2]->buf, "journal_requested\0", 18) == 0)
-	  return itocstring(buf, systab->vol[i]->vollab->journal_requested);
+	  return itocstring(buf, SHM_GET(shm_vols[i]->vollab_ref)->journal_requested);
 	if (strncasecmp( (char *) subs[2]->buf, "journal_size\0", 13) == 0)
-	  return itocstring(buf, systab->vol[i]->jrn_next);
+	  return itocstring(buf, shm_vols[i]->jrn_next);
 	if (strncasecmp( (char *) subs[2]->buf, "journal_file\0", 13) == 0)
-	{ (void) strcpy((char *)buf, systab->vol[i]->vollab->journal_file);
+	{ (void) strcpy((char *)buf, SHM_GET(shm_vols[i]->vollab_ref)->journal_file);
 	  return strlen((char *)buf);
 	}
 	if (strncasecmp((char *)subs[2]->buf,"backup_revision_number\0",23)==0)
-	  return itocstring(buf, systab->vol[i]->vollab->bkprevno);
+	  return itocstring(buf, SHM_GET(shm_vols[i]->vollab_ref)->bkprevno);
         if (strncasecmp((char *)subs[2]->buf, "txid\0", 5)==0)
-        { return sprintf((char *)buf, "%llu", systab->vol[i]->vollab->txid);
+        { return sprintf((char *)buf, "%llu", SHM_GET(shm_vols[i]->vollab_ref)->txid);
         }
 	if (strncasecmp( (char *) subs[2]->buf,"global_buffer_size\0", 19) == 0)
-	  return itocstring(buf, systab->vol[i]->gmb);
+	  return itocstring(buf, shm_vols[i]->gmb);
 	if (strncasecmp( (char *) subs[2]->buf,"global_buffer_sync\0", 19) == 0)
-	  return itocstring(buf, systab->vol[i]->gbsync);
+	  return itocstring(buf, shm_vols[i]->gbsync);
 	if (strncasecmp( (char *) subs[2]->buf, "name\0", 5) == 0)
 	{ for (j = 0; j < MAX_NAME_BYTES; j++)
-	    if ((buf[j] = systab->vol[i]->vollab->volnam.var_cu[j]) == 0)
+	    if ((buf[j] = SHM_GET(shm_vols[i]->vollab_ref)->volnam.var_cu[j]) == 0)
 	      break;
 	  buf[j] = '\0';
 	  return j;
 	}
 	if (strncasecmp( (char *) subs[2]->buf, "size\0", 5) == 0)
-	  return itocstring(buf, systab->vol[i]->vollab->max_block);
+	  return itocstring(buf, SHM_GET(shm_vols[i]->vollab_ref)->max_block);
 	if (strncasecmp( (char *) subs[2]->buf, "uci\0", 4) == 0)
 	{ if (nsubs != 4) return (-ERRM38);	// must be 4 subs
 	  j = cstringtoi(subs[3]) - 1;		// make an int of uci#
 	  if ((!(j < UCIS)) || (j < 0))		// validate it
 	    return (-ERRM38);			// junk
 	  for (s = 0; s < MAX_NAME_BYTES; s++)
-	    if ((buf[s] = systab->vol[i]->vollab->uci[j].name.var_cu[s]) == 0)
+	    if ((buf[s] = SHM_GET(shm_vols[i]->vollab_ref)->uci[j].name.var_cu[s]) == 0)
 	      break;
 	  buf[s] = '\0';
 	  return s;
@@ -664,7 +664,7 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
       i = cstringtoi(subs[0]) - 1;		// make an int of job#
       if ((i < 0) || (i >= systab->maxjob))	// in range?
 	return (-ERRM23);			// no - complain
-      if (systab->jobtab[i].pid == 0)		// process id?
+      if (shm_jobs[i].pid == 0)		// process id?
 	return (-ERRM23);			// complain if no such
 
       if (subs[1]->len == 18 &&
@@ -680,60 +680,60 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
       if ((MV1_PID == i) && 			// same job?
 	  (priv()))				// and has privs
       { if (strncasecmp( (char *) subs[1]->buf, "global\0", 7) == 0)
-	{ systab->jobtab[i].uci = j;		// set it
-	  //systab->jobtab[i].last_ref.name.var_qu = 0; // clear $R
-	  X_Clear(systab->jobtab[i].last_ref.name.var_xu); // clear $R
+	{ shm_jobs[i].uci = j;		// set it
+	  //shm_jobs[i].last_ref.name.var_qu = 0; // clear $R
+	  X_Clear(shm_jobs[i].last_ref.name.var_xu); // clear $R
 	  return 0;				// and quit
 	}
 	if (strncasecmp( (char *) subs[1]->buf, "global_vol\0", 11) == 0)
-	{ systab->jobtab[i].vol = j;		// set it
-	  //systab->jobtab[i].last_ref.name.var_qu = 0; // clear $R
-	  X_Clear(systab->jobtab[i].last_ref.name.var_xu); // clear $R
+	{ shm_jobs[i].vol = j;		// set it
+	  //shm_jobs[i].last_ref.name.var_qu = 0; // clear $R
+	  X_Clear(shm_jobs[i].last_ref.name.var_xu); // clear $R
 	  return 0;				// and quit
 	}
         if (strncasecmp( (char *) subs[1]->buf, "lock\0", 5) == 0)
-	{ systab->jobtab[i].luci = j;		// set it
+	{ shm_jobs[i].luci = j;		// set it
 	  return 0;				// and quit
 	}
         if (strncasecmp( (char *) subs[1]->buf, "lock_vol\0", 9) == 0)
-	{ systab->jobtab[i].lvol = j;		// set it
+	{ shm_jobs[i].lvol = j;		// set it
 	  return 0;				// and quit
 	}
         if (strncasecmp( (char *) subs[1]->buf, "routine\0", 8) == 0)
-	{ systab->jobtab[i].ruci = j;		// set it
+	{ shm_jobs[i].ruci = j;		// set it
 	  return 0;				// and quit
 	}
         if (strncasecmp( (char *) subs[1]->buf, "routine_vol\0", 12) == 0)
-	{ systab->jobtab[i].rvol = j;		// set it
+	{ shm_jobs[i].rvol = j;		// set it
 	  return 0;				// and quit
 	}
         if (strncasecmp( (char *) subs[1]->buf, "zju\0", 4) == 0)
         { if ((data->len < 0) || (data->len + 1 > 256))
             return -ERRM28;
-	  strcpy((char *) systab->jobtab[i].zjuDATA, (char *) data->buf);
-          systab->jobtab[i].zjuDATA_len = data->len;
+	  strcpy((char *) shm_jobs[i].zjuDATA, (char *) data->buf);
+          shm_jobs[i].zjuDATA_len = data->len;
 	  return 0;
         }
       }
       j = cstringtoi(data);			// convert to int (again)
       if (priv())				// is it priveleged ?
       { if (strncasecmp( (char *) subs[1]->buf, "owner_id\0", 9) == 0)
-	{ systab->jobtab[i].user = j;		// SHOULD HAVE SOME CHECKS HERE
+	{ shm_jobs[i].user = j;		// SHOULD HAVE SOME CHECKS HERE
 	  return 0;				// and quit
 	}
         if (strncasecmp( (char *) subs[1]->buf, "precision\0", 10) == 0)
 	{ if ((j < 0) || (j > 31)) return -ERRM28;
-	  systab->jobtab[i].precision = j;
+	  shm_jobs[i].precision = j;
 	  return 0;
 	}
         if (strncasecmp( (char *) subs[1]->buf, "priority\0", 9) == 0)
 	{ errno = 0;
-	  if (setpriority(PRIO_PROCESS, systab->jobtab[i].pid, j) == -1)
+	  if (setpriority(PRIO_PROCESS, shm_jobs[i].pid, j) == -1)
 	    return -(ERRMLAST+ERRZLAST+errno);
 	  return 0;
 	}
         if (strncasecmp( (char *) subs[1]->buf, "priv\0", 5) == 0)
-	{ systab->jobtab[i].priv = (j || 0);	// set to 0 or 1
+	{ shm_jobs[i].priv = (j || 0);	// set to 0 or 1
 	  if (!j)				// if clearing PRIV
 	  { j = setuid(partab.jobtab->user);	// attempt to change user
 	  }
@@ -869,7 +869,7 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
 	  (strncasecmp( (char *) subs[0]->buf, "zminspace\0", 10) == 0))
       { j = cstringtoi(data);
 	if ((j < 128) ||
-            (j > (0.9 * systab->vol[0]->vollab->block_size))) // XXX volume?
+            (j > (0.9 * SHM_GET(shm_vols[0]->vollab_ref)->block_size))) // XXX volume?
           return -(ERRMLAST+ERRZ64);
         systab->ZMinSpace = j;
 	return 0;				// and exit
@@ -1011,9 +1011,9 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
 	if ((j < 0) || (j >= UCIS)) return (-ERRM60); // out of range
 	if ((data->len < 1) || (data->len > MAX_NAME_BYTES))
 	  return -(ERRMLAST+ERRZ12);		// syntx
-        if (systab->vol[i]->local_name[0])	// remote VOL ?
+        if (shm_vols[i]->local_name[0])	// remote VOL ?
           return -(ERRZ91 + ERRMLAST);
-        if (NULL == systab->vol[i]->vollab)	// not mounted ?
+        if (NULL == SHM_GET(shm_vols[i]->vollab_ref))	// not mounted ?
 	  return -(ERRZ90 + ERRMLAST);
 	//n.var_qu = 0;				// clear name
 	X_Clear(n.var_xu);			// clear name
@@ -1033,15 +1033,15 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
         vol_def *v;
         i = cstringtoi(subs[1]) - 1;
         if (i < 0 || i >= MAX_VOL) return -ERRM60;
-        v = systab->vol[i];
-        if (!v->vollab) return -(ERRZ90 + ERRMLAST);
+        v = shm_vols[i];
+        if (!SHM_GET(v->vollab_ref)) return -(ERRZ90 + ERRMLAST);
         if (v->local_name[0]) return -(ERRZ91 + ERRMLAST);
         volnum = i + 1;
         while (SemOp(SEM_GLOBAL, WRITE));
-        for (k = 0; k < systab->maxjob + systab->vol[0]->num_of_net_daemons; k++)
-          if (systab->jobtab[k].view[i]) break;
-        if (v->bkprunning || !v->vollab ||
-            (cstringtob(data) && k < systab->maxjob + systab->vol[0]->num_of_net_daemons))
+        for (k = 0; k < systab->maxjob + shm_vols[0]->num_of_net_daemons; k++)
+          if (SHM_GET(shm_jobs[k].view_ref[i])) break;
+        if (v->bkprunning || !SHM_GET(v->vollab_ref) ||
+            (cstringtob(data) && k < systab->maxjob + shm_vols[0]->num_of_net_daemons))
           s = -ERRM38;
         else
         { if (!strcasecmp((char *)subs[2]->buf, "readonly")) flag = VOL_RDONLY;
@@ -1066,21 +1066,21 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
       { int old_volnum = volnum;
         i = cstringtoi(subs[1]) - 1;		// get vol#
 	if ((i < 0) || (i >= MAX_VOL)) return (-ERRM60); // out of range
-        if (NULL == systab->vol[i]->vollab)	// not mounted ?
+        if (NULL == SHM_GET(shm_vols[i]->vollab_ref))	// not mounted ?
 	  return -(ERRZ90 + ERRMLAST);
 
 	j = cstringtob(data);
 	volnum = i + 1;
         while (SemOp( SEM_GLOBAL, -systab->maxjob))
                 ;
-        if (systab->vol[i]->bkprunning || !systab->vol[i]->vollab)
+        if (shm_vols[i]->bkprunning || !SHM_GET(shm_vols[i]->vollab_ref))
         { SemOp(SEM_GLOBAL, -curr_lock); volnum = old_volnum; return -ERRM38; }
 	if (j)
-	{ bzero(systab->vol[i]->chgmap, 
-		systab->vol[i]->vollab->header_bytes - SIZEOF_LABEL_BLOCK);
-          systab->vol[i]->blkchanged = 0;
+	{ bzero(SHM_GET(shm_vols[i]->chgmap_ref),
+		SHM_GET(shm_vols[i]->vollab_ref)->header_bytes - SIZEOF_LABEL_BLOCK);
+          shm_vols[i]->blkchanged = 0;
 	}
-	systab->vol[i]->track_changes = j;
+	shm_vols[i]->track_changes = j;
         SemOp( SEM_GLOBAL, systab->maxjob);
 	volnum = old_volnum;
 	return 0;				// return OK
@@ -1093,10 +1093,10 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
 
 	if ((strncasecmp( (char *) subs[2]->buf, "local_name\0", 11) == 0) &&
 	    (data->len > 0) && (data->len < MAX_NAME_BYTES))
-	{ if (i && (systab->vol[i-1]->vollab == NULL))	// check prev. slot
+	{ if (i && (SHM_GET(shm_vols[i-1]->vollab_ref) == NULL))	// check prev. slot
           { return -(ERRZ90 + ERRMLAST);		//   mounted
           }
-          if (systab->vol[i]->vollab != NULL)		// already mounted ?
+          if (SHM_GET(shm_vols[i]->vollab_ref) != NULL)		// already mounted ?
           { return -(ERRM38);				//   cannot change name
           }
           for (j = 0; j < data->len; j++)
@@ -1104,18 +1104,18 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
 	    { return (-ERRM38);
 	    }
 	  }
-          strcpy((char *) &systab->vol[i]->local_name[0], 
+          strcpy((char *) &shm_vols[i]->local_name[0],
 		 (char *) data->buf);
 	  return 0;
 	}
 	if ((strncasecmp( (char *) subs[2]->buf, 
                 "file\0", 5) == 0))
-        { if (i && (systab->vol[i-1]->vollab == NULL))// check prev. slot
+        { if (i && (SHM_GET(shm_vols[i-1]->vollab_ref) == NULL))// check prev. slot
           { return -(ERRZ90 + ERRMLAST);		//   mounted
           }
 	  s = 0;					// assume success
           if (strstr((char *) &data->buf[0], "://")) 	// an URL ?
-          { if (0 == systab->vol[i]->local_name[0])	// local name not set?
+          { if (0 == shm_vols[i]->local_name[0])	// local name not set?
 	      return -(ERRM38);
             if (data->len + 1 > VOL_FILENAME_MAX)	// long value ?
               return -(ERRM38);
@@ -1129,7 +1129,7 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
 #endif
 	    while (SemOp( SEM_SYS, -systab->maxjob))	// set file_name
                 ;
-            strcpy((char *) &systab->vol[i]->file_name[0],
+            strcpy((char *) &shm_vols[i]->file_name[0],
 		   (char *) data->buf);
             SemOp( SEM_SYS, systab->maxjob);
 #ifdef MV1_DGP
@@ -1137,19 +1137,19 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
 	    //     label from server
 	    s = DGP_Connect(i);				// init connection
 	    if (s < 0)                                  // failed ?
-            { systab->vol[i]->file_name[0] = '\0';      //   clear name
+            { shm_vols[i]->file_name[0] = '\0';      //   clear name
               return s;                                 //   quit on error
             }
 	    // DGP client restart: remove any pending remote LOCKs
 	    LCK_Remove(DGP_SYSJOB);
 	    s = DGP_Disconnect(i);			// disconnect
 	    if (s < 0)                                  // failed ?
-            { systab->vol[i]->file_name[0] = '\0';      //   clear name
+            { shm_vols[i]->file_name[0] = '\0';      //   clear name
               return s;                                 //   quit on error
             }
 	    fprintf(stderr, "DGP: Mounted %s as %s\r\n",// say OK
-			&systab->vol[i]->file_name[0], 
-			&systab->vol[i]->local_name[0]);
+			&shm_vols[i]->file_name[0],
+			&shm_vols[i]->local_name[0]);
 #endif
 	  } else
           { 
@@ -1157,15 +1157,15 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
                 ;
             s = DB_Mount((char *) &data->buf[0],	// mount volume
                         i + 1,
-                        systab->vol[i]->gmb,
-                        systab->vol[i]->jkb);
+                        shm_vols[i]->gmb,
+                        shm_vols[i]->jkb);
             SemOp( SEM_SYS, systab->maxjob);
 	  }
           return s;
         }
 
-        if (systab->vol[i]->bkprunning) return -ERRM38;
-        if (systab->vol[i]->local_name[0])		// remote VOL ?
+        if (shm_vols[i]->bkprunning) return -ERRM38;
+        if (shm_vols[i]->local_name[0])		// remote VOL ?
         { return -(ERRZ91 + ERRMLAST);			// don't do anything
         }						// below
 
@@ -1175,7 +1175,7 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
           volnum = i + 1;
           while (SemOp( SEM_GLOBAL, -systab->maxjob)) // lock GLOBAL
                 ;
-          if (systab->vol[i]->bkprunning || !systab->vol[i]->vollab)
+          if (shm_vols[i]->bkprunning || !SHM_GET(shm_vols[i]->vollab_ref))
           { SemOp(SEM_GLOBAL, -curr_lock); volnum = old_volnum; return -ERRM38; }
 	  ClearJournal(partab.jnl_fds[i], i);	// do it
 	  SemOp( SEM_GLOBAL, systab->maxjob);	// unlock global
@@ -1184,15 +1184,15 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
 	}
         if (!strcasecmp((char *)subs[2]->buf, "journal_requested"))
         { int oldvol = volnum;
-          if (!systab->vol[i]->vollab) return -(ERRZ90 + ERRMLAST);
+          if (!SHM_GET(shm_vols[i]->vollab_ref)) return -(ERRZ90 + ERRMLAST);
           volnum = i + 1;
           while (SemOp(SEM_GLOBAL, WRITE));
-          if (systab->vol[i]->bkprunning)
+          if (shm_vols[i]->bkprunning)
           { SemOp(SEM_GLOBAL, -curr_lock); volnum = oldvol; return -ERRM38; }
-          systab->vol[i]->vollab->journal_requested = cstringtob(data);
-          if (!systab->vol[i]->vollab->journal_requested)
+          SHM_GET(shm_vols[i]->vollab_ref)->journal_requested = cstringtob(data);
+          if (!SHM_GET(shm_vols[i]->vollab_ref)->journal_requested)
             DB_StopJournal(i + 1, 2);
-          systab->vol[i]->map_dirty_flag |= VOLLAB_DIRTY;
+          shm_vols[i]->map_dirty_flag |= VOLLAB_DIRTY;
           SemOp(SEM_GLOBAL, -curr_lock);
           volnum = oldvol;
           return 0;
@@ -1205,30 +1205,30 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
           volnum = i + 1;                       // set volnum
           while (SemOp( SEM_GLOBAL, WRITE))     // lock GLOBAL
             ;
-          if (systab->vol[i]->bkprunning || !systab->vol[i]->vollab)
+          if (shm_vols[i]->bkprunning || !SHM_GET(shm_vols[i]->vollab_ref))
           { SemOp(SEM_GLOBAL, -curr_lock); volnum = old_volnum; return -ERRM38; }
           DB_StopJournal(i + 1, 2);             // write JRN_STOP
           if (partab.jnl_fds[i])                // close old jrn file
           { close( partab.jnl_fds[i]);
             partab.jnl_fds[i] = 0;
           }
-	  (void) strcpy(systab->vol[i]->vollab->journal_file, 
+	  (void) strcpy(SHM_GET(shm_vols[i]->vollab_ref)->journal_file,
                           (char *)data->buf);   // write new name
-	  systab->vol[i]->map_dirty_flag |= VOLLAB_DIRTY;// tell to write it
-	  systab->vol[i]->jnl_seq++;		// increment jrn sequence
-          if (0 == systab->vol[i]->jnl_seq)
-            systab->vol[i]->jnl_seq = 1;
+	  shm_vols[i]->map_dirty_flag |= VOLLAB_DIRTY;// tell to write it
+	  shm_vols[i]->jnl_seq++;		// increment jrn sequence
+          if (0 == shm_vols[i]->jnl_seq)
+            shm_vols[i]->jnl_seq = 1;
           s = 0;
           OpenJournal(i, 0);                    // open new jrn file
-          if (systab->vol[i]->vollab->journal_available)
+          if (SHM_GET(shm_vols[i]->vollab_ref)->journal_available)
           { partab.jnl_fds[i] =                 // open if available
-                    open(systab->vol[i]->vollab->journal_file, O_RDWR);
+                    open(SHM_GET(shm_vols[i]->vollab_ref)->journal_file, O_RDWR);
             if (partab.jnl_fds[i] < 0)          // failed ?
             { partab.jnl_fds[i] = 0;		//   clear fd
               s = -(errno+ERRMLAST+ERRZLAST);   //   complain
             }
             else
-              partab.jnl_seq[i] = systab->vol[i]->jnl_seq;
+              partab.jnl_seq[i] = shm_vols[i]->jnl_seq;
           }
           else                                  // open jrn file failed
               s = -(ERRZ72+ERRMLAST);           //   complain
@@ -1244,11 +1244,11 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
 	    { return (-ERRM38);
 	    }
 	  }
-	  //systab->vol[i]->vollab->volnam.var_qu = 0; // zot name
-	  X_Clear(systab->vol[i]->vollab->volnam.var_xu); // zot name
-	  bcopy(data->buf, systab->vol[i]->vollab->volnam.var_cu, data->len);
-//	  (void) strcpy(systab->vol[i]->vollab->volnam.var_cu, data->buf);
-	  systab->vol[i]->map_dirty_flag |= VOLLAB_DIRTY; // tell to write it
+	  //shm_vols[i]->vollab->volnam.var_qu = 0; // zot name
+	  X_Clear(SHM_GET(shm_vols[i]->vollab_ref)->volnam.var_xu); // zot name
+	  bcopy(data->buf, SHM_GET(shm_vols[i]->vollab_ref)->volnam.var_cu, data->len);
+//	  (void) strcpy(shm_vols[i]->vollab->volnam.var_cu, data->buf);
+	  shm_vols[i]->map_dirty_flag |= VOLLAB_DIRTY; // tell to write it
 	  return 0;
 	}
 	if ((strncasecmp( (char *) subs[2]->buf, "size\0", 5) == 0) &&
@@ -1256,14 +1256,14 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
 	{ u_int vsiz;				// for the size
 
 	  vsiz = (u_int) atol((char *)data->buf);// get the new
-	  if (vsiz <= systab->vol[i]->vollab->max_block)
+	  if (vsiz <= SHM_GET(shm_vols[i]->vollab_ref)->max_block)
 	  { return (-ERRM38);
 	  }
 	  vsiz |= 7;				// fix size
 	  if (vsiz > MAX_DATABASE_BLKS)
 	  { return (-ERRM38);
 	  }
-	  if (vsiz > (((systab->vol[i]->vollab->header_bytes - 
+	  if (vsiz > (((SHM_GET(shm_vols[i]->vollab_ref)->header_bytes -
 		    SIZEOF_LABEL_BLOCK) * 8) | 7))
 	  { return (-ERRM38);
 	  }
@@ -1279,10 +1279,10 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
 	  volnum = i + 1;
 	  while (SemOp( SEM_GLOBAL, -systab->maxjob))
                 ;
-          if (systab->vol[i]->bkprunning || !systab->vol[i]->vollab)
+          if (shm_vols[i]->bkprunning || !SHM_GET(shm_vols[i]->vollab_ref))
           { SemOp(SEM_GLOBAL, -curr_lock); volnum = old_volnum; return -ERRM38; }
-          systab->vol[i]->vollab->bkprevno = j;
-          systab->vol[i]->map_dirty_flag |= VOLLAB_DIRTY;
+          SHM_GET(shm_vols[i]->vollab_ref)->bkprevno = j;
+          shm_vols[i]->map_dirty_flag |= VOLLAB_DIRTY;
 	  SemOp( SEM_GLOBAL, systab->maxjob);
 	  volnum = old_volnum;
           return 0;
@@ -1292,21 +1292,21 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
             (systab->maxjob != 1))
         { j = cstringtoi(data);
           if ((j < 0) || 				// check prev. slot
-	      (i && (systab->vol[i-1]->vollab == NULL)))//   mounted
+	      (i && (SHM_GET(shm_vols[i-1]->vollab_ref) == NULL)))//   mounted
           { return -(ERRZ90 + ERRMLAST);
           }
-          systab->vol[i]->gbsync = j;
+          shm_vols[i]->gbsync = j;
           return 0;
         }
 	if ((strncasecmp( (char *) subs[2]->buf, 
                 "global_buffer_size\0", 19) == 0) &&
             (systab->maxjob != 1))
-        { if (i && (systab->vol[i-1]->vollab == NULL))	// check prev. slot
+        { if (i && (SHM_GET(shm_vols[i-1]->vollab_ref) == NULL))	// check prev. slot
           { return -(ERRZ90 + ERRMLAST);		//   mounted
           }
-	  systab->vol[i]->gmb = cstringtoi(data);
-          if (systab->vol[i]->gmb < 0)
-          { systab->vol[i]->gmb = 0;
+	  shm_vols[i]->gmb = cstringtoi(data);
+          if (shm_vols[i]->gmb < 0)
+          { shm_vols[i]->gmb = 0;
             return -(ERRM38);
           }
           return 0;
@@ -1314,10 +1314,10 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
 	if ((strncasecmp( (char *) subs[2]->buf, 
                 "journal_buffer_size\0", 20) == 0) &&
             (systab->maxjob != 1))
-        { if (i && (systab->vol[i-1]->vollab == NULL))	// check prev. slot
+        { if (i && (SHM_GET(shm_vols[i-1]->vollab_ref) == NULL))	// check prev. slot
           { return -(ERRZ90 + ERRMLAST);		//   mounted
           }
-	  systab->vol[i]->jkb = cstringtoi(data);
+	  shm_vols[i]->jkb = cstringtoi(data);
           return 0;
         }
       }
@@ -1360,7 +1360,7 @@ short SS_Data(mvar *var, u_char *buf)           // get $DATA()
 	return (-ERRM23);			// no - complain
       buf[0] = '1';				// assume true
       buf[1] = '\0';				// null terminate
-      if (systab->jobtab[i - 1].pid == 0)	// process id?
+      if (shm_jobs[i - 1].pid == 0)	// process id?
 	buf[0] = '0';				// false if no such
       return 1;					// return the count
     case 'L':					// $LOCK
@@ -1423,41 +1423,41 @@ short SS_Kill(mvar *var)                        // remove sub-tree
       { j = cstringtoi(subs[0]) - 1;		// make an int of it
 	if ((j < 0) || (j >= systab->maxjob))	// in range?
 	  return (-ERRM23);			// no - complain
-	i = systab->jobtab[j].pid;		// get process id
+	i = shm_jobs[j].pid;		// get process id
 	if (i == 0) return (-ERRM23);		// complain if no such
 
-	if ((!priv()) && (systab->jobtab[j].user != partab.jobtab->user))
+	if ((!priv()) && (shm_jobs[j].user != partab.jobtab->user))
 	  return -(ERRM29);			// SET or KILL on ssvn not on
 
 	if (!kill( i, SIGTERM)) return 0;	// tell in to go home
-	systab->jobtab[j].trap = 1 << SIGTERM;	// say go away
-	systab->jobtab[j].attention = 1;	// look at it
+	shm_jobs[j].trap = 1 << SIGTERM;	// say go away
+	shm_jobs[j].attention = 1;	// look at it
 	return 0;				// say it worked
       }
       if (!priv()) return -(ERRM29);		// SET or KILL on ssvn not on
       { int oldvol = volnum, olduser = systab->start_user, active = 0;
         systab->start_user = -1;
         for (i = 0; i < MAX_VOL; i++)
-          if (systab->vol[i]->vollab && !systab->vol[i]->local_name[0])
+          if (SHM_GET(shm_vols[i]->vollab_ref) && !shm_vols[i]->local_name[0])
           { volnum = i + 1;
             while (SemOp(SEM_GLOBAL, WRITE));
-            if (systab->vol[i]->bkprunning &&
-                kill(systab->vol[i]->bkprunning, 0) < 0 && errno == ESRCH)
-              systab->vol[i]->bkprunning = 0;
-            active |= !!systab->vol[i]->bkprunning;
+            if (shm_vols[i]->bkprunning &&
+                kill(shm_vols[i]->bkprunning, 0) < 0 && errno == ESRCH)
+              shm_vols[i]->bkprunning = 0;
+            active |= !!shm_vols[i]->bkprunning;
             SemOp(SEM_GLOBAL, -curr_lock);
           }
         volnum = oldvol;
         if (active) { systab->start_user = olduser; return -ERRM38; }
       }
-      i = shmctl(systab->vol[0]->shm_id, (IPC_RMID), &sbuf); // remove the share
+      i = shmctl(shm_vols[0]->shm_id, (IPC_RMID), &sbuf); // remove the share
       LCK_Remove(DGP_SYSJOB);			// remove remote LOCKs
       for (i = 0; i < systab->maxjob; i++)	// for each job
-      { cnt = systab->jobtab[i].pid;		// get pid
+      { cnt = shm_jobs[i].pid;		// get pid
 	if ((cnt != partab.jobtab->pid) && (cnt))
 	  if (!kill( cnt, SIGTERM))		// kill this one
-	  { systab->jobtab[i].trap = 1 << SIGTERM; // say go away
-	    systab->jobtab[i].attention = 1;	// look at it
+	  { shm_jobs[i].trap = 1 << SIGTERM; // say go away
+	    shm_jobs[i].attention = 1;	// look at it
 	  }
       }
       DB_Dismount(1);				// dismount main vol
@@ -1560,9 +1560,9 @@ short SS_Order(mvar *var, u_char *buf, int dir) // get next subscript
       { if (i == 0) i = systab->maxjob + 1;	// setup the seed
 	for (i = i-2; i > -1; i--)		// scan backwards
 	{
-	  if (systab->jobtab[i].pid != 0)	// found one
+	  if (shm_jobs[i].pid != 0)	// found one
 	  {
-            if ((kill(systab->jobtab[i].pid, 0)) && // check the job
+            if ((kill(shm_jobs[i].pid, 0)) && // check the job
 	        (errno == ESRCH))		// doesn't exist
 	    {
 	      CleanJob(i + 1);		        // zot if not there
@@ -1576,9 +1576,9 @@ short SS_Order(mvar *var, u_char *buf, int dir) // get next subscript
       else					// forward
       { for (i = i+0; i < systab->maxjob; i++)	// scan the list
 	{
-	  if (systab->jobtab[i].pid != 0)	// found one
+	  if (shm_jobs[i].pid != 0)	// found one
 	  {
-            if ((kill(systab->jobtab[i].pid, 0)) && // check the job
+            if ((kill(shm_jobs[i].pid, 0)) && // check the job
 	        (errno == ESRCH))		// doesn't exist
 	    {
               CleanJob(i + 1);			// zot if not there
@@ -1615,13 +1615,13 @@ short SS_Order(mvar *var, u_char *buf, int dir) // get next subscript
 	buf[0] = '\0';				// JIC
 	if (dir > 0)				// forward?
 	{ for (j = i + 1; j < MAX_VOL; j++)
-	    if (systab->vol[j]->vollab != NULL) break;
+	    if (SHM_GET(shm_vols[j]->vollab_ref) != NULL) break;
 	  if (j == MAX_VOL) return 0;		// ran out
 	  return itocstring(buf, j + 1);	// return vol#
 	}
 	if (i == -1) i = MAX_VOL;		// fix the seed
 	for (j = i-1; j >= 0; j--)
-	    if (systab->vol[j]->vollab != NULL) break;
+	    if (SHM_GET(shm_vols[j]->vollab_ref) != NULL) break;
 	  if (j < 0) return 0;			// ran out
 	  return itocstring(buf, j + 1);	// return vol#
       }
@@ -1632,21 +1632,21 @@ short SS_Order(mvar *var, u_char *buf, int dir) // get next subscript
 	j = cstringtoi(subs[3]) - 1;		// and uci#
 	if ((i < 0) || (i >= MAX_VOL)) return (-ERRM60); // out of range
 	if ((j < -1) || (j >= UCIS)) return (-ERRM60); // out of range
-	if (systab->vol[i]->vollab == NULL)
+	if (SHM_GET(shm_vols[i]->vollab_ref) == NULL)
           return -(ERRZ90 + ERRMLAST); 		// not mounted
 	buf[0] = '\0';				// JIC
 	if (dir > 0)				// forward?
 	{ for (j = j + 1; j < UCIS; j++)
-	    //if (systab->vol[i]->vollab->uci[j].name.var_qu != 0)
-	    if (!X_Empty(systab->vol[i]->vollab->uci[j].name.var_xu))
+	    //if (shm_vols[i]->vollab->uci[j].name.var_qu != 0)
+	    if (!X_Empty(SHM_GET(shm_vols[i]->vollab_ref)->uci[j].name.var_xu))
 	      break;
 	  if (j == UCIS) return 0;		// ran out
 	  return itocstring(buf, j + 1);	// return uci#
 	}
 	if (j == -1) j = UCIS;			// fix the seed
 	for (j = j-1; j >= 0; j--)
-	    //if (systab->vol[i]->vollab->uci[j].name.var_qu != 0)
-	    if (!X_Empty(systab->vol[i]->vollab->uci[j].name.var_xu))
+	    //if (shm_vols[i]->vollab->uci[j].name.var_qu != 0)
+	    if (!X_Empty(SHM_GET(shm_vols[i]->vollab_ref)->uci[j].name.var_xu))
 	      break;
 	  if (j < 0) return 0;			// ran out
 	  return itocstring(buf, j + 1);	// return uci#

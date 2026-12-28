@@ -53,16 +53,16 @@ void Routine_Init()				// setup rdb for this vol
   int i;					// an int
 
   for (i = 0; i < RBD_HASH; i++)		// the hash table
-    systab->vol[0]->rbd_hash[i] = NULL;		// clear it out
+    SHM_SET(shm_vols[0]->rbd_hash_ref[i], NULL);		// clear it out
 
-  rou = (rbd *) systab->vol[0]->rbd_head;	// free space entry
+  rou = (rbd *) SHM_GET(shm_vols[0]->rbd_head_ref);	// free space entry
 
-  systab->vol[0]->rbd_hash[RBD_HASH] = rou;	// head of free list
+  SHM_SET(shm_vols[0]->rbd_hash_ref[RBD_HASH], rou);	// head of free list
 
-  i = (char *) systab->vol[0]->rbd_end - 
-      (char *) systab->vol[0]->rbd_head;	// memory available
+  i = (char *) SHM_GET(shm_vols[0]->rbd_end_ref) -
+      (char *) SHM_GET(shm_vols[0]->rbd_head_ref);	// memory available
 
-  rou->fwd_link = NULL;				// no forward link
+  SHM_SET(rou->fwd_link_ref, NULL);				// no forward link
   rou->chunk_size = i;				// size of this bit of free
   rou->attached = 0;				// nothing attached
   rou->last_access = 0;				// not used
@@ -84,9 +84,9 @@ void Dump_rbd()					// dump rbds
   char tmp[2+MAX_NAME_BYTES];			// some space
 
   while (SemOp(SEM_ROU, -systab->maxjob) < 0);	// write lock the rbds
-  p = (rbd *) systab->vol[0]->rbd_head;		// get the start
+  p = (rbd *) SHM_GET(shm_vols[0]->rbd_head_ref);		// get the start
   printf("Dump of all Routine Buffer Descriptors at %ld\r\n", (long) time(0));
-  printf("Free at %#10lx\r\n", (u_long)systab->vol[0]->rbd_hash[RBD_HASH]);
+  printf("Free at %#10lx\r\n", (u_long)SHM_GET(shm_vols[0]->rbd_hash_ref[RBD_HASH]));
   printf("Address        fwd_link       chunk_sz atts last_acces rou_name                         UCI VOL Rsize\r\n");
   tmp[MAX_NAME_BYTES] = '\0';			// null terminate temp
   while (TRUE)					// for all
@@ -96,11 +96,11 @@ void Dump_rbd()					// dump rbds
       tmp[i] = p->rnam.var_cu[i];
     }
     printf("%#14lx %#14lx %8d %4d %10ld %31s %3d %3d %5d\r\n",
-      (u_long)p, (u_long)p->fwd_link,
+      (u_long)p, (u_long)SHM_GET(p->fwd_link_ref),
       p->chunk_size, p->attached, (long) p->last_access,
       tmp, p->uci, p->vol, p->rou_size);
     p = (rbd *) ((u_char *) p + p->chunk_size); // point at next
-    if (p >= (rbd *) systab->vol[0]->rbd_end) break; // quit when done
+    if (p >= (rbd *) SHM_GET(shm_vols[0]->rbd_end_ref)) break; // quit when done
   }
   i = SemOp(SEM_ROU, systab->maxjob);		// release lock
   return;					// and exit
@@ -138,12 +138,12 @@ void Routine_Combine(rbd *pointer)		// combine with following block
 
   ptr = (rbd *) ((u_char *) pointer + pointer->chunk_size); // point at next
 
-  p = systab->vol[0]->rbd_hash[RBD_HASH];	// see where it points
+  p = SHM_GET(shm_vols[0]->rbd_hash_ref[RBD_HASH]);	// see where it points
   if (p == ptr)					// if that's us
-    systab->vol[0]->rbd_hash[RBD_HASH] = ptr->fwd_link; // point at our fwd link
+    SHM_SET(shm_vols[0]->rbd_hash_ref[RBD_HASH], SHM_GET(ptr->fwd_link_ref)); // point at our fwd link
   else						// else find our entry
-  { while (p->fwd_link != ptr) p = p->fwd_link; // find previous entry
-    p->fwd_link = ptr->fwd_link;		// point it at our forward link
+  { while (SHM_GET(p->fwd_link_ref) != ptr) p = SHM_GET(p->fwd_link_ref); // find previous entry
+    SHM_SET(p->fwd_link_ref, SHM_GET(ptr->fwd_link_ref));		// point it at our forward link
   }
   pointer->chunk_size += ptr->chunk_size;	// add the two sizes together
   return;					// and exit
@@ -158,39 +158,39 @@ void Routine_Free(rbd *pointer)			// call internally, rbd locked
 
   //hash = Routine_Hash(pointer->rnam.var_qu);	// get the hash
   hash = Routine_Hash(pointer->rnam.var_xu);	// get the hash
-  ptr = systab->vol[0]->rbd_hash[hash];		// see where it points
+  ptr = SHM_GET(shm_vols[0]->rbd_hash_ref[hash]);		// see where it points
   if (ptr == pointer)				// if that's us
-  { systab->vol[0]->rbd_hash[hash] =
-      pointer->fwd_link;			// point at our forward link
+  { SHM_SET(shm_vols[0]->rbd_hash_ref[hash],
+      SHM_GET(pointer->fwd_link_ref));			// point at our forward link
   }
   else						// else find our entry
   { while (TRUE)
     { if (ptr == NULL)				// if end of list
-      { ptr = systab->vol[0]->rbd_hash[RBD_HASH]; //point at first free
+      { ptr = SHM_GET(shm_vols[0]->rbd_hash_ref[RBD_HASH]); //point at first free
 	if (pointer == ptr)
-	{ systab->vol[0]->rbd_hash[RBD_HASH] = pointer->fwd_link;
+	{ SHM_SET(shm_vols[0]->rbd_hash_ref[RBD_HASH], SHM_GET(pointer->fwd_link_ref));
 	}
 	else
         { while (ptr != NULL)			// scan free list
-          { if (ptr->fwd_link == pointer)	// if in freelist
-            { ptr->fwd_link = pointer->fwd_link; // take it out
+          { if (SHM_GET(ptr->fwd_link_ref) == pointer)	// if in freelist
+            { SHM_SET(ptr->fwd_link_ref, SHM_GET(pointer->fwd_link_ref)); // take it out
 	      break;				// and quit
             }
-            ptr = ptr->fwd_link;		// point at next
+            ptr = SHM_GET(ptr->fwd_link_ref);		// point at next
 	    // if (ptr == NULL) we should search else where!!!
           }
 	}
         break;
       }
-      if (ptr->fwd_link == pointer)		// if found
-      { ptr->fwd_link = pointer->fwd_link;	// point it at our forward link
+      if (SHM_GET(ptr->fwd_link_ref) == pointer)		// if found
+      { SHM_SET(ptr->fwd_link_ref, SHM_GET(pointer->fwd_link_ref));	// point it at our forward link
         break;					// and quit
       }
-      ptr = ptr->fwd_link; 			// point to next
+      ptr = SHM_GET(ptr->fwd_link_ref); 			// point to next
     }
   }
-  pointer->fwd_link = systab->vol[0]->rbd_hash[RBD_HASH]; //point at first free
-  systab->vol[0]->rbd_hash[RBD_HASH] = pointer;	// add to free list
+  SHM_SET(pointer->fwd_link_ref, SHM_GET(shm_vols[0]->rbd_hash_ref[RBD_HASH])); //point at first free
+  SHM_SET(shm_vols[0]->rbd_hash_ref[RBD_HASH], pointer);	// add to free list
   //pointer->rnam.var_qu = 0;			// zot rou name
   X_Clear(pointer->rnam.var_xu);		// zot rou name
   pointer->uci = 0;				// and uci
@@ -199,14 +199,14 @@ void Routine_Free(rbd *pointer)			// call internally, rbd locked
 
   while (TRUE)					// until end of list
   { ptr = (rbd *) ((u_char *) pointer + pointer->chunk_size); // point at next
-    if (ptr >= (rbd *) systab->vol[0]->rbd_end) break;	// quit when done
+    if (ptr >= (rbd *) SHM_GET(shm_vols[0]->rbd_end_ref)) break;	// quit when done
     if (ptr->rou_size == 0)			// if there is no routine
       Routine_Combine(pointer);			// combine it in
     else break;					// else done
   }
 
   while (TRUE)					// look for previous
-  { ptr = (rbd *) systab->vol[0]->rbd_head;	// start of rbds
+  { ptr = (rbd *) SHM_GET(shm_vols[0]->rbd_head_ref);	// start of rbds
     if (ptr == pointer) return;			// same - all done
     while (TRUE)				// scan for previous
     { p = (rbd *) ((u_char *) ptr + ptr->chunk_size); // point at next
@@ -226,16 +226,16 @@ void Routine_Collect(time_t off)		// collect based on time
 
   // off = time(0) - off;				// get compare time
   off = MTIME(0) - off;				// get compare time
-  ptr = (rbd *) systab->vol[0]->rbd_head;	// head of rbds
+  ptr = (rbd *) SHM_GET(shm_vols[0]->rbd_head_ref);	// head of rbds
   while (TRUE)					// scan whole list
   { if ((ptr->attached < 1) &&			// nothing attached
         (ptr->last_access < off) &&		// and it fits the time
 	(ptr->rou_size > 0))			// and not already free
     { Routine_Free(ptr);			// free it
-      ptr = (rbd *) systab->vol[0]->rbd_head;	// start from the begining
+      ptr = (rbd *) SHM_GET(shm_vols[0]->rbd_head_ref);	// start from the begining
     }
     ptr = (rbd *) ((u_char *) ptr + ptr->chunk_size); // point at next
-    if (ptr >= (rbd *) systab->vol[0]->rbd_end) break;	// quit when done
+    if (ptr >= (rbd *) SHM_GET(shm_vols[0]->rbd_end_ref)) break;	// quit when done
   }
   return;					// all done
 }
@@ -243,31 +243,31 @@ void Routine_Collect(time_t off)		// collect based on time
 rbd *Routine_Find(int size)			// find int bytes
 { rbd *ptr;					// a pointer
   rbd *p;					// and another
-  ptr = systab->vol[0]->rbd_hash[RBD_HASH];	// get head of free list
+  ptr = SHM_GET(shm_vols[0]->rbd_hash_ref[RBD_HASH]);	// get head of free list
   while (ptr != NULL)				// while we have some
   { if (ptr->chunk_size >= size) break;		// if big enough
-    ptr = ptr->fwd_link;			// get next
+    ptr = SHM_GET(ptr->fwd_link_ref);			// get next
   }
   if (ptr == NULL)				// found nothing
   { Routine_Collect(RESERVE_TIME);		// do a collect using reserve
-    ptr = systab->vol[0]->rbd_hash[RBD_HASH];	// get head of free list
+    ptr = SHM_GET(shm_vols[0]->rbd_hash_ref[RBD_HASH]);	// get head of free list
     while (ptr != NULL)				// while we have some
     { if (ptr->chunk_size >= size) break;	// if big enough
-      ptr = ptr->fwd_link;			// get next
+      ptr = SHM_GET(ptr->fwd_link_ref);			// get next
     }
     if (ptr == NULL)				// found nothing
     { Routine_Collect(0);			// do a collect using zero
-      ptr = systab->vol[0]->rbd_hash[RBD_HASH];	// get head of free list
+      ptr = SHM_GET(shm_vols[0]->rbd_hash_ref[RBD_HASH]);	// get head of free list
       while (ptr != NULL)			// while we have some
       { if (ptr->chunk_size >= size) break;	// if big enough
-	ptr = ptr->fwd_link;			// get next
+	ptr = SHM_GET(ptr->fwd_link_ref);			// get next
       }
       if (ptr == NULL) return NULL;		// found nothing - give up
     }
   }
   if ((size + SIZE_CLOSE) < ptr->chunk_size)	// if far too big
   { p = (rbd *) ((u_char *) ptr + size);	// setup for another
-    p->fwd_link = ptr->fwd_link;		// and forward link
+    SHM_SET(p->fwd_link_ref, SHM_GET(ptr->fwd_link_ref));		// and forward link
     p->chunk_size = ptr->chunk_size - size;	// its size
     p->attached = 0;				// clear this lot
     p->last_access = 0;				// no time reqd
@@ -276,15 +276,15 @@ rbd *Routine_Find(int size)			// find int bytes
     p->uci = 0;					// no uci
     p->vol = 0;					// no vol
     p->rou_size = 0;				// no routine (not in use)
-    ptr->fwd_link = p;				// point at new chunk
+    SHM_SET(ptr->fwd_link_ref, p);				// point at new chunk
     ptr->chunk_size = size;			// the new size
   }
-  if (systab->vol[0]->rbd_hash[RBD_HASH] == ptr)
-    systab->vol[0]->rbd_hash[RBD_HASH] = ptr->fwd_link; // new free bit
+  if (SHM_GET(shm_vols[0]->rbd_hash_ref[RBD_HASH]) == ptr)
+    SHM_SET(shm_vols[0]->rbd_hash_ref[RBD_HASH], SHM_GET(ptr->fwd_link_ref)); // new free bit
   else
-  { p = systab->vol[0]->rbd_hash[RBD_HASH];	// get head of free list
-    while (p->fwd_link != ptr) p = p->fwd_link;	// find our ptr
-    p->fwd_link = ptr->fwd_link;		// change to new one
+  { p = SHM_GET(shm_vols[0]->rbd_hash_ref[RBD_HASH]);	// get head of free list
+    while (SHM_GET(p->fwd_link_ref) != ptr) p = SHM_GET(p->fwd_link_ref);	// find our ptr
+    SHM_SET(p->fwd_link_ref, SHM_GET(ptr->fwd_link_ref));		// change to new one
   }
   return ptr;					// return the pointer
 }
@@ -310,7 +310,7 @@ rbd *Routine_Attach(chr_x routine)		// attach to routine
   test = (var_u *) &routine;			// map as a var_u
   hash = Routine_Hash(routine);			// get the hash
   while (SemOp(SEM_ROU, -systab->maxjob) < 0);	// write lock the rbds
-  p = systab->vol[0]->rbd_hash[hash];		// see where it points
+  p = SHM_GET(shm_vols[0]->rbd_hash_ref[hash]);		// see where it points
   ptr = p;					// use it in ptr
   uci = partab.jobtab->ruci;			// get current uci
   vol = partab.jobtab->rvol;			// and vol
@@ -324,7 +324,7 @@ rbd *Routine_Attach(chr_x routine)		// attach to routine
   { if (X_EQ(ptr->rnam.var_xu, routine) &&
 	(ptr->uci == uci) &&
         (ptr->vol == vol))			// if this is the right one
-    { if (systab->vol[vol - 1]->local_name[0])  // remote VOL?
+    { if (shm_vols[vol - 1]->local_name[0])  // remote VOL?
       { if (MTIME(0) - ptr->last_access > systab->dgpROUAGE) // routine too old?
         { ptr->uci = 0;                         // mark for delete
           if (ptr->attached == 0)               // not attached?
@@ -336,7 +336,7 @@ rbd *Routine_Attach(chr_x routine)		// attach to routine
       s = SemOp(SEM_ROU, systab->maxjob);	// release the lock
       return ptr;				// and return the pointer
     }
-    ptr = ptr->fwd_link;			// point at the next one
+    ptr = SHM_GET(ptr->fwd_link_ref);			// point at the next one
   }						// end while loop
   s = SemOp(SEM_ROU, systab->maxjob);		// release the lock
 
@@ -366,7 +366,7 @@ rbd *Routine_Attach(chr_x routine)		// attach to routine
   if (i < 1) return NULL;			// no such
   while (SemOp(SEM_ROU, -systab->maxjob) < 0);	// write lock & try again
 
-  p = systab->vol[0]->rbd_hash[hash];		// see where it points
+  p = SHM_GET(shm_vols[0]->rbd_hash_ref[hash]);		// see where it points
   ptr = p;					// use it in ptr
   while (ptr != NULL)				// while we have something
   //{ if ((ptr->rnam.var_qu == routine) &&
@@ -378,7 +378,7 @@ rbd *Routine_Attach(chr_x routine)		// attach to routine
       return ptr;				// and return the pointer
     }
     p = ptr;					// save for ron
-    ptr = ptr->fwd_link;			// point at the next one
+    ptr = SHM_GET(ptr->fwd_link_ref);			// point at the next one
   }						// end while loop
 
   // s = DB_GetLen(&rouglob, 1, NULL);		// lock the GBD
@@ -397,9 +397,9 @@ rbd *Routine_Attach(chr_x routine)		// attach to routine
     return (rbd *)(-1);				// say no space
   }
   if (p == NULL)				// listhead for this hash
-    systab->vol[0]->rbd_hash[hash] = ptr;	// save it here
-  else p->fwd_link = ptr;			// or here
-  ptr->fwd_link = NULL;				// ensure this is null
+    SHM_SET(shm_vols[0]->rbd_hash_ref[hash], ptr);	// save it here
+  else SHM_SET(p->fwd_link_ref, ptr);			// or here
+  SHM_SET(ptr->fwd_link_ref, NULL);				// ensure this is null
   ptr->attached = 1;				// count the attach
   // ptr->last_access = time(0);			// and the current time
   ptr->last_access = MTIME(0);			// and the current time
@@ -447,7 +447,7 @@ void Routine_Delete(chr_x routine, int uci, int vol) // mark routine deleted
   rbd *ptr;					// a pointer for this
 
   hash = Routine_Hash(routine);			// get the hash
-  ptr = systab->vol[0]->rbd_hash[hash];		// see where it points
+  ptr = SHM_GET(shm_vols[0]->rbd_hash_ref[hash]);		// see where it points
   while (ptr != NULL)				// while we have something
   //{ if ((ptr->rnam.var_qu == routine) &&
   { if (X_EQ(ptr->rnam.var_xu, routine) &&
@@ -458,7 +458,7 @@ void Routine_Delete(chr_x routine, int uci, int vol) // mark routine deleted
 	Routine_Free(ptr);			// free the space
       break;					// and exit
     }
-    ptr = ptr->fwd_link;			// point at the next one
+    ptr = SHM_GET(ptr->fwd_link_ref);			// point at the next one
   }						// end while loop
   return;					// done
 }

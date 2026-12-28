@@ -154,20 +154,6 @@
 
 #define IN_TERMS_SIZE   32                      // Input Terminator Array size
 
-#if defined(__linux__) && !defined(__LP64__)
-#define SHMAT_SEED      (void *)0x10000000
-#elif defined(__APPLE__) 			// OS X 10.11 El Capitan
-#if defined(__LP64__)   
-#define SHMAT_SEED      (void *)0x200000000
-#else
-#define SHMAT_SEED      (void *)0x1800000
-#endif
-#endif
-
-#ifndef SHMAT_SEED
-#define SHMAT_SEED      (void *)0
-#endif
-
 #define MIN_GBD		(40)                    // minumum number GBDs
 
 #define MINRESTTIME	          10		// min. daemon rest time
@@ -350,8 +336,18 @@ typedef struct __PACKED__ UCI_TAB
   u_int global;                                 // ptr to global directory
 } uci_tab;                                      // define the uci table
 
+// A shared-memory reference is a byte offset from the attaching process's
+// systab. Zero and the small GBD state markers retain their original values.
+// The pointer member supplies a type to typeof only; never read/write it.
+#define SHM_REF(T) union { uintptr_t offset; T type; }
+#define SHM_GET(ref) ((__typeof__((ref).type)) ShmDecode((ref).offset))
+#define SHM_SET(ref, ptr) do { \
+  __typeof__((ref).type) shm_value_ = (ptr); \
+  (ref).offset = ShmEncode((uintptr_t)shm_value_); \
+} while (0)
+
 typedef union __ALIGNED__ DATA_UNION           // diff types of msg data
-{ struct GBD *gbddata;                          // a gbd pointer
+{ SHM_REF(struct GBD *) gbddata_ref;                          // a gbd pointer
   u_int intdata;                                // or an integer (block number)
 } msg_data;                                     // end data msg union
 
@@ -437,21 +433,21 @@ struct GBD;                                     // defined in "db_util.h"
 struct RBD;                                     // see compile.h
 
 typedef struct __ALIGNED__ VOL_DEF
-{ VOLATILE label_block *vollab;                 // ptr to volset label block
-  void *map;                                    // start of map area
-  VOLATILE void *first_free;                    // first word with free bits
-  u_char *chgmap;				// start of change map
+{ SHM_REF(VOLATILE label_block *) vollab_ref;                 // ptr to volset label block
+  SHM_REF(void *) map_ref;                                    // start of map area
+  SHM_REF(VOLATILE void *) first_free_ref;                    // first word with free bits
+  SHM_REF(u_char *) chgmap_ref;				// start of change map
   VOLATILE u_int blkchanged;			// no. of changed blocks
   VOLATILE int track_changes;			// track chg (chgmap/nchanged)
-  struct GBD *gbd_hash[GBD_HASH+1];             // gbd hash table
-  struct GBD *gbd_head;                         // head of global buffer desc
+  SHM_REF(struct GBD *) gbd_hash_ref[GBD_HASH+1];             // gbd hash table
+  SHM_REF(struct GBD *) gbd_head_ref;                         // head of global buffer desc
   int num_gbd;                                  // number of global buffers
   int hash_start;                               // GBD search starts here
-  void *global_buf;                             // start of global buffers
-  void *zero_block;                             // empty block in memory
-  struct RBD *rbd_hash[RBD_HASH+1];             // head of routine buffer desc
-  void *rbd_head;                               // head of routine buffer desc
-  void *rbd_end;                                // first addr past routine area
+  SHM_REF(void *) global_buf_ref;                             // start of global buffers
+  SHM_REF(void *) zero_block_ref;                             // empty block in memory
+  SHM_REF(struct RBD *) rbd_hash_ref[RBD_HASH+1];             // head of routine buffer desc
+  SHM_REF(void *) rbd_head_ref;                               // head of routine buffer desc
+  SHM_REF(void *) rbd_end_ref;                                // first addr past routine area
   int num_of_daemons;                           // number of daemons
   int num_of_net_daemons;			// number of network daemons
   wdtab_struct wd_tab[MAX_DAEMONS + MAX_NET_DAEMONS];// wr/net daemon info table
@@ -469,7 +465,7 @@ typedef struct __ALIGNED__ VOL_DEF
   ck_ring_buffer_t garbQBuffer[NUM_GARB];       // garbage queue (for daemons)
   ck_ring_t rogbdQ;
 #else
-  struct GBD *dirtyQ[NUM_DIRTY];                // dirty que (for daemons)
+  SHM_REF(struct GBD *) dirtyQ_ref[NUM_DIRTY];                // dirty que (for daemons)
   VOLATILE int dirtyQw;                         // write ptr for dirty que
   VOLATILE int dirtyQr;                         // read ptr for dirty que
   u_int garbQ[NUM_GARB];                        // garbage que (for daemons)
@@ -479,13 +475,13 @@ typedef struct __ALIGNED__ VOL_DEF
   int syncjrn;                                  // fsync() jrn file
   VOLATILE u_int jrnbufsize;                    // current jrn buffer size
   u_int   jrnbufcap;                            // jrn buffer capacity
-  u_char *jrnbuf;                               // jrn buffer
+  SHM_REF(u_char *) jrnbuf_ref;                               // jrn buffer
   VOLATILE off_t jrn_next;                      // next free offset in jrn file
   VOLATILE time_t lastdojrn;                    // last DoJournal() time
   VOLATILE u_char jnl_seq;			// jrn sequence
-  u_int *last_blk_used;                         // actually setup for real jobs
-  u_int *last_idx_used;				//   same
-  u_int *last_blk_written;                      //   same
+  SHM_REF(u_int *) last_blk_used_ref;                         // actually setup for real jobs
+  SHM_REF(u_int *) last_idx_used_ref;				//   same
+  SHM_REF(u_int *) last_blk_written_ref;                      //   same
   size_t volset_size;                           // shared memory size of vol_def
   int gmb;                                      // global buffer cache in MB
   int jkb;                                      // jrn buffer cache in KB
@@ -499,11 +495,11 @@ typedef struct __ALIGNED__ VOL_DEF
 						// sizeof(vol_def) = 57948
 
 typedef struct __ALIGNED__ DO_FRAME
-{ u_char *routine;                              // addr of rou (or X src)
-  u_char *pc;                                   // current mumps pc
+{ SHM_REF(u_char *) routine_ref;                // RBD or owner-only XECUTE source
+  u_char *pc;                                   // owner-only current mumps pc
   short *symbol;                                // process space sym ptrs
   u_char *newtab;                               // process space new table
-  u_char *endlin;                               // address of current ENDLIN
+  u_char *endlin;                               // owner-only ENDLIN address
   var_u rounam;                                 // routine name
   u_char vol;                                   // rou source vol set #
   u_char uci;                                   // rou source uci #
@@ -532,7 +528,7 @@ typedef struct __ALIGNED__ SERVERTAB
   int taken;
   int cid;
   u_char name[MAX_SEQ_NAME];
-  forktab *forked;
+  forktab *forked;                              // owner-only heap pointer
 } servertab;
 
 typedef struct __ALIGNED__ SQ_CHAN
@@ -592,12 +588,12 @@ typedef struct __ALIGNED__ JOBTAB
   u_char start_dh[14];                          // store start time here
   do_frame dostk[MAX_DO_FRAMES];                // the do stack
   SQ_Chan seqio[MAX_SEQ_IO];                    // sequential io stuf
-  struct GBD *view[MAX_VOL];                    // locked view buffers
+  SHM_REF(struct GBD *) view_ref[MAX_VOL];                    // locked view buffers
 } jobtab_t;            				// define jobtab
 						// sizeof(jobtab) = 21939
 
 typedef struct __ALIGNED__ LOCKTAB             // internal lock tables
-{ struct LOCKTAB *fwd_link;                     // point at next one
+{ SHM_REF(struct LOCKTAB *) fwd_link_ref;                     // point at next one
   int size;                                     // how many bytes
   int job;                                      // int job (-1 = free)
   short lock_count;                             // how many times locked by job
@@ -630,8 +626,9 @@ typedef struct __ALIGNED__ REPLTAB
 } repltab;
 
 typedef struct __ALIGNED__ SYSTAB              // system tables
-{ void *address;
-  jobtab_t *jobtab;                             // address of jobtab
+{ uintptr_t shm_magic;                         // shared layout identifier
+  uint32_t shm_abi;                            // shared structure configuration
+  size_t vol_offset;                           // offset of contiguous volume descriptors
   int maxjob;                                   // maximum jobs permitted
   int sem_id;                                   // GBD semaphore id
   int historic;                                 // Enn, tag+off, $NEXT etc
@@ -642,10 +639,10 @@ typedef struct __ALIGNED__ SYSTAB              // system tables
   trantab tt[MAX_TRANTAB];                      // translation tables
   tranhash tthash[MAX_TRANTAB_HASH];            // trantab hash
   uid_t start_user;                             // he's priv too
-  void *lockstart;                              // head of lock table
+  SHM_REF(void *) lockstart_ref;                              // head of lock table
   size_t locksize;                              // how many bytes
-  locktab *lockhead;                            // head of used locks
-  locktab *lockfree;                            // head of lock free space
+  SHM_REF(locktab *) lockhead_ref;                            // head of used locks
+  SHM_REF(locktab *) lockfree_ref;                            // head of lock free space
   size_t addoff;                                // off from systab to add buff
   size_t addsize;                               // add buff size
   VOLATILE u_int64 TxId;                        // TX id
@@ -669,7 +666,6 @@ typedef struct __ALIGNED__ SYSTAB              // system tables
   LATCH_T shsem[SEM_GLOBAL];                    // shared semaphores
   RWLOCK_T glorw[MAX_VOL];
 #endif
-  vol_def *vol[MAX_VOL];                        // array of vol ptrs
   VOLATILE u_int delaywt;                       // delay WRITEs
   repltab replicas[MAX_REPLICAS];		// database replicas
   char bkpfile[VOL_FILENAME_MAX];		// backup file name
@@ -683,7 +679,21 @@ typedef struct __ALIGNED__ SYSTAB              // system tables
                                                 // Followed by jobtab.
 						// sizeof(systab_struct) = 256
 
-extern systab_struct *systab;                   // make its ptr external
+extern systab_struct *systab;
+extern jobtab_t *shm_jobs;                      // process-local address
+extern vol_def *shm_vols[MAX_VOL];              // process-local addresses
+#define SHM_MAGIC ((uintptr_t)0x4d563252U)       // MV2 relocatable layout
+
+// Owner-only data (local GBD memory and XECUTE source) can also use
+// these accessors: unsigned arithmetic round-trips the private address in
+// its owner. No other process may decode such references. Stored-routine
+// references, in contrast, are decoded by dead-job cleanup in any process.
+static inline uintptr_t ShmEncode(uintptr_t ptr)
+{ return ptr <= 5 ? ptr : ptr - (uintptr_t)systab; }
+
+static inline uintptr_t ShmDecode(uintptr_t ref)
+{ return ref <= 5 ? ref : ref + (uintptr_t)systab; }
+
 extern sem_stat semtab[2*SEM_MAX];
 extern int sem_id;                              // global semaphore id
 
@@ -738,7 +748,7 @@ extern u_char *astk[];                          // address stack
 extern u_char sstk[];                           // string stack
 extern u_char *mumpspc;                         // mumps prog pointer
 
-#define MV1_PID (partab.jobtab - systab->jobtab)
+#define MV1_PID (partab.jobtab - shm_jobs)
 
 
 #endif                                          // !_MUMPS_MUMPS_H_

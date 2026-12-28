@@ -31,7 +31,7 @@ static void remove_sem(void)
 static gbd *resident(unsigned int b)
 {
     gbd *p;
-    for (p=vol.gbd_hash[GBD_BUCKET(b)]; p; p=p->next)
+    for (p=SHM_GET(vol.gbd_hash_ref[GBD_BUCKET(b)]); p; p=SHM_GET(p->next_ref))
         if (p->block == b) return p;
     return NULL;
 }
@@ -40,7 +40,7 @@ static void load(unsigned int b)
     level = 0;
     blk[0] = NULL;
     assert(Get_block(b) == 0);
-    assert(blk[0]->block == b && blk[0]->mem->type == 65);
+    assert(blk[0]->block == b && SHM_GET(blk[0]->mem_ref)->type == 65);
     if (scan_mode) {
         /* Reading several records in the same leaf is still a scan. */
         assert(Get_block(b) == 0);
@@ -70,13 +70,13 @@ int main(int argc, char **argv)
     systab->maxjob = 8;
     systab->numcpu2 = 1;
     systab->Mtime = 100;
-    systab->jobtab = &job;
+    shm_jobs = &job;
     partab.jobtab = &job;
-    systab->vol[0] = &vol;
-    vol.vollab = &label;
-    vol.map = map;
-    vol.last_blk_used = &last_used;
-    vol.gbd_head = buffers;
+    shm_vols[0] = &vol;
+    SHM_SET(vol.vollab_ref, &label);
+    SHM_SET(vol.map_ref, map);
+    SHM_SET(vol.last_blk_used_ref, &last_used);
+    SHM_SET(vol.gbd_head_ref, buffers);
     vol.num_gbd = NBUF;
     label.block_size = sizeof(page);
     label.max_block = NBLOCK;
@@ -93,14 +93,14 @@ int main(int argc, char **argv)
 #endif
     assert(SemOp(SEM_GLOBAL, WRITE) == 0);
     for (i=0; i<NBUF; ++i) {
-        buffers[i].mem = (struct DB_BLOCK *)pages[i];
+        SHM_SET(buffers[i].mem_ref, (struct DB_BLOCK *)pages[i]);
         Free_GBD(0, &buffers[i]);
     }
     for (i=1; i<=NBUF; ++i) load(i);
     /* Protect several ring candidates in different ways. */
     gbd *dirty=resident(57), *pinned=resident(58), *hot=resident(59);
     assert(dirty && pinned && hot);
-    dirty->dirty=GBD_RESERVED;
+    SHM_SET(dirty->dirty_ref,GBD_RESERVED);
     pinned->last_accessed=200;
     load(59); /* repeated reference */
     /* Also preserve an active ancestor during a cache miss. */

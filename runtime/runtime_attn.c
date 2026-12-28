@@ -148,7 +148,7 @@ int ForkIt(int cft)				// Copy File Table True/False
   char stderr_out[128];
 
   for (i = 0; i < systab->maxjob; i++)		// scan the slots
-  { ret = systab->jobtab[i].pid;		// get pid
+  { ret = shm_jobs[i].pid;		// get pid
     if (ret)					// if one there
     { if (kill(ret, 0))				// check the job
       { if (errno == ESRCH)			// doesn't exist
@@ -173,7 +173,7 @@ int ForkIt(int cft)				// Copy File Table True/False
   { i = SemOp(SEM_SYS, -systab->maxjob);	// lock systab
     if (i < 0) return 0;			// quit on error
     for (i = 0; i < systab->maxjob; i++)        // look for a free slot
-      if (systab->jobtab[i].pid == 0)           // this one ?
+      if (shm_jobs[i].pid == 0)           // this one ?
       { mid = i;                  		// yes - save int job num
         break;                                  // and exit
       }
@@ -217,13 +217,13 @@ int ForkIt(int cft)				// Copy File Table True/False
     return 0;					// return fail
   }
   if (i > 0)					// the parent ?
-  { bcopy(partab.jobtab, &systab->jobtab[mid], sizeof(jobtab_t)); // copy job info
-    systab->jobtab[mid].pid = i;		// save the pid
+  { bcopy(partab.jobtab, &shm_jobs[mid], sizeof(jobtab_t)); // copy job info
+    shm_jobs[mid].pid = i;		// save the pid
     i = SemOp(SEM_SYS, systab->maxjob);		// unlock
     return (mid + 1);				// return child job number
   }
   ret = -((MV1_PID) + 1); // save minus parent job#
-  partab.jobtab = &systab->jobtab[mid];         // and save our jobtab address
+  partab.jobtab = &shm_jobs[mid];         // and save our jobtab address
 
   curr_sem_init = 1;
   mypid = getpid();
@@ -247,7 +247,7 @@ int ForkIt(int cft)				// Copy File Table True/False
     if (i < 0) mv1_panic("Can't get SEM_ROU in ForkIt()"); // die on fail
     for (i = partab.jobtab->cur_do; i > 0; i--)	// scan all do frames
     { if (partab.jobtab->dostk[i].flags & DO_FLAG_ATT)
-        ((rbd *) partab.jobtab->dostk[i].routine)->attached++; // count attached
+        ((rbd *) SHM_GET(partab.jobtab->dostk[i].routine_ref))->attached++; // count attached
     }
     i = SemOp(SEM_ROU, systab->maxjob);		// release the routine buffers
     return ret;					// return -parent job#

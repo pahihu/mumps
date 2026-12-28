@@ -459,9 +459,23 @@ The general layout for the multiple node object code storage is:
 
 ### Shared memory address
 
-You can specify the fixed shared memory address, where the shared memory
-segment will be allocated in memory. The environment variable `MV2_SHMAT`
-can contain the memory address in hexadecimal format (0x1234567890abcdef).
+Each process can attach the MUMPS shared memory segment at a different
+virtual address. The kernel chooses the address by default; Linux ASLR
+(`kernel.randomize_va_space=2`) can remain enabled, and macOS does not need
+a guessed address.
+
+`MV2_SHMAT` (or the legacy spelling `MV1_SHMAT`) can still contain a
+hexadecimal preferred address, for example `0x200000000`. It is only an
+optional per-process hint: if it is unavailable, the kernel chooses another
+address. Unsetting both variables is recommended.
+
+**Upgrade:** Stop every environment cleanly using the old executable before
+installing the new executable and relinking MV1API clients. All jobs and
+daemons of an environment must use the same compatible shared-memory layout.
+The new executable rejects old or incompatible segments rather than trying
+to interpret their absolute pointers. Start the existing database files
+with the new executable; no database conversion or routine recompilation
+is needed.
 
 ### MV1API
 

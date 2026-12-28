@@ -68,10 +68,10 @@ short Insert(u_char *key, cstring *data)		// insert a node
   u_char ucc;                                           // uncommon char count
   u_int flags = 0;                                      // for $GLOBAL
 
-  isdata = ((blk[level]->mem->type > 64) &&             // data block and
+  isdata = ((SHM_GET(blk[level]->mem_ref)->type > 64) &&             // data block and
             (level));                                   // not the directory
 
-  if (blk[level]->mem->last_idx > LOW_INDEX - 1)        // if some data
+  if (SHM_GET(blk[level]->mem_ref)->last_idx > LOW_INDEX - 1)        // if some data
   { s = Locate(key);                                  	// search for it
     if (s >= 0)                                       	// if found
     { return -(ERRMLAST+ERRZ61);                      	// database stuffed
@@ -82,8 +82,8 @@ short Insert(u_char *key, cstring *data)		// insert a node
   }
   else                                                  // empty block
   { Index = LOW_INDEX;                                  // start
-    idx = (u_short *) blk[level]->mem;                  // point at the block
-    iidx = (int *) blk[level]->mem;                     // point at the block
+    idx = (u_short *) SHM_GET(blk[level]->mem_ref);                  // point at the block
+    iidx = (int *) SHM_GET(blk[level]->mem_ref);                     // point at the block
   }
   if (!level)                                           // insert in GD
   { chunk = (cstring *) &iidx[idx[LOW_INDEX]];          // point at $G chunk
@@ -131,21 +131,21 @@ short Insert(u_char *key, cstring *data)		// insert a node
   rs = ((rs + 3) >> 2) << 2;				// round it up
   rs += 4;                                              // allow for the Index
 
-  if (rs > ((blk[level]->mem->last_free*2 + 1 - blk[level]->mem->last_idx)*2))
-  { if (!(blk[level]->mem->flags & BLOCK_DIRTY))        // if block is clean
+  if (rs > ((SHM_GET(blk[level]->mem_ref)->last_free*2 + 1 - SHM_GET(blk[level]->mem_ref)->last_idx)*2))
+  { if (!(SHM_GET(blk[level]->mem_ref)->flags & BLOCK_DIRTY))        // if block is clean
     { return -(ERRMLAST+ERRZ62);                        // say no room
     }
     Tidy_block();                                       // tidy it
-    if (rs > ((blk[level]->mem->last_free*2 + 1 - blk[level]->mem->last_idx)*2))
+    if (rs > ((SHM_GET(blk[level]->mem_ref)->last_free*2 + 1 - SHM_GET(blk[level]->mem_ref)->last_idx)*2))
     { return -(ERRMLAST+ERRZ62);                        // say no room
     }
   }                                                     // it will now fit
   rs -= 4;                                              // rs now chunksize
 
-  for (i = blk[level]->mem->last_idx; i>=Index; i--)    // the trailing ones
+  for (i = SHM_GET(blk[level]->mem_ref)->last_idx; i>=Index; i--)    // the trailing ones
   { idx[i + 1] = idx[i];                                // get copied down
   }
-  idx[Index] = blk[level]->mem->last_free - (rs / 4) + 1; // where it goes
+  idx[Index] = SHM_GET(blk[level]->mem_ref)->last_free - (rs / 4) + 1; // where it goes
   chunk = (cstring *) &iidx[idx[Index]];                // as an address
   record = (cstring *) &chunk->buf[ucc + 2];            // where the data goes
   chunk->len = rs;                                      // store chunk size
@@ -163,9 +163,9 @@ short Insert(u_char *key, cstring *data)		// insert a node
     { ((u_int *) record)[1] = flags;                    // set/clear the flags
     }
   }
-  blk[level]->mem->last_free -= (rs / 4);               // redo last_free
-  blk[level]->mem->last_idx++;                          // add to the index
-  blk[level]->mem->flags |= BLOCK_DIRTY;                // mark dirty
+  SHM_GET(blk[level]->mem_ref)->last_free -= (rs / 4);               // redo last_free
+  SHM_GET(blk[level]->mem_ref)->last_idx++;                          // add to the index
+  SHM_GET(blk[level]->mem_ref)->flags |= BLOCK_DIRTY;                // mark dirty
 
 #ifdef MV1_LOCATE_DEBUG
   LocateCountP(blk[level],key,__FILE__,__LINE__);
@@ -188,21 +188,21 @@ void Mark_changes(int vol, int blknum)                	// mark changes
 
   ASSERT(0 <= vol);                                     // valid vol[] index
   ASSERT(vol < MAX_VOL);
-  ASSERT(NULL != systab->vol[vol]->vollab);             // mounted
-  ASSERT(0 < blknum && blknum <= systab->vol[vol]->vollab->max_block);
+  ASSERT(NULL != SHM_GET(shm_vols[vol]->vollab_ref));             // mounted
+  ASSERT(0 < blknum && blknum <= SHM_GET(shm_vols[vol]->vollab_ref)->max_block);
 
   off = blknum / (8*sizeof(u_char));			// offset
   msk = 1 << (blknum & (8*sizeof(u_char) - 1));		// bit mask
 
   ASSERT(0 <= off);
   ASSERT(off < 
-	(systab->vol[vol]->vollab->header_bytes - SIZEOF_LABEL_BLOCK) / 
+	(SHM_GET(shm_vols[vol]->vollab_ref)->header_bytes - SIZEOF_LABEL_BLOCK) /
  	 sizeof(u_char));
 
-  if (0 == (systab->vol[vol]->chgmap[off] & msk))	// was off ?
-  { systab->vol[vol]->blkchanged++;			//   count as changed
+  if (0 == (SHM_GET(shm_vols[vol]->chgmap_ref)[off] & msk))	// was off ?
+  { shm_vols[vol]->blkchanged++;			//   count as changed
   }
-  systab->vol[vol]->chgmap[off] |=msk;
+  SHM_GET(shm_vols[vol]->chgmap_ref)[off] |=msk;
 
   return;                                               // and exit
 }
@@ -226,25 +226,25 @@ void Queit2(gbd *p_gbd,
 
   ASSERT(0 < volnum);                                   // valid volnum
   ASSERT(volnum <= MAX_VOL);
-  ASSERT(NULL != systab->vol[volnum-1]->vollab);        // mounted
+  ASSERT(NULL != SHM_GET(shm_vols[volnum-1]->vollab_ref));        // mounted
 
   // LastBlock = 0;                                     // zot Locate() cache
   ptr = p_gbd;                                          // point at the block
   // fprintf(stderr,"Queit: %d",ptr->block);
-  systab->vol[volnum-1]->stats.logwt++;                 // incr logical
-  if (systab->vol[volnum-1]->track_changes)		// track changes ?
+  shm_vols[volnum-1]->stats.logwt++;                 // incr logical
+  if (shm_vols[volnum-1]->track_changes)		// track changes ?
   { Mark_changes(volnum-1, ptr->block);			//   mark blk as changed
   }
 #ifdef MV1_LOCATE_DEBUG
   LocateAllP(ptr,level,__FILE__,__LINE__);
 #endif
   ASSERT2(0 <= ptr->hash);                              // ensure chained
-  while (ptr->dirty != ptr)                             // check it
-  { ptr = ptr->dirty;                                   // point at next
+  while (SHM_GET(ptr->dirty_ref) != ptr)                             // check it
+  { ptr = SHM_GET(ptr->dirty_ref);                                   // point at next
     ASSERT2(0 <= ptr->hash);                            // ensure chained
     // fprintf(stderr," %d",ptr->block);
-    systab->vol[volnum-1]->stats.logwt++;               // incr logical
-    if (systab->vol[volnum-1]->track_changes)		// track changes ?
+    shm_vols[volnum-1]->stats.logwt++;               // incr logical
+    if (shm_vols[volnum-1]->track_changes)		// track changes ?
     { Mark_changes(volnum-1, ptr->block);		//   mark blk as changed
     }
 #ifdef MV1_LOCATE_DEBUG
@@ -261,20 +261,20 @@ void Queit2(gbd *p_gbd,
 
 #ifdef MV1_CKIT
   result = ck_ring_enqueue_spmc(
-                &systab->vol[0]->dirtyQ,
-    &systab->vol[0]->dirtyQBuffer[0],
-    p_gbd);
+                &shm_vols[0]->dirtyQ,
+    &shm_vols[0]->dirtyQBuffer[0],
+    (void *)ShmEncode((uintptr_t)p_gbd));
   if (false == result)
   { mv1_panic("Queit(): dirtyQ overflow");
   }
 #else
   // we have the WRITE lock, at least NUM_DIRTY/2 is free
-  i = systab->vol[0]->dirtyQw;                          // where to put it
-  if (systab->vol[0]->dirtyQ[i] != NULL)
+  i = shm_vols[0]->dirtyQw;                          // where to put it
+  if (SHM_GET(shm_vols[0]->dirtyQ_ref[i]) != NULL)
   { mv1_panic("Queit(): dirtyQ overflow");
   }
-  systab->vol[0]->dirtyQ[i] = p_gbd;                    // stuff it in
-  systab->vol[0]->dirtyQw = (i + 1) & (NUM_DIRTY - 1);  // reset ptr
+  SHM_SET(shm_vols[0]->dirtyQ_ref[i], p_gbd);                    // stuff it in
+  shm_vols[0]->dirtyQw = (i + 1) & (NUM_DIRTY - 1);  // reset ptr
 #endif
 
   return;                                               // and exit
@@ -341,7 +341,7 @@ void GarbitEx(int blknum,char *path,int lno)            // que a blk for garb
 
   ASSERT(0 < volnum);                                   // valid vol[] index
   ASSERT(volnum <= MAX_VOL);
-  ASSERT(NULL != systab->vol[volnum-1]->vollab);        // mounted
+  ASSERT(NULL != SHM_GET(shm_vols[volnum-1]->vollab_ref));        // mounted
 
   if (CheckGarbed(blknum, &garbPos))
     return;
@@ -360,20 +360,20 @@ void GarbitEx(int blknum,char *path,int lno)            // que a blk for garb
 #ifdef MV1_CKIT
   qentry = (void*) blknum;
   result = ck_ring_enqueue_spmc(
-                &systab->vol[0]->garbQ,
-    &systab->vol[0]->garbQBuffer[0],
+                &shm_vols[0]->garbQ,
+    &shm_vols[0]->garbQBuffer[0],
     qentry);
   if (result == false)
   { mv1_panic("Garbit(): garbQ overflow");
   }
 #else
   // we have the WRITE lock
-  i = systab->vol[0]->garbQw;                           // where to put it
-  if (systab->vol[0]->garbQ[i] != 0)
+  i = shm_vols[0]->garbQw;                           // where to put it
+  if (shm_vols[0]->garbQ[i] != 0)
   { mv1_panic("Garbit(): garbQ overflow");
   }
-  systab->vol[0]->garbQ[i] = blknum;                    // stuff it in
-  systab->vol[0]->garbQw = (i + 1) & (NUM_GARB - 1);    // reset ptr
+  shm_vols[0]->garbQ[i] = blknum;                    // stuff it in
+  shm_vols[0]->garbQw = (i + 1) & (NUM_GARB - 1);    // reset ptr
 #endif
   return;                                               // and exit
 }
@@ -393,19 +393,19 @@ void Free_block(int vol, int blknum)                    // free blk in map
 
   ASSERT(0 <= vol);                                     // valid vol[] index
   ASSERT(vol < MAX_VOL);
-  ASSERT(NULL != systab->vol[vol]->vollab);             // mounted
+  ASSERT(NULL != SHM_GET(shm_vols[vol]->vollab_ref));             // mounted
 
-  map = ((u_char *) systab->vol[vol]->map);             // point at it
+  map = ((u_char *) SHM_GET(shm_vols[vol]->map_ref));             // point at it
   i = blknum >> 3;                                      // map byte
   off = blknum & 7;                                     // bit number
   off = 1 << off;                                       // convert to mask
   if ((map[i] & off) == 0)                              // if it's already free
   { return;                                             // just exit
   }
-  ATOMIC_INCREMENT(systab->vol[vol]->stats.blkdeall);   // update stats
+  ATOMIC_INCREMENT(shm_vols[vol]->stats.blkdeall);   // update stats
   map[i] &= ~off;                                       // clear the bit
-  if (systab->vol[vol]->first_free > (void *) &map[i])  // if earlier
-  { systab->vol[vol]->first_free = &map[i];             // reset first free
+  if (SHM_GET(shm_vols[vol]->first_free_ref) > (void *) &map[i])  // if earlier
+  { SHM_SET(shm_vols[vol]->first_free_ref, &map[i]);             // reset first free
   }
   Mark_map_dirty(vol, blknum);
   return;                                               // and exit
@@ -429,16 +429,16 @@ void Used_block(int vol, int blknum)                    // set blk in map
 
   ASSERT(0 <= vol);                                     // valid vol[] index
   ASSERT(vol < MAX_VOL);
-  ASSERT(NULL != systab->vol[vol]->vollab);             //  mounted
+  ASSERT(NULL != SHM_GET(shm_vols[vol]->vollab_ref));             //  mounted
 
-  map = ((u_char *) systab->vol[vol]->map);             // point at it
+  map = ((u_char *) SHM_GET(shm_vols[vol]->map_ref));             // point at it
   i = blknum >> 3;                                      // map byte
   off = blknum & 7;                                     // bit number
   off = 1 << off;                                       // convert to mask
   if ((map[i] & off))                                   // if it's already used
   { return;                                             // just exit
   }
-  ATOMIC_INCREMENT(systab->vol[vol]->stats.blkalloc);   // update stats
+  ATOMIC_INCREMENT(shm_vols[vol]->stats.blkalloc);   // update stats
   map[i] |= off;                                        // set the bit
   Mark_map_dirty(vol, blknum);
   return;                                               // and exit
@@ -461,27 +461,27 @@ void Tidy_block(void)					// tidy current blk
   ptr = blk[level];                                     // remember current
   Get_GBD();                                            // get another
   ASSERT(blk[level] != ptr);
-  bzero(blk[level]->mem, systab->vol[volnum-1]->vollab->block_size); // zot
-  blk[level]->mem->type = ptr->mem->type;               // copy type
+  bzero(SHM_GET(blk[level]->mem_ref), SHM_GET(shm_vols[volnum-1]->vollab_ref)->block_size); // zot
+  SHM_GET(blk[level]->mem_ref)->type = SHM_GET(ptr->mem_ref)->type;               // copy type
 
   if (!level)                                           // if it's a GD
-  { blk[level]->mem->type |= 64;                        // ensure it's data
+  { SHM_GET(blk[level]->mem_ref)->type |= 64;                        // ensure it's data
   }
 
-  blk[level]->mem->right_ptr = ptr->mem->right_ptr;     // copy RL
-  blk[level]->mem->global = ptr->mem->global;           // copy global name
-  blk[level]->mem->last_idx = LOW_INDEX - 1;            // unused block
-  blk[level]->mem->last_free
-        = (systab->vol[volnum-1]->vollab->block_size >> 2) - 1; // set this up
+  SHM_GET(blk[level]->mem_ref)->right_ptr = SHM_GET(ptr->mem_ref)->right_ptr;     // copy RL
+  SHM_GET(blk[level]->mem_ref)->global = SHM_GET(ptr->mem_ref)->global;           // copy global name
+  SHM_GET(blk[level]->mem_ref)->last_idx = LOW_INDEX - 1;            // unused block
+  SHM_GET(blk[level]->mem_ref)->last_free
+        = (SHM_GET(shm_vols[volnum-1]->vollab_ref)->block_size >> 2) - 1; // set this up
   Copy_data(ptr, LOW_INDEX);                            // copy entire block
-  btmp = blk[level]->mem;                               // save this
-  blk[level]->mem = ptr->mem;                           // copy in this
-  ptr->mem = btmp;                                      // end swap 'mem'
+  btmp = SHM_GET(blk[level]->mem_ref);                               // save this
+  SHM_SET(blk[level]->mem_ref, SHM_GET(ptr->mem_ref));                           // copy in this
+  SHM_SET(ptr->mem_ref, btmp);                                      // end swap 'mem'
 
   Free_GBD(volnum-1, blk[level]);                       // release it
   blk[level] = ptr;                                     // restore the ptr
-  idx = (u_short *) blk[level]->mem;                    // set this up
-  iidx = (int *) blk[level]->mem;                       // and this
+  idx = (u_short *) SHM_GET(blk[level]->mem_ref);                    // set this up
+  iidx = (int *) SHM_GET(blk[level]->mem_ref);                       // and this
 
 #ifdef MV1_LOCATE_DEBUG
   LocateAllP(blk[level],level,__FILE__,__LINE__);
@@ -503,7 +503,7 @@ void Mark_map_dirty(int vol, int blknum)                // mark map dirty
 
   ASSERT(0 <= vol);                                     // valid vol[] index
   ASSERT(vol < MAX_VOL);
-  ASSERT(NULL != systab->vol[vol]->vollab);             // mounted
+  ASSERT(NULL != SHM_GET(shm_vols[vol]->vollab_ref));             // mounted
 
   // NB. map is written in 4K chunks, each chunk holds
   //     data for 4K*8 blocks, each dirty_map_blocks[]
@@ -511,9 +511,9 @@ void Mark_map_dirty(int vol, int blknum)                // mark map dirty
   off = blknum >> 15;
 
   ASSERT((off >> 5) < MAX_MAP_CHUNKS);                  // offset should fit
-  systab->vol[vol]->map_chunks[off >> 5] |= (1U << (off & 31)); // mark chunk
-  systab->vol[vol]->map_dirty_flag++;                   // mark map dirty
-  if (blknum && systab->vol[vol]->track_changes) Mark_changes(vol, blknum);
+  shm_vols[vol]->map_chunks[off >> 5] |= (1U << (off & 31)); // mark chunk
+  shm_vols[vol]->map_dirty_flag++;                   // mark map dirty
+  if (blknum && shm_vols[vol]->track_changes) Mark_changes(vol, blknum);
   return;                                               // and exit
 }
 
@@ -543,21 +543,21 @@ void Copy_data(gbd *fptr, int fidx)			// copy records
   u_char ucc;                                           // uncommon char count
   short cs;                                             // new chunk size
 
-  isdata = ((blk[level]->mem->type > 64) && (level));   // block type
-  sfidx = (u_short *) fptr->mem;                        // point at it
-  fiidx = (int *) fptr->mem;                            // point at it
+  isdata = ((SHM_GET(blk[level]->mem_ref)->type > 64) && (level));   // block type
+  sfidx = (u_short *) SHM_GET(fptr->mem_ref);                        // point at it
+  fiidx = (int *) SHM_GET(fptr->mem_ref);                            // point at it
 
   keybuf[0] = 0;                                        // clear this
 #ifdef MV1_CCC
-  Build_KeyBuf(blk[level]->mem->last_idx, 		// update keybuf[]
+  Build_KeyBuf(SHM_GET(blk[level]->mem_ref)->last_idx, 		// update keybuf[]
 	       &keybuf[0], KEY_COPY);
 #else
-  Build_KeyBuf(blk[level]->mem->last_idx,
+  Build_KeyBuf(SHM_GET(blk[level]->mem_ref)->last_idx,
 	       &keybuf[0], KEY_COPY);
   sav_fk = 0;						// full key to save
 #endif
 
-  for (i = LOW_INDEX; i <= fptr->mem->last_idx; i++)    // for each Index
+  for (i = LOW_INDEX; i <= SHM_GET(fptr->mem_ref)->last_idx; i++)    // for each Index
   { c = (cstring *) &fiidx[sfidx[i]];                   // point at chunk
 #ifdef MV1_CCC
     bcopy(&c->buf[2], &fk[c->buf[0] + 1], c->buf[1]);   // copy key
@@ -609,17 +609,17 @@ void Copy_data(gbd *fptr, int fidx)			// copy records
     cs = ((cs + 3) >> 2) << 2;				// round it up
 
     if (cs >=
-        ((blk[level]->mem->last_free*2 + 1 - blk[level]->mem->last_idx)*2))
+        ((SHM_GET(blk[level]->mem_ref)->last_free*2 + 1 - SHM_GET(blk[level]->mem_ref)->last_idx)*2))
     { if (fidx == -1)
       { goto Lreturn;
       }
       mv1_panic("Copy_data: about to overflow block");
     }
 
-    blk[level]->mem->last_free -= (cs / 4);             // reset free
-    idx[++blk[level]->mem->last_idx]
-      = blk[level]->mem->last_free + 1;                 // point at next chunk
-    chunk = (cstring *) &iidx[blk[level]->mem->last_free + 1];
+    SHM_GET(blk[level]->mem_ref)->last_free -= (cs / 4);             // reset free
+    idx[++SHM_GET(blk[level]->mem_ref)->last_idx]
+      = SHM_GET(blk[level]->mem_ref)->last_free + 1;                 // point at next chunk
+    chunk = (cstring *) &iidx[SHM_GET(blk[level]->mem_ref)->last_free + 1];
     chunk->len = cs;                                    // set the size
     chunk->buf[0] = ccc;                                // ccc
     chunk->buf[1] = ucc;                                // ucc
@@ -708,7 +708,7 @@ short Compress1()
   if (s < 0)                                            // any other error
   { return s;                                           // return it
   }
-  if (!blk[level]->mem->right_ptr)                      // if no more blocks
+  if (!SHM_GET(blk[level]->mem_ref)->right_ptr)                      // if no more blocks
   { if ((level == 2) && (!db_var.slen))                 // and blk 1 on level 2
     { level = 0;                                        // look at the GD
       gtmp[1] = 128;                                    // start string key
@@ -728,12 +728,12 @@ short Compress1()
       Allign_record();                                  // if not alligned
       *( (u_int *) record) = blk[2]->block;             // new top level blk
       if (RESERVED(blk[level]))                         // if it needs queing
-      { blk[level]->dirty = blk[level];                 // terminate list
+      { SHM_SET(blk[level]->dirty_ref, blk[level]);                 // terminate list
 	TXSET(blk[level]);
         Queit();                                       	// and queue it
       }
       // Now, we totally release the block at level 1 for this global
-      blk[1]->mem->type = 65;                           // pretend it's data
+      SHM_GET(blk[1]->mem_ref)->type = 65;                           // pretend it's data
       blk[1]->last_accessed = MTIME(0) + 86400;         // clear last access
       REFD_MARK(blk[1]);
       Garbit(blk[1]->block);                            // que for freeing
@@ -746,13 +746,13 @@ short Compress1()
     return 0;                                           // just exit
   }
   blk[level + 1] = blk[level];                          // save that
-  s = Get_block(blk[level]->mem->right_ptr);
+  s = Get_block(SHM_GET(blk[level]->mem_ref)->right_ptr);
   if (s < 0)                                            // if error
   { Release_GBDs(0);
     return s;                                           // just exit
   }
-  i = ((blk[level+1]->mem->last_free*2 + 1 - blk[level+1]->mem->last_idx)*2)
-    + ((blk[level]->mem->last_free*2 + 1 - blk[level]->mem->last_idx)*2);
+  i = ((SHM_GET(blk[level+1]->mem_ref)->last_free*2 + 1 - SHM_GET(blk[level+1]->mem_ref)->last_idx)*2)
+    + ((SHM_GET(blk[level]->mem_ref)->last_free*2 + 1 - SHM_GET(blk[level]->mem_ref)->last_idx)*2);
   if (i < systab->ZMinSpace /*1024*/)           // if REALLY not enough space
   { level++;
     Release_GBDs(0);
@@ -762,34 +762,34 @@ short Compress1()
   level++;                                              // point at left blk
   Tidy_block();                                         // ensure it's tidy
   Copy_data(blk[level - 1], -1);                        // combine them
-  if (blk[level]->dirty == (gbd *) 1)                   // if not queued
-  { blk[level]->dirty = (gbd *) 2;                      // mark for queuing
+  if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)                   // if not queued
+  { SHM_SET(blk[level]->dirty_ref, (gbd *) 2);                      // mark for queuing
   }
   level--;                                              // point at rl
   Tidy_block();                                         // ensure it's tidy
-  if (blk[level]->mem->last_idx < LOW_INDEX)            // if it's empty
-  { blk[level]->mem->type = 65;                         // pretend it's data
+  if (SHM_GET(blk[level]->mem_ref)->last_idx < LOW_INDEX)            // if it's empty
+  { SHM_GET(blk[level]->mem_ref)->type = 65;                         // pretend it's data
     blk[level]->last_accessed = MTIME(0) + 86400;       // clear last access
     REFD_MARK(blk[level]);
-    blk[level + 1]->mem->right_ptr = blk[level]->mem->right_ptr; // copy RL
+    SHM_GET(blk[level + 1]->mem_ref)->right_ptr = SHM_GET(blk[level]->mem_ref)->right_ptr; // copy RL
     Garbit(blk[level]->block);                          // que for freeing
     blk[level] = NULL;                                  // ignore
     ClearLastBlk();                                     // zot last_blk[]
 
-    if (blk[level + 1]->mem->right_ptr)                 // if we have a RL
-    { s = Get_block(blk[level + 1]->mem->right_ptr);    // get it
+    if (SHM_GET(blk[level + 1]->mem_ref)->right_ptr)                 // if we have a RL
+    { s = Get_block(SHM_GET(blk[level + 1]->mem_ref)->right_ptr);    // get it
     }                                                   // and hope it worked
 
   }
   else
-  { if (blk[level]->dirty == (gbd *) 1)                 // if not queued
-    { blk[level]->dirty = (gbd *) 2;                    // mark to que
+  { if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)                 // if not queued
+    { SHM_SET(blk[level]->dirty_ref, (gbd *) 2);                    // mark to que
       s = Add_rekey(blk[level]->block, level);          // que to re-key later
     }
   }
 
   if (blk[level] != NULL)                               // if more to go
-  { if (blk[level]->dirty == (gbd *) 2)                 // if some left
+  { if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 2)                 // if some left
     { chunk = (cstring *) &iidx[idx[LOW_INDEX]];        // point at the first
       bcopy(&chunk->buf[1], &partab.jobtab->last_ref.slen,
           chunk->buf[1]+1);                             // save the real key
@@ -804,19 +804,19 @@ short Compress1()
   for (i = level - 1; i >= 0; i--)                      // scan ptr blks
   { if (blk[i] != NULL)
     {
-      if (blk[i]->dirty == (gbd *) 2)                   // if changed
+      if (SHM_GET(blk[i]->dirty_ref) == (gbd *) 2)                   // if changed
       { if (blk[level] == NULL)                         // list empty
-        { blk[i]->dirty = blk[i];                       // point at self
+        { SHM_SET(blk[i]->dirty_ref, blk[i]);                       // point at self
 	  TXSET(blk[i]);
         }
         else
-        { blk[i]->dirty = blk[level];                   // else point at prev
+        { SHM_SET(blk[i]->dirty_ref, blk[level]);                   // else point at prev
 	  TXSET(blk[i]);
         }
         blk[level] = blk[i];                            // remember this one
       }
-      else if (blk[i]->dirty == (gbd *) 1)              // if reserved
-      { blk[i]->dirty = NULL;                           // clear it
+      else if (SHM_GET(blk[i]->dirty_ref) == (gbd *) 1)              // if reserved
+      { SHM_SET(blk[i]->dirty_ref, NULL);                           // clear it
       }
     } 
   }
@@ -842,11 +842,11 @@ int attach_jrn(int vol, int *jnl_fds, u_char *jnl_seq)
 
   ASSERT(0 <= vol);                                     // valid vol[] index
   ASSERT(vol < MAX_VOL);
-  ASSERT(0 == systab->vol[vol]->local_name[0]);		// not remote VOL
-  ASSERT(NULL != systab->vol[vol]->vollab);             // mounted
+  ASSERT(0 == shm_vols[vol]->local_name[0]);		// not remote VOL
+  ASSERT(NULL != SHM_GET(shm_vols[vol]->vollab_ref));             // mounted
 
   if (jnl_fds[vol] && 					// already open ?
-      (jnl_seq[vol] == systab->vol[vol]->jnl_seq))      //   AND same seq ?
+      (jnl_seq[vol] == shm_vols[vol]->jnl_seq))      //   AND same seq ?
     return jnl_fds[vol];                                //   return file desc.
 
   if (jnl_fds[vol])					// jrn file changed
@@ -855,18 +855,18 @@ int attach_jrn(int vol, int *jnl_fds, u_char *jnl_seq)
     jnl_seq[vol] = 0;					//   AND jrn file seq
   }
 
-  if ((systab->vol[vol]->vollab->journal_available) &&
-      (systab->vol[vol]->vollab->journal_requested) &&
-         (systab->vol[vol]->vollab->journal_file[0]))
+  if ((SHM_GET(shm_vols[vol]->vollab_ref)->journal_available) &&
+      (SHM_GET(shm_vols[vol]->vollab_ref)->journal_requested) &&
+         (SHM_GET(shm_vols[vol]->vollab_ref)->journal_file[0]))
   { struct stat   sb;				        // File attributes
     int jfd;					        // file descriptor
     u_char tmp[sizeof(u_int) + sizeof(off_t)];
 
-    j = stat(systab->vol[vol]->vollab->journal_file, &sb ); // check for file
+    j = stat(SHM_GET(shm_vols[vol]->vollab_ref)->journal_file, &sb ); // check for file
     if (j < 0)		                                // if that's junk
     { return -(errno+ERRMLAST+ERRZLAST);
     }
-    jfd = OpenFile(systab->vol[vol]->vollab->journal_file, O_RDWR);
+    jfd = OpenFile(SHM_GET(shm_vols[vol]->vollab_ref)->journal_file, O_RDWR);
     if (jfd < 0)				        // on fail
     { return (-errno+ERRMLAST+ERRZLAST);
     }
@@ -878,7 +878,7 @@ int attach_jrn(int vol, int *jnl_fds, u_char *jnl_seq)
     { return -(EINVAL+ERRMLAST+ERRZLAST);
     }
     jnl_fds[vol] = jfd;					// save jrn fd
-    jnl_seq[vol] = systab->vol[vol]->jnl_seq;		//   AND jrn seq
+    jnl_seq[vol] = shm_vols[vol]->jnl_seq;		//   AND jrn seq
   }
   return jnl_fds[vol];
 }
@@ -895,23 +895,23 @@ int AttachJournal(int vol)
 
   if (vol + 1 > MAX_VOL) return -(ERRZ72+ERRMLAST);     // must be in range
                                                         // chek still there
-  if ((NULL == systab->vol[vol]->vollab) ||             // volume gone
-      (systab->vol[vol]->vollab->journal_file[0] == 0)) // or no jrn file
+  if ((NULL == SHM_GET(shm_vols[vol]->vollab_ref)) ||             // volume gone
+      (SHM_GET(shm_vols[vol]->vollab_ref)->journal_file[0] == 0)) // or no jrn file
   { j = close( partab.jnl_fds[vol] );                   // close the file
     partab.jnl_fds[vol] = 0;                            // flag not there
     partab.jnl_seq[vol] = 0;                            // clear jrn seq
     return -(ERRZ72+ERRMLAST);                          // exit complaining
   }
   if ((partab.jnl_fds[vol]) &&                          // open ?
-      (partab.jnl_seq[vol] != systab->vol[vol]->jnl_seq))//  AND changed ?
+      (partab.jnl_seq[vol] != shm_vols[vol]->jnl_seq))//  AND changed ?
   { j = close( partab.jnl_fds[vol] );                   // close the file
     partab.jnl_fds[vol] = 0;                            // flag not there
     partab.jnl_seq[vol] = 0;                            // clear jrn seq
   }
   if (partab.jnl_fds[vol] == 0)                         // if not open
-  { if (systab->vol[vol]->vollab &&                     // mounted
-       (systab->vol[vol]->vollab->journal_requested) && // journal req.
-       (systab->vol[vol]->vollab->journal_file[0]))
+  { if (SHM_GET(shm_vols[vol]->vollab_ref) &&                     // mounted
+       (SHM_GET(shm_vols[vol]->vollab_ref)->journal_requested) && // journal req.
+       (SHM_GET(shm_vols[vol]->vollab_ref)->journal_file[0]))
     { j = attach_jrn(vol, &partab.jnl_fds[0], &partab.jnl_seq[0]);
       if (j < 0) return j;				// return error
     } 
@@ -943,39 +943,39 @@ short FlushJournal(int vol, int jfd, int dosync)
     if (jfd < 0) return jfd;                            // failed ? return error
   }
 
-  currsize = systab->vol[vol]->jrnbufsize;
+  currsize = shm_vols[vol]->jrnbufsize;
   ASSERT(0 <= currsize);
-  ASSERT(currsize <= systab->vol[vol]->jrnbufcap);
+  ASSERT(currsize <= shm_vols[vol]->jrnbufcap);
   if (currsize)
-  { jptr = lseek(jfd, systab->vol[vol]->jrn_next,       // address to locn
+  { jptr = lseek(jfd, shm_vols[vol]->jrn_next,       // address to locn
                  SEEK_SET);
-    if (jptr != systab->vol[vol]->jrn_next)             // if failed
+    if (jptr != shm_vols[vol]->jrn_next)             // if failed
     { ggg = 1; goto fail;
     }
-    j = write(jfd, systab->vol[vol]->jrnbuf, currsize);
+    j = write(jfd, SHM_GET(shm_vols[vol]->jrnbuf_ref), currsize);
     if (j != currsize)                                  // flush buffer
     { ggg = 2; goto fail;
     }
-    systab->vol[vol]->jrn_next += currsize;             // update next
+    shm_vols[vol]->jrn_next += currsize;             // update next
     jptr = lseek(jfd, sizeof(u_int), SEEK_SET);
     if (jptr != sizeof(u_int))
     { ggg = 3; goto fail;
     }
-    j = write(jfd, &systab->vol[vol]->jrn_next,
+    j = write(jfd, &shm_vols[vol]->jrn_next,
             sizeof(off_t));                             // write next
     if (j < 0)
     { ggg = 4; goto fail;
     }
   }
-  systab->vol[vol]->jrnbufsize = 0;                     // clear buffer
+  shm_vols[vol]->jrnbufsize = 0;                     // clear buffer
   if (dosync)                                           // if requested
     SyncFD(jfd);                                        //   do a sync.
   return 0;
 
 fail:
   // fprintf(stderr,"FlushJournal: ggg = %d\n",ggg);
-  systab->vol[vol]->jrnbufsize = 0;                     // clear buffer
-  systab->vol[vol]->vollab->journal_available = 0;      // turn it off
+  shm_vols[vol]->jrnbufsize = 0;                     // clear buffer
+  SHM_GET(shm_vols[vol]->vollab_ref)->journal_available = 0;      // turn it off
   close(partab.jnl_fds[vol]);                           // close the file
   partab.jnl_fds[vol] = 0;                              // clear fd
   partab.jnl_seq[vol] = 0;                              // clear seq
@@ -999,7 +999,7 @@ void ClearJournal(int jfd, int vol)                     // clear journal
   { FlushJournal(vol, jfd, 1);                        
   }
 
-  fd = open(systab->vol[vol]->vollab->journal_file,
+  fd = open(SHM_GET(shm_vols[vol]->vollab_ref)->journal_file,
         O_TRUNC | O_RDWR | O_CREAT, 0770);              // open it
   if (fd > 0)                                           // if OK
   { (*(u_int *) tmp) = (MUMPS_MAGIC - 1);
@@ -1013,7 +1013,7 @@ void ClearJournal(int jfd, int vol)                     // clear journal
     (void)write(fd, &jj, MIN_JRNREC_SIZE);              // write the create rec
     (void)fchmod(fd, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP); // make grp wrt
     (void)close(fd);                                    // and close it
-    systab->vol[vol]->jrn_next = (off_t) sizeof(tmp) +
+    shm_vols[vol]->jrn_next = (off_t) sizeof(tmp) +
                                         MIN_JRNREC_SIZE;// where it's upto
   }
   return;                                               // done
@@ -1033,22 +1033,22 @@ void OpenJournal(int vol, int printlog)
   off_t jptr;
   jrnrec jj;
 
-  systab->vol[vol]->vollab->journal_available = 0;      // assume fail
-  i = stat(systab->vol[vol]->vollab->journal_file, &sb );// check for file
+  SHM_GET(shm_vols[vol]->vollab_ref)->journal_available = 0;      // assume fail
+  i = stat(SHM_GET(shm_vols[vol]->vollab_ref)->journal_file, &sb );// check for file
   if ((i < 0) && (errno != ENOENT))                     // if that's junk
   { if (printlog)
       fprintf(stderr, "Failed to access journal file %s\n",
-        systab->vol[vol]->vollab->journal_file);
+        SHM_GET(shm_vols[vol]->vollab_ref)->journal_file);
   }
   else                                                  // do something
   { if (i < 0)                                          // if doesn't exist
     { ClearJournal(0, vol);                             // create it
     }                                                   // end create code
-    jfd = OpenFile(systab->vol[vol]->vollab->journal_file, O_RDWR);
+    jfd = OpenFile(SHM_GET(shm_vols[vol]->vollab_ref)->journal_file, O_RDWR);
     if (jfd < 0)                                        // on fail
     { if (printlog)
         fprintf(stderr, "Failed to open journal file %s\nerrno = %d\n",
-                  systab->vol[vol]->vollab->journal_file, errno);
+                  SHM_GET(shm_vols[vol]->vollab_ref)->journal_file, errno);
     }
     else                                                // if open OK
     { u_char tmp[sizeof(u_int) + sizeof(off_t)];
@@ -1059,23 +1059,23 @@ void OpenJournal(int vol, int printlog)
       if ((i != sizeof(u_int)) || (*(u_int *) tmp != (MUMPS_MAGIC - 1)))
       { if (printlog)
           fprintf(stderr, "Failed to open journal file %s\nWRONG MAGIC\n",
-                    systab->vol[vol]->vollab->journal_file);
+                    SHM_GET(shm_vols[vol]->vollab_ref)->journal_file);
         close(jfd);
       }
       else
-      { i = read(jfd, &systab->vol[vol]->jrn_next, sizeof(off_t));
+      { i = read(jfd, &shm_vols[vol]->jrn_next, sizeof(off_t));
         if (i != sizeof(off_t))
         { if (printlog)
             fprintf(stderr, "Failed to use journal file %s\nRead failed - %d\n",
-                        systab->vol[vol]->vollab->journal_file, errno);
+                        SHM_GET(shm_vols[vol]->vollab_ref)->journal_file, errno);
           close(jfd);
         }
         else
-        { jptr = lseek(jfd, systab->vol[vol]->jrn_next, SEEK_SET);
-          if (jptr != systab->vol[vol]->jrn_next)
+        { jptr = lseek(jfd, shm_vols[vol]->jrn_next, SEEK_SET);
+          if (jptr != shm_vols[vol]->jrn_next)
           { if (printlog)
               fprintf(stderr, "Failed journal file %s\nlseek failed - %d\n",
-            systab->vol[vol]->vollab->journal_file, errno);
+            SHM_GET(shm_vols[vol]->vollab_ref)->journal_file, errno);
             close(jfd);
           }
           else
@@ -1084,14 +1084,14 @@ void OpenJournal(int vol, int printlog)
             jj.uci = 0;
             jj.size = MIN_JRNREC_SIZE;
             i = write(jfd, &jj, MIN_JRNREC_SIZE);       // write the create rec.
-            systab->vol[vol]->jrn_next += MIN_JRNREC_SIZE;// adjust pointer
+            shm_vols[vol]->jrn_next += MIN_JRNREC_SIZE;// adjust pointer
             lseek(jfd, sizeof(u_int), SEEK_SET);
-            i = write(jfd, &systab->vol[vol]->jrn_next, sizeof(off_t));
+            i = write(jfd, &shm_vols[vol]->jrn_next, sizeof(off_t));
             i = close(jfd);                             // and close it
-            systab->vol[vol]->vollab->journal_available = 1;
+            SHM_GET(shm_vols[vol]->vollab_ref)->journal_available = 1;
             if (printlog)                               // say it worked
               fprintf(stderr, "Journaling started to %s.\n",
-                        systab->vol[vol]->vollab->journal_file); 
+                        SHM_GET(shm_vols[vol]->vollab_ref)->journal_file);
           }
         }
       }
@@ -1120,7 +1120,7 @@ void DoJournal(jrnrec *jj, cstring *data)              	// Write journal
   if ((JRN_SET == jj->action) || (JRN_KILL == jj->action))
   { zjuDATA_len = partab.jobtab->zjuDATA_len;
   }
-  currsize = systab->vol[volnum - 1]->jrnbufsize;       // get current size
+  currsize = shm_vols[volnum - 1]->jrnbufsize;       // get current size
   jj->time = MTIME(0);                                  // store the time
   jj->size = sizeof(u_short) + 2 * sizeof(u_char) + sizeof(time_t) + sizeof(var_u) + sizeof(u_char) + jj->slen;
   if ((jj->action != JRN_SET) && (jj->action != JRN_KILL)) // not SET of KILL
@@ -1138,39 +1138,39 @@ void DoJournal(jrnrec *jj, cstring *data)              	// Write journal
   { jj_alignment = (4 - (jj->size & 3));                // round it
   }
   if (currsize + jj->size + jj_alignment >              // does not fit
-                            systab->vol[volnum - 1]->jrnbufcap)
+                            shm_vols[volnum - 1]->jrnbufcap)
   { s = FlushJournal(volnum - 1, 0,                     // flush buffer
-                            systab->vol[volnum - 1]->syncjrn); 
+                            shm_vols[volnum - 1]->syncjrn);
     if (s < 0)
       goto fail;
-    currsize = systab->vol[volnum - 1]->jrnbufsize;     // init currsize again
+    currsize = shm_vols[volnum - 1]->jrnbufsize;     // init currsize again
   }
-  bcopy(jj, systab->vol[volnum - 1]->jrnbuf + currsize, i); // copy buffer
+  bcopy(jj, SHM_GET(shm_vols[volnum - 1]->jrnbuf_ref) + currsize, i); // copy buffer
   currsize += i;
   if (jj->action == JRN_SET)                            // copy data
   { i = sizeof(short) + data->len;
-    bcopy(data, systab->vol[volnum - 1]->jrnbuf + currsize, i);
+    bcopy(data, SHM_GET(shm_vols[volnum - 1]->jrnbuf_ref) + currsize, i);
     currsize += i;
   }
   if (zjuDATA_len)
   { i = sizeof(u_char) + zjuDATA_len;
-    p = systab->vol[volnum - 1]->jrnbuf + currsize;
+    p = SHM_GET(shm_vols[volnum - 1]->jrnbuf_ref) + currsize;
     *p++ = zjuDATA_len;
     bcopy(partab.jobtab->zjuDATA, p, zjuDATA_len);
     currsize += i;
   }
   if (jj_alignment)                                     // alignment?
-  { p = systab->vol[volnum - 1]->jrnbuf + currsize;
+  { p = SHM_GET(shm_vols[volnum - 1]->jrnbuf_ref) + currsize;
     for (i = 0; i < jj_alignment; i++) *p++ = 0;        // fill w/ zeros
     currsize += jj_alignment;
   }
-  systab->vol[volnum - 1]->jrnbufsize = currsize;       // update systab
-  systab->vol[volnum - 1]->lastdojrn  = MTIME(0);       // save time
+  shm_vols[volnum - 1]->jrnbufsize = currsize;       // update systab
+  shm_vols[volnum - 1]->lastdojrn  = MTIME(0);       // save time
   return;
 
 fail:
-  systab->vol[volnum - 1]->jrnbufsize = 0;              // clear buffer
-  systab->vol[volnum - 1]->vollab->journal_available = 0; // turn it off
+  shm_vols[volnum - 1]->jrnbufsize = 0;              // clear buffer
+  SHM_GET(shm_vols[volnum - 1]->vollab_ref)->journal_available = 0; // turn it off
   close(partab.jnl_fds[volnum - 1]);                    // close the file
   partab.jnl_fds[volnum - 1] = 0;                       // clear fd
   partab.jnl_seq[volnum - 1] = 0;                       // clear seq
@@ -1225,7 +1225,7 @@ start:
   if (pass & 3)
     SchedYield();
   else
-  { ATOMIC_INCREMENT(systab->vol[volnum -1]->stats.dqstall);// count dirtQ stall
+  { ATOMIC_INCREMENT(shm_vols[volnum -1]->stats.dqstall);// count dirtQ stall
     MSleep(DQ_SLEEP);
   }
   pass++;
@@ -1241,11 +1241,11 @@ void Ensure_GarbQ(void)
   while (1)
   { Ensure_GBDs(0);                                     // get GBDs, has no lock
 #ifdef MV1_CKIT
-    qfree = NUM_GARB - ck_ring_size(&systab->vol[volnum-1]->garbQ);
+    qfree = NUM_GARB - ck_ring_size(&shm_vols[volnum-1]->garbQ);
                                                         // calc. free space
 #else
-    wpos = systab->vol[volnum - 1]->garbQw;
-    rpos = systab->vol[volnum - 1]->garbQr;
+    wpos = shm_vols[volnum - 1]->garbQw;
+    rpos = shm_vols[volnum - 1]->garbQr;
     if (rpos <= wpos) qlen = wpos - rpos;
     else
       qlen = NUM_GARB + wpos - rpos;
@@ -1256,7 +1256,7 @@ void Ensure_GarbQ(void)
     if (qfree >= NUM_GARB/2)                            // more than half space
       return;                                           //   empty? done
 
-    systab->vol[volnum - 1]->stats.gqstall++;           // count garbQ stall
+    shm_vols[volnum - 1]->stats.gqstall++;           // count garbQ stall
     SemOp( SEM_GLOBAL, -curr_lock);			// release current lock
     Sleep(1);
   }
@@ -1267,18 +1267,18 @@ short Check_BlockNo(int vol, u_int blkno, int checks,
                         char *where, const char *file, int lno, int dopanic)
 {
   char msg[256];
-  u_char *bitmap = (u_char *) systab->vol[vol]->map;
+  u_char *bitmap = (u_char *) SHM_GET(shm_vols[vol]->map_ref);
   int failed, oorange, unallocd;
   char blkmsg[256];;
   int i;
 
   ASSERT(0 <= vol);                                     // valid vol[] index
   ASSERT(vol < MAX_VOL);
-  ASSERT(NULL != systab->vol[vol]->vollab);             // mounted
+  ASSERT(NULL != SHM_GET(shm_vols[vol]->vollab_ref));             // mounted
 
   oorange = unallocd = failed = 0;
 
-  oorange = (blkno == 0 || blkno > systab->vol[vol]->vollab->max_block);
+  oorange = (blkno == 0 || blkno > SHM_GET(shm_vols[vol]->vollab_ref)->max_block);
   if (!oorange && (checks & CBN_ALLOCATED))                           // unallocated ?
     unallocd = (0 == (bitmap[blkno >> 3] & (1 << (blkno & 7))));
 
@@ -1291,9 +1291,9 @@ short Check_BlockNo(int vol, u_int blkno, int checks,
   { snprintf(blkmsg, sizeof(blkmsg),"%s block (%d:%u) at level %d in file %s!! (writing = %d, TX=#%08llX)",
                                 oorange? "out-of-range" : "unallocated",
                                 vol, blkno, level,
-                                systab->vol[vol]->file_name,
+                                shm_vols[vol]->file_name,
                                 writing,
-                                0xFFFFFFFF & systab->vol[vol]->vollab->txid);
+                                0xFFFFFFFF & SHM_GET(shm_vols[vol]->vollab_ref)->txid);
     if (file)
       snprintf(msg, sizeof(msg), "%s(%s:%d): %s", where, file, lno, blkmsg);
     else
@@ -1311,12 +1311,12 @@ int DirtyQ_Len(void)
 { int qlen = 0;
 
 #ifdef MV1_CKIT
-  qlen = ck_ring_size(&systab->vol[0]->dirtyQ);
+  qlen = ck_ring_size(&shm_vols[0]->dirtyQ);
 #else
   int qpos, wpos, rpos;
 
-  wpos = systab->vol[0]->dirtyQw;
-  rpos = systab->vol[0]->dirtyQr;
+  wpos = shm_vols[0]->dirtyQw;
+  rpos = shm_vols[0]->dirtyQr;
   if (rpos <= wpos)
     qlen = wpos - rpos;
   else
@@ -1336,17 +1336,17 @@ u_int DB_GetDirty(int vol)
 
   ASSERT(0 <= vol);                                     // valid vol[] index
   ASSERT(vol < MAX_VOL);
-  curr_vol = systab->vol[vol];
-  ASSERT(NULL != curr_vol->vollab);                     // mounted
+  curr_vol = shm_vols[vol];
+  ASSERT(NULL != SHM_GET(curr_vol->vollab_ref));                     // mounted
   if (curr_vol->local_name[0])                          // remote VOL?
     return 0;
 
   num_gbd = curr_vol->num_gbd;
   cnt = 0;
   for (i = 0; i < num_gbd; i++)
-  { ptr = &curr_vol->gbd_head[i];
+  { ptr = &SHM_GET(curr_vol->gbd_head_ref)[i];
     if (ptr->block &&                                   // has a block
-        (ptr->dirty ||                                  //   AND dirty
+        (SHM_GET(ptr->dirty_ref) ||                                  //   AND dirty
         (ptr->last_accessed <= 0)))                     //    OR zotted
       cnt++;
   }
@@ -1357,10 +1357,10 @@ u_int DB_GetDirty(int vol)
 // Called with the volume write lock, before touching any tree pointers.
 // Return with the lock held, also on error.
 short DB_WriteGuard(void)
-{ vol_def *v = systab->vol[volnum - 1];
+{ vol_def *v = shm_vols[volnum - 1];
   ASSERT(curr_lock == WRITE);
   for (;;)
-  { if (!v->vollab) return -(ERRZ90 + ERRMLAST);
+  { if (!SHM_GET(v->vollab_ref)) return -(ERRZ90 + ERRMLAST);
     if (v->flags & VOL_PROTECT) return -(ERRZ92 + ERRMLAST);
     if (v->flags & VOL_RDONLY) return -(ERRZ93 + ERRMLAST);
     if (!v->writelock) return 0;
@@ -1421,10 +1421,10 @@ static int bkp_destination_ok(const char *path)
   if (lstat(path, &st) < 0) return errno == ENOENT;
   if (!S_ISREG(st.st_mode)) { errno = EINVAL; return 0; }
   for (i = 0; i < MAX_VOL; i++)
-  { vol_def *v = systab->vol[i];
-    if (v->vollab && !v->local_name[0] &&
+  { vol_def *v = shm_vols[i];
+    if (SHM_GET(v->vollab_ref) && !v->local_name[0] &&
         (bkp_same_file(&st, v->file_name) ||
-         bkp_same_file(&st, v->vollab->journal_file)))
+         bkp_same_file(&st, SHM_GET(v->vollab_ref)->journal_file)))
     { errno = EBUSY; return 0; }
   }
   key = ftok(path, MUMPS_SYSTEM);
@@ -1465,22 +1465,22 @@ static int bkp_read_block(vol_def *v, int src, u_int block, u_char *buf,
                           int force)
 { gbd *ptr;
   u_char mask = 1U << (block % 8);
-  int changed = !!(v->chgmap[block / 8] & mask);
+  int changed = !!(SHM_GET(v->chgmap_ref)[block / 8] & mask);
   if (changed)
-  { v->chgmap[block / 8] &= ~mask;
+  { SHM_GET(v->chgmap_ref)[block / 8] &= ~mask;
     v->blkchanged--;
   }
-  if (!(((u_char *)v->map)[block / 8] & mask)) return 0;
-  for (ptr = v->gbd_hash[GBD_BUCKET(block)]; ptr; ptr = ptr->next)
+  if (!(((u_char *)SHM_GET(v->map_ref))[block / 8] & mask)) return 0;
+  for (ptr = SHM_GET(v->gbd_hash_ref[GBD_BUCKET(block)]); ptr; ptr = SHM_GET(ptr->next_ref))
     if (ptr->block == block && GBD_ACCESSED(ptr) > 0) break;
   if (ptr)
-  { memcpy(buf, ptr->mem, v->vollab->block_size);
-    if (ptr->dirty) changed = 1;
+  { memcpy(buf, SHM_GET(ptr->mem_ref), SHM_GET(v->vollab_ref)->block_size);
+    if (SHM_GET(ptr->dirty_ref)) changed = 1;
   }
-  else if (lseek(src, bkp_offset(v->vollab, block), SEEK_SET) < 0 ||
-           DB_ReadFull(src, buf, v->vollab->block_size) < 0) return -1;
-  if (force || changed) ((DB_Block *)buf)->bkprevno = v->vollab->bkprevno;
-  return force || changed || ((DB_Block *)buf)->bkprevno == v->vollab->bkprevno;
+  else if (lseek(src, bkp_offset(SHM_GET(v->vollab_ref), block), SEEK_SET) < 0 ||
+           DB_ReadFull(src, buf, SHM_GET(v->vollab_ref)->block_size) < 0) return -1;
+  if (force || changed) ((DB_Block *)buf)->bkprevno = SHM_GET(v->vollab_ref)->bkprevno;
+  return force || changed || ((DB_Block *)buf)->bkprevno == SHM_GET(v->vollab_ref)->bkprevno;
 }
 
 static int bkp_record(int fd, int j, u_int block, const u_char *buf, int size)
@@ -1493,7 +1493,7 @@ static int bkp_record(int fd, int j, u_int block, const u_char *buf, int size)
 // finishes. Never cut the allocation map in the middle of that operation.
 static int bkp_garbage_pending(void)
 { int i, pending;
-  vol_def *v = systab->vol[0];
+  vol_def *v = shm_vols[0];
   // Caller holds SEM_WD as part of the atomic lock group.
 #ifdef MV1_CKIT
   pending = ck_ring_size(&v->garbQ) != 0;
@@ -1535,26 +1535,26 @@ short DB_Backup(const char *path, u_int volmask, int typ)
   if (!buf) { s = bkp_error(); goto done; }
 
   for (j = 0; j < n; j++)
-  { vol_def *v = systab->vol[vols[j]];
+  { vol_def *v = shm_vols[vols[j]];
     volnum = vols[j] + 1;
-    if (!v->vollab) { s = -(ERRZ90 + ERRMLAST); goto done; }
+    if (!SHM_GET(v->vollab_ref)) { s = -(ERRZ90 + ERRMLAST); goto done; }
     if (v->local_name[0]) { s = -(ERRZ91 + ERRMLAST); goto done; }
     while (SemOp(SEM_GLOBAL, WRITE));
-    if (!v->vollab || v->dismount_flag || v->bkprunning || v->upto ||
-        v->track_changes || systab->start_user == -1 || !bkp_valid_label(v->vollab))
+    if (!SHM_GET(v->vollab_ref) || v->dismount_flag || v->bkprunning || v->upto ||
+        v->track_changes || systab->start_user == -1 || !bkp_valid_label(SHM_GET(v->vollab_ref)))
     { SemOp(SEM_GLOBAL, -curr_lock); goto done; }
-    for (k = 0; k < systab->maxjob + systab->vol[0]->num_of_net_daemons; k++)
-      if (systab->jobtab[k].view[vols[j]]) break;
-    if (k != systab->maxjob + systab->vol[0]->num_of_net_daemons)
+    for (k = 0; k < systab->maxjob + shm_vols[0]->num_of_net_daemons; k++)
+      if (SHM_GET(shm_jobs[k].view_ref[vols[j]])) break;
+    if (k != systab->maxjob + shm_vols[0]->num_of_net_daemons)
     { SemOp(SEM_GLOBAL, -curr_lock); goto done; }
-    mapsize = v->vollab->header_bytes - SIZEOF_LABEL_BLOCK;
-    labels[j] = malloc(v->vollab->header_bytes);
+    mapsize = SHM_GET(v->vollab_ref)->header_bytes - SIZEOF_LABEL_BLOCK;
+    labels[j] = malloc(SHM_GET(v->vollab_ref)->header_bytes);
     pending[j] = malloc(mapsize);
     if (!labels[j] || !pending[j])
     { s = bkp_error(); SemOp(SEM_GLOBAL, -curr_lock); goto done; }
-    memcpy(labels[j], v->vollab, v->vollab->header_bytes);
-    memcpy(pending[j], v->map, mapsize);
-    memset(v->chgmap, 0, mapsize);
+    memcpy(labels[j], SHM_GET(v->vollab_ref), SHM_GET(v->vollab_ref)->header_bytes);
+    memcpy(pending[j], SHM_GET(v->map_ref), mapsize);
+    memset(SHM_GET(v->chgmap_ref), 0, mapsize);
     v->blkchanged = 0;
     v->track_changes = 1;
     v->bkprunning = getpid();
@@ -1572,7 +1572,7 @@ short DB_Backup(const char *path, u_int volmask, int typ)
   for (;;)
   { pass++;
     for (j = 0; j < n; j++)
-    { vol_def *v = systab->vol[vols[j]];
+    { vol_def *v = shm_vols[vols[j]];
       label_block *l = labels[j];
       volnum = vols[j] + 1;
       for (block = 1; block <= l->max_block; block++)
@@ -1598,11 +1598,11 @@ short DB_Backup(const char *path, u_int volmask, int typ)
     { int garbage = bkp_garbage_pending();
       SemOp(SEM_WD, -WRITE);
       for (j = 0; j < n; j++)
-      { vol_def *v = systab->vol[vols[j]];
+      { vol_def *v = shm_vols[vols[j]];
         if (v->upto || v->dismount_flag) goto done;
-        if (v->blkchanged > BKP_TAIL_BYTES / v->vollab->block_size)
+        if (v->blkchanged > BKP_TAIL_BYTES / SHM_GET(v->vollab_ref)->block_size)
           tail = BKP_TAIL_BYTES + 1;
-        else tail += (size_t)v->blkchanged * v->vollab->block_size;
+        else tail += (size_t)v->blkchanged * SHM_GET(v->vollab_ref)->block_size;
       }
       if (partab.jobtab->attention) { s = -(ERRZ51 + ERRMLAST); goto done; }
       if (tail <= BKP_TAIL_BYTES && !garbage) break;
@@ -1615,12 +1615,12 @@ short DB_Backup(const char *path, u_int volmask, int typ)
     // change maps, so no writer has to wait on a lock held by another volume.
     tail = 0;
     for (j = 0; j < n; j++)
-    { vol_def *v = systab->vol[vols[j]];
+    { vol_def *v = shm_vols[vols[j]];
       volnum = vols[j] + 1;
       while (SemOp(SEM_GLOBAL, WRITE));
-      mapsize = v->vollab->header_bytes - SIZEOF_LABEL_BLOCK;
-      memcpy(pending[j], v->chgmap, mapsize);
-      memset(v->chgmap, 0, mapsize);
+      mapsize = SHM_GET(v->vollab_ref)->header_bytes - SIZEOF_LABEL_BLOCK;
+      memcpy(pending[j], SHM_GET(v->chgmap_ref), mapsize);
+      memset(SHM_GET(v->chgmap_ref), 0, mapsize);
       tail += v->blkchanged;
       v->blkchanged = 0;
       SemOp(SEM_GLOBAL, -curr_lock);
@@ -1633,16 +1633,16 @@ short DB_Backup(const char *path, u_int volmask, int typ)
   // records for any blocks freed or reused during the scan.
   h.time = time(NULL);
   for (j = 0; j < n; j++)
-  { vol_def *v = systab->vol[vols[j]];
+  { vol_def *v = shm_vols[vols[j]];
     volnum = vols[j] + 1;
-    for (block = 1; block <= v->vollab->max_block && v->blkchanged; block++)
-    { if (!v->chgmap[block / 8]) { block |= 7; continue; }
-      if (!(v->chgmap[block / 8] & (1U << (block % 8)))) continue;
+    for (block = 1; block <= SHM_GET(v->vollab_ref)->max_block && v->blkchanged; block++)
+    { if (!SHM_GET(v->chgmap_ref)[block / 8]) { block |= 7; continue; }
+      if (!(SHM_GET(v->chgmap_ref)[block / 8] & (1U << (block % 8)))) continue;
       k = bkp_read_block(v, src[j], block, buf, 1);
-      if (k < 0 || (k && bkp_record(fd, j, block, buf, v->vollab->block_size) < 0))
+      if (k < 0 || (k && bkp_record(fd, j, block, buf, SHM_GET(v->vollab_ref)->block_size) < 0))
       { s = bkp_error(); goto done; }
     }
-    memcpy(labels[j], v->vollab, v->vollab->header_bytes);
+    memcpy(labels[j], SHM_GET(v->vollab_ref), SHM_GET(v->vollab_ref)->header_bytes);
   }
   if (DB_WriteFull(fd, &rec, sizeof(rec)) < 0 ||
       lseek(fd, 0, SEEK_SET) < 0 || DB_WriteFull(fd, &h, sizeof(h)) < 0)
@@ -1665,14 +1665,14 @@ done:
     SemOp(SEM_SYS, systab->maxjob);
   }
   for (j = 0; j < owned; j++)
-  { vol_def *v = systab->vol[vols[j]];
+  { vol_def *v = shm_vols[vols[j]];
     volnum = vols[j] + 1;
     if (!locked) while (SemOp(SEM_GLOBAL, WRITE));
     if (!s && typ != BKP_CUMULATIVE)
-    { v->vollab->bkprevno++;
+    { SHM_GET(v->vollab_ref)->bkprevno++;
       v->map_dirty_flag |= VOLLAB_DIRTY;
     }
-    if (!s && v->vollab->journal_available)
+    if (!s && SHM_GET(v->vollab_ref)->journal_available)
     { int jfd = attach_jrn(vols[j], partab.jnl_fds, partab.jnl_seq);
       if (jfd > 0)
       { jrnrec jj;
@@ -1686,7 +1686,7 @@ done:
     }
     v->track_changes = 0;
     v->bkprunning = 0;
-    memset(v->chgmap, 0, v->vollab->header_bytes - SIZEOF_LABEL_BLOCK);
+    memset(SHM_GET(v->chgmap_ref), 0, SHM_GET(v->vollab_ref)->header_bytes - SIZEOF_LABEL_BLOCK);
     v->blkchanged = 0;
     if (!locked) SemOp(SEM_GLOBAL, -curr_lock);
   }
@@ -1840,26 +1840,26 @@ void TX_Set(gbd *ptr)
 { u_int64 txid;
 
   ASSERT((0 < volnum) && (volnum < MAX_VOL + 1));
-  ASSERT(NULL != systab->vol[volnum - 1]->vollab);
-  ASSERT(0 == systab->vol[volnum - 1]->local_name[0]);
+  ASSERT(NULL != SHM_GET(shm_vols[volnum - 1]->vollab_ref));
+  ASSERT(0 == shm_vols[volnum - 1]->local_name[0]);
   ASSERT(WRITE == curr_lock);
 
   MEM_BARRIER;
-  txid = systab->vol[volnum - 1]->vollab->txid;
-  ptr->mem->blkver_lo = (0x0FFFFFFFFUL & txid);
-  ptr->mem->blkver_hi = (0x0FFFFFFFFUL & (txid >> 32));
+  txid = SHM_GET(shm_vols[volnum - 1]->vollab_ref)->txid;
+  SHM_GET(ptr->mem_ref)->blkver_lo = (0x0FFFFFFFFUL & txid);
+  SHM_GET(ptr->mem_ref)->blkver_hi = (0x0FFFFFFFFUL & (txid >> 32));
 }
 
 
 void TX_Next(void)
 { 
   ASSERT((0 < volnum) && (volnum < MAX_VOL + 1));
-  ASSERT(NULL != systab->vol[volnum - 1]->vollab);
-  ASSERT(0 == systab->vol[volnum - 1]->local_name[0]);
+  ASSERT(NULL != SHM_GET(shm_vols[volnum - 1]->vollab_ref));
+  ASSERT(0 == shm_vols[volnum - 1]->local_name[0]);
   ASSERT(WRITE == curr_lock);
 
-  systab->vol[volnum - 1]->vollab->txid++;
-  systab->vol[volnum - 1]->map_dirty_flag |= VOLLAB_DIRTY;
+  SHM_GET(shm_vols[volnum - 1]->vollab_ref)->txid++;
+  shm_vols[volnum - 1]->map_dirty_flag |= VOLLAB_DIRTY;
   MEM_BARRIER;
 }
 
@@ -1880,10 +1880,10 @@ int SyncFD(int fd)
 void ClearLastBlk(void)
 { int netjobs;          // #jobs + #net daemons
 
-  netjobs = systab->maxjob + systab->vol[0]->num_of_net_daemons;
-  bzero(&systab->vol[volnum - 1]->last_blk_used[0],   // zot all
+  netjobs = systab->maxjob + shm_vols[0]->num_of_net_daemons;
+  bzero(&SHM_GET(shm_vols[volnum - 1]->last_blk_used_ref)[0],   // zot all
                 netjobs * sizeof(u_int));
-  bzero(&systab->vol[volnum - 1]->last_blk_written[0],// zot all
+  bzero(&SHM_GET(shm_vols[volnum - 1]->last_blk_written_ref)[0],// zot all
                 netjobs * sizeof(u_int));
 }
 

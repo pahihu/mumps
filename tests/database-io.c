@@ -32,9 +32,9 @@ int main(void)
 
     /* A corrupt pointer must not index beyond the allocation bitmap. */
     systab = &sys;
-    sys.vol[0] = &vol;
-    vol.vollab = &label;
-    vol.map = &map;
+    shm_vols[0] = &vol;
+    SHM_SET(vol.vollab_ref, &label);
+    SHM_SET(vol.map_ref, &map);
     label.max_block = 7;
     assert(Check_BlockNo(0, 1, CBN_INRANGE | CBN_ALLOCATED,
                          "test", NULL, 0, 0) == 0);

@@ -79,27 +79,27 @@ short DB_UCISet(int volume, int uci, var_u name)	// set uci name
   level = 0;						// clear this
   s = SemOp(SEM_GLOBAL, WRITE);
   if (s < 0) return s;
-  if (systab->vol[volnum-1]->vollab == NULL)		// is it mounted?
+  if (SHM_GET(shm_vols[volnum-1]->vollab_ref) == NULL)		// is it mounted?
   { SemOp( SEM_GLOBAL, -curr_lock);
     return (-ERRM26);					// no - error
   }
   Ensure_GBDs(1);
   s = DB_WriteGuard();
   if (s < 0) { SemOp(SEM_GLOBAL, -curr_lock); return s; }
-  if (!systab->vol[volnum-1]->vollab->uci[uci-1].global)// if no GD
+  if (!SHM_GET(shm_vols[volnum-1]->vollab_ref)->uci[uci-1].global)// if no GD
   { s = New_block();					// get a new block
     if (s < 0)						// if failed
     { SemOp( SEM_GLOBAL, -curr_lock);
       return s;						// error
     }
-    systab->vol[volnum-1]->vollab->uci[uci-1].global
+    SHM_GET(shm_vols[volnum-1]->vollab_ref)->uci[uci-1].global
       = blk[level]->block;				// save block #
-    blk[level]->mem->type = uci + 64;			// block type
-    blk[level]->mem->last_idx = LOW_INDEX;		// one index
-    X_set("$GLOBAL\0", &blk[level]->mem->global, 8);	// the global
-    blk[level]->mem->last_free
-      = (systab->vol[volnum-1]->vollab->block_size >> 2) - 7; // use 6 words
-    idx[LOW_INDEX] = blk[level]->mem->last_free + 1;	// the data
+    SHM_GET(blk[level]->mem_ref)->type = uci + 64;			// block type
+    SHM_GET(blk[level]->mem_ref)->last_idx = LOW_INDEX;		// one index
+    X_set("$GLOBAL\0", &SHM_GET(blk[level]->mem_ref)->global, 8);	// the global
+    SHM_GET(blk[level]->mem_ref)->last_free
+      = (SHM_GET(shm_vols[volnum-1]->vollab_ref)->block_size >> 2) - 7; // use 6 words
+    idx[LOW_INDEX] = SHM_GET(blk[level]->mem_ref)->last_free + 1;	// the data
     chunk = (cstring *) &iidx[idx[LOW_INDEX]];		// point at it
     chunk->len = 24;					// 5 words
     chunk->buf[0] = 0;					// zero ccc
@@ -109,15 +109,15 @@ short DB_UCISet(int volume, int uci, var_u name)	// set uci name
     Allign_record();					// allign it
     *(u_int *) record = blk[level]->block;		// point at self
     *(u_int *) &(record->buf[2]) = 0;			// zero flags
-    blk[level]->dirty = blk[level];			// setup for write
+    SHM_SET(blk[level]->dirty_ref, blk[level]);			// setup for write
     TXSET(blk[level]);
     Queit();						// que for write
   }							// end new block code
-  //systab->vol[vol-1]->vollab->uci[uci-1].name.var_qu
+  //shm_vols[vol-1]->vollab->uci[uci-1].name.var_qu
   //  = name.var_qu;					// set the new name
-  systab->vol[volnum-1]->vollab->uci[uci-1].name.var_xu
+  SHM_GET(shm_vols[volnum-1]->vollab_ref)->uci[uci-1].name.var_xu
     = name.var_xu;
-  systab->vol[volnum-1]->map_dirty_flag |= VOLLAB_DIRTY; // persist UCI name					// set the new name
+  shm_vols[volnum-1]->map_dirty_flag |= VOLLAB_DIRTY; // persist UCI name					// set the new name
   SemOp( SEM_GLOBAL, -curr_lock);
   return 0;						// and exit
 }
@@ -152,13 +152,13 @@ short DB_UCIKill(int volume, int uci)			// kill uci entry
   level = 0;						// clear this
   s = SemOp(SEM_GLOBAL, WRITE);
   if (s < 0) return s;
-  if (systab->vol[volnum-1]->vollab == NULL)		// is it mounted?
+  if (SHM_GET(shm_vols[volnum-1]->vollab_ref) == NULL)		// is it mounted?
   { SemOp( SEM_GLOBAL, -curr_lock);
     return (-ERRM26);					// no - error
   }
   s = DB_WriteGuard();
   if (s < 0) { SemOp(SEM_GLOBAL, -curr_lock); return s; }
-  if (systab->vol[volnum-1]->vollab->
+  if (SHM_GET(shm_vols[volnum-1]->vollab_ref)->
       uci[uci-1].name.var_cu[0] == '\0')		// does uci exits?
   { SemOp( SEM_GLOBAL, -curr_lock);
     return 0;						// no - just return
@@ -166,24 +166,24 @@ short DB_UCIKill(int volume, int uci)			// kill uci entry
   Ensure_GBDs(1);
   s = DB_WriteGuard();
   if (s < 0) { SemOp(SEM_GLOBAL, -curr_lock); return s; }
-  gb = systab->vol[volnum-1]->vollab->uci[uci-1].global;// get global directory
+  gb = SHM_GET(shm_vols[volnum-1]->vollab_ref)->uci[uci-1].global;// get global directory
   s = Get_block(gb);					// get the block
   if (s < 0)
   { SemOp( SEM_GLOBAL, -curr_lock);
     return s;						// error
   }
-  if (blk[level]->dirty == (gbd *) 1)			// if reserved
-  { blk[level]->dirty = NULL;				// clear it
+  if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)			// if reserved
+  { SHM_SET(blk[level]->dirty_ref, NULL);				// clear it
   }
-  if (blk[level]->mem->last_idx > LOW_INDEX)		// if any globals
+  if (SHM_GET(blk[level]->mem_ref)->last_idx > LOW_INDEX)		// if any globals
   { SemOp( SEM_GLOBAL, -curr_lock);
     return -(ERRM29);					// no can do
   }
-  systab->vol[volnum-1]->vollab->uci[uci-1].global = 0;	// clear this
-  //systab->vol[vol-1]->vollab->uci[uci-1].name.var_qu = 0; // and this
-  X_Clear(systab->vol[volnum-1]->vollab->uci[uci-1].name.var_xu); // and this
-  systab->vol[volnum-1]->map_dirty_flag |= VOLLAB_DIRTY;// mark map dirty
-  blk[level]->mem->last_idx = LOW_INDEX - 1;		// say no index
+  SHM_GET(shm_vols[volnum-1]->vollab_ref)->uci[uci-1].global = 0;	// clear this
+  //shm_vols[vol-1]->vollab->uci[uci-1].name.var_qu = 0; // and this
+  X_Clear(SHM_GET(shm_vols[volnum-1]->vollab_ref)->uci[uci-1].name.var_xu); // and this
+  shm_vols[volnum-1]->map_dirty_flag |= VOLLAB_DIRTY;// mark map dirty
+  SHM_GET(blk[level]->mem_ref)->last_idx = LOW_INDEX - 1;		// say no index
   Garbit(gb);						// garbage it
   ClearLastBlk();                                       // zot last_blk[]
   SemOp( SEM_GLOBAL, -curr_lock);
