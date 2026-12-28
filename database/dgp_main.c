@@ -290,7 +290,8 @@ short DGP_ReplSet(mvar *var, cstring *data)
   for (i = 0; i < MAX_REPLICAS; i++)
   { if (0 == systab->replicas[i].connection[0])         // no connection?
       break;                                            //   done
-    if (0 == systab->replicas[i].enabled)               // not enabled?
+    if ((0 == systab->replicas[i].enabled) ||           // not enabled?
+        (systab->replicas[i].optional))                 //   or from journal?
       continue;                                         //   skip
     if (0 == systab->dgp_repl_clients[i])               // no SYSID yet?
     { s = DGP_ReplConnect(i, 1);                        //   connect
@@ -330,7 +331,8 @@ short DGP_ReplKill(mvar *var, int what)
   for (i = 0; i < MAX_REPLICAS; i++)
   { if (0 == systab->replicas[i].connection[0])         // no connection?
       break;                                            //   done
-    if (0 == systab->replicas[i].enabled)               // not enabled?
+    if ((0 == systab->replicas[i].enabled) ||           // not enabled?
+        (systab->replicas[i].optional))                 //   or from journal?
       continue;                                         //   skip
     if (0 == systab->dgp_repl_clients[i])               // no SYSID yet?
     { s = DGP_ReplConnect(i, 1);                        //   connect

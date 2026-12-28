@@ -991,7 +991,8 @@ fail:
 // Note:     Must be called with a write lock
 //
 void ClearJournal(int jfd, int vol)                     // clear journal
-{ jrnrec jj;                                            // to write with
+{ unsigned long long id;                                // unique journal ID
+  jrnrec jj;                                            // to write with
   int fd;                                               // file descriptor
   u_char tmp[sizeof(u_int) + sizeof(off_t)];            // was 12bytes
 
@@ -1004,17 +1005,20 @@ void ClearJournal(int jfd, int vol)                     // clear journal
   if (fd > 0)                                           // if OK
   { (*(u_int *) tmp) = (MUMPS_MAGIC - 1);
     (*(off_t *) &tmp[sizeof(u_int)]) = sizeof(tmp) +    // was 20bytes
-                                        MIN_JRNREC_SIZE;// next free byte
+                                        JRN_CREATE_SIZE;// next free byte
     (void)write(fd, tmp, sizeof(tmp));
     jj.action = JRN_CREATE;
     jj.time = MTIME(0);
     jj.uci = 0;
-    jj.size = MIN_JRNREC_SIZE;
+    jj.size = JRN_CREATE_SIZE;
     (void)write(fd, &jj, MIN_JRNREC_SIZE);              // write the create rec
+    id = ((unsigned long long) MTIME(0) << 32) ^
+         ((unsigned long long) getpid() << 20) ^ (unsigned long long) monotonic_time();
+    (void)write(fd, &id, sizeof(id));
     (void)fchmod(fd, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP); // make grp wrt
     (void)close(fd);                                    // and close it
     shm_vols[vol]->jrn_next = (off_t) sizeof(tmp) +
-                                        MIN_JRNREC_SIZE;// where it's upto
+                                        JRN_CREATE_SIZE;// where it's upto
   }
   return;                                               // done
 }
@@ -1099,6 +1103,58 @@ void OpenJournal(int vol, int printlog)
   }
 }
 
+u_char jrn_kill_what;                            // KILL type, for DoJournal
+
+//-----------------------------------------------------------------------------
+// Function: JournalLink
+// Descript: Append a JRN_NEXT record to the previous journal file, pointing
+//           at the place where the current one continues.
+// Note:     Must be called with a write lock, both files flushed
+//
+void JournalLink(int vol, const char *oldfile)
+{ u_char buf[MIN_JRNREC_SIZE + 2 * sizeof(unsigned long long) +
+             JNL_FILENAME_MAX + 8];
+  jrnrec *jj = (jrnrec *) buf;
+  u_char *p = buf + MIN_JRNREC_SIZE;
+  unsigned long long id = 0;
+  off_t off = shm_vols[vol]->jrn_next;       // continue here
+  off_t end;
+  const char *newfile = SHM_GET(shm_vols[vol]->vollab_ref)->journal_file;
+  int fd, len;
+
+  fd = open(newfile, O_RDONLY);                 // fetch the ID of the new file
+  if (fd < 0) return;
+  if (pread(fd, &id, sizeof(id), sizeof(u_int) + sizeof(off_t) +
+                                        MIN_JRNREC_SIZE) != sizeof(id)) id = 0;
+  close(fd);
+
+  fd = open(oldfile, O_RDWR);
+  if (fd < 0) return;
+#ifdef MV1_JRN_NOCACHE
+  end = lseek(fd, 0, SEEK_END);
+#else
+  if (pread(fd, &end, sizeof(end), sizeof(u_int)) != sizeof(end)) end = -1;
+#endif
+  if (end > 0)
+  { memset(buf, 0, sizeof(buf));
+    len = strlen(newfile) + 1;
+    jj->action = JRN_NEXT;
+    jj->time = MTIME(0);
+    jj->size = MIN_JRNREC_SIZE + sizeof(id) + sizeof(off) + len;
+    bcopy(&id, p, sizeof(id));
+    bcopy(&off, p + sizeof(id), sizeof(off));
+    bcopy(newfile, p + sizeof(id) + sizeof(off), len);
+    len = (jj->size + 3) & ~3;
+    if (pwrite(fd, buf, len, end) == len)
+    { end += len;
+      if (pwrite(fd, &end, sizeof(end), sizeof(u_int)) != sizeof(end))
+        fprintf(stderr, "JournalLink: cannot update %s\r\n", oldfile);
+    }
+  }
+  close(fd);
+}
+
+
 //-----------------------------------------------------------------------------
 // Function: DoJournal
 // Descript: Write a journal record
@@ -1130,8 +1186,11 @@ void DoJournal(jrnrec *jj, cstring *data)              	// Write journal
   if (jj->action == JRN_SET)                            // add data length
   { jj->size += (sizeof(short) + data->len);
   }
-  if (zjuDATA_len)
+  if (zjuDATA_len)                                      // extra user data
   { jj->size += (sizeof(u_char) + zjuDATA_len);
+  }
+  if ((jj->action == JRN_SET) || (jj->action == JRN_KILL))
+  { jj->size += JRN_TRAILER;                            // always comes last
   }
   jj_alignment = 0;                                     // calc. aligment
   if (jj->size & 3)
@@ -1158,6 +1217,15 @@ void DoJournal(jrnrec *jj, cstring *data)              	// Write journal
     *p++ = zjuDATA_len;
     bcopy(partab.jobtab->zjuDATA, p, zjuDATA_len);
     currsize += i;
+  }
+  if ((jj->action == JRN_SET) || (jj->action == JRN_KILL))
+  { u_char *t = (u_char *) SHM_GET(shm_vols[volnum - 1]->jrnbuf_ref) + currsize;
+
+    t[0] = (jj->action == JRN_KILL) ? jrn_kill_what : 0;
+    t[1] = JRN_LOCAL;
+    if (partab.daemon)                  // only cascaded messages go further
+      t[1] = partab.dgpREPL_SYSID ? (u_char) partab.dgpREPL_SYSID : JRN_NOFWD;
+    currsize += JRN_TRAILER;
   }
   if (jj_alignment)                                     // alignment?
   { p = SHM_GET(shm_vols[volnum - 1]->jrnbuf_ref) + currsize;

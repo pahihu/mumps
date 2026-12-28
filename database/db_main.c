@@ -520,6 +520,7 @@ short DB_ReplBegin(short *kind)
   { if (0 == systab->replicas[i].connection[0])
       return 0;
     if (systab->replicas[i].enabled &&          // NB. never back to the sender
+        !systab->replicas[i].optional &&        //   optional ones don't wait
         ((0 == partab.dgpREPL_SYSID) ||
          (systab->dgp_repl_clients[i] != partab.dgpREPL_SYSID)))
       break;

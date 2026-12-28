@@ -55,6 +55,7 @@
 #include "error.h"				// standard errors
 #include "database.h"
 #include "dgp.h"
+#include "dgp_sender.h"
 
 // SSVNs use the same structures as ST_ and DB_ functions
 // Note valid SSVNs are:	$GLOBAL
@@ -467,6 +468,28 @@ short SS_Get(mvar *var, u_char *buf)            // get ssvn data
           }
           if (strncasecmp( (char *) subs[2]->buf, "cascaded\0", 9) == 0)
           { return itocstring(buf, systab->replicas[i].cascaded);
+          }
+          if (strncasecmp( (char *) subs[2]->buf, "type\0", 5) == 0)
+          { strcpy((char *) buf,
+                systab->replicas[i].optional ? "OPTIONAL" : "MANDATORY");
+            return strlen((char *) buf);
+          }
+          if (strncasecmp( (char *) subs[2]->buf, "status\0", 7) == 0)
+          { static const char *st[] = { "OFF", "CONNECTING", "SYNCING",
+                                "CURRENT", "DOWN", "RESYNC", "ERROR" };
+            strcpy((char *) buf, st[systab->replicas[i].status]);
+            return strlen((char *) buf);
+          }
+          if (strncasecmp( (char *) subs[2]->buf, "position\0", 9) == 0)
+          { int v = (nsubs == 4) ? cstringtoi(subs[3]) - 1 : 0;
+            if ((v < 0) || (v >= MAX_VOL)) return (-ERRM38);
+            if (0 == systab->replicas[i].ackpos[v].id)
+            { buf[0] = '\0';
+              return 0;
+            }
+            return sprintf((char *) buf, "%lld,%s",
+                        (long long) systab->replicas[i].ackpos[v].off,
+                        systab->replicas[i].ackpos[v].file);
           }
           if (nsubs == 4)
           { if (strncasecmp( (char *) subs[2]->buf, "trantab\0", 8) == 0)
@@ -1043,6 +1066,10 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
 	       (char *) data->buf);
         SemOp( SEM_SYS, systab->maxjob);
 #ifdef MV1_DGP
+        if (systab->replicas[i].optional)               // may be down: the
+        { systab->replicas[i].gen++;                    //   sender connects
+          return 0;
+        }
         if (partab.dgp_repl[i] >= 0)		// if connected, disconnect
         { s = DGP_ReplDisconnect(i);
         }
@@ -1066,12 +1093,73 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
 
       if ((nsubs == 3) &&
           (strncasecmp( (char *) subs[0]->buf, "replica\0", 8) == 0) &&
+          (strncasecmp( (char *) subs[2]->buf, "type\0", 5) == 0))
+      { i = cstringtoi(subs[1]) - 1;
+        if ((i < 0) || (i >= MAX_REPLICAS)) return (-ERRM60);
+        if (systab->replicas[i].connection[0])          // cannot change after
+          return -(ERRM38);                             // connection set
+        if (0 == strcasecmp((char *) data->buf, "optional"))
+          systab->replicas[i].optional = 1;
+        else if (0 == strcasecmp((char *) data->buf, "mandatory"))
+          systab->replicas[i].optional = 0;
+        else
+          return -(ERRM38);
+        return 0;
+      }
+
+      if ((nsubs == 3) &&                               // where to (re)start
+          (strncasecmp( (char *) subs[0]->buf, "replica\0", 8) == 0) &&
+          (strncasecmp( (char *) subs[2]->buf, "start\0", 6) == 0))
+      { int v, found = 0;
+        repljpos pos;
+        i = cstringtoi(subs[1]) - 1;
+        if ((i < 0) || (i >= MAX_REPLICAS)) return (-ERRM60);
+        if (!systab->replicas[i].optional) return -(ERRM38);
+        for (v = 0; v < MAX_VOL; v++)
+        { if ((NULL == SHM_GET(shm_vols[v]->vollab_ref)) || shm_vols[v]->local_name[0])
+            continue;
+          if (0 == strcasecmp((char *) data->buf, "end"))
+            s = Repl_EndPosition(v, &pos);
+          else if (0 == strcasecmp((char *) data->buf, "backup"))
+            s = Repl_BackupPosition(v, &pos);
+          else
+            return -(ERRM38);
+          if (s < 0) continue;
+          systab->replicas[i].startpos[v] = pos;
+          systab->replicas[i].override[v] = 1;
+          found++;
+        }
+        if (!found) return -(ERRZ72+ERRMLAST);          // no usable journal
+        systab->replicas[i].gen++;
+        return 0;
+      }
+
+      if ((nsubs == 3) &&
+          (strncasecmp( (char *) subs[0]->buf, "replica\0", 8) == 0) &&
 	  (strncasecmp( (char *) subs[2]->buf, "enabled\0", 8) == 0))
       { i = cstringtoi(subs[1]) - 1;		        // get replica#
 	if ((i < 0) || (i >= MAX_REPLICAS)) return (-ERRM60); // out of range
         if (!systab->replicas[i].connection[0])	        // not connected?
           return -(ERRZ89 + ERRMLAST);
         j = systab->replicas[i].enabled;
+        if (systab->replicas[i].optional)
+        { if (!j && cstringtob(data))                   // enabling
+          { int v;                                      // a new replica starts
+            for (v = 0; v < MAX_VOL; v++)               //   from here
+            { repljpos pos;
+              if ((NULL == SHM_GET(shm_vols[v]->vollab_ref)) ||
+                  shm_vols[v]->local_name[0] ||
+                  systab->replicas[i].override[v])
+                continue;
+              Repl_EndPosition(v, &pos);
+              systab->replicas[i].startpos[v] = pos;
+            }
+          }
+          systab->replicas[i].enabled = cstringtob(data) ? 1 : 0;
+          if (j != systab->replicas[i].enabled)
+            systab->replicas[i].gen++;
+          return 0;
+        }
         systab->replicas[i].enabled = cstringtob(data) ? 1 : 0;
         if (j != systab->replicas[i].enabled)           // state changed?
           j ? DGP_ReplEnd(i) : DGP_ReplStart(i);        //   either start OR end
@@ -1278,7 +1366,7 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
           { SemOp(SEM_GLOBAL, -curr_lock); volnum = oldvol; return -ERRM38; }
           SHM_GET(shm_vols[i]->vollab_ref)->journal_requested = cstringtob(data);
           if (!SHM_GET(shm_vols[i]->vollab_ref)->journal_requested)
-            DB_StopJournal(i + 1, 2);
+            DB_StopJournal(i + 1, JRN_GAP);   // updates will be missing
           shm_vols[i]->map_dirty_flag |= VOLLAB_DIRTY;
           SemOp(SEM_GLOBAL, -curr_lock);
           volnum = oldvol;
@@ -1286,6 +1374,8 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
         }
 	if ((strncasecmp( (char *) subs[2]->buf, "journal_file\0", 13) == 0))
 	{ int old_volnum = volnum;
+          char oldfile[JNL_FILENAME_MAX + 1];
+          int was_on;
           if (data->len > JNL_FILENAME_MAX)
 	  { return -ERRM56;			// too long
 	  }
@@ -1294,6 +1384,8 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
             ;
           if (shm_vols[i]->bkprunning || !SHM_GET(shm_vols[i]->vollab_ref))
           { SemOp(SEM_GLOBAL, -curr_lock); volnum = old_volnum; return -ERRM38; }
+          was_on = SHM_GET(shm_vols[i]->vollab_ref)->journal_available;
+          strcpy(oldfile, SHM_GET(shm_vols[i]->vollab_ref)->journal_file);
           DB_StopJournal(i + 1, 2);             // write JRN_STOP
           if (partab.jnl_fds[i])                // close old jrn file
           { close( partab.jnl_fds[i]);
@@ -1307,6 +1399,9 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
             shm_vols[i]->jnl_seq = 1;
           s = 0;
           OpenJournal(i, 0);                    // open new jrn file
+          if (was_on && SHM_GET(shm_vols[i]->vollab_ref)->journal_available &&
+              strcmp(oldfile, SHM_GET(shm_vols[i]->vollab_ref)->journal_file))
+            JournalLink(i, oldfile);            // continued in the new file
           if (SHM_GET(shm_vols[i]->vollab_ref)->journal_available)
           { partab.jnl_fds[i] =                 // open if available
                     open(SHM_GET(shm_vols[i]->vollab_ref)->journal_file, O_RDWR);

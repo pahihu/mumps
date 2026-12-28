@@ -631,11 +631,23 @@ typedef struct __ALIGNED__ TRANTAB              // define trantab
   thentry hash[MAX_TRANTAB_HASH];               // trantab hash
 } trantab;
 
+typedef struct __ALIGNED__ REPLJPOS            // place in a journal
+{ unsigned long long id;                        // journal ID
+  off_t off;                                    // offset
+  char file[VOL_FILENAME_MAX];                  // journal file
+} repljpos;
+
 typedef struct __ALIGNED__ REPLTAB
 { char connection[VOL_FILENAME_MAX];		// connection URL in nanomsg fmt
   int  cascaded;			        // cascaded?
   int  enabled;                                 // enabled?
   trantab tt;                                   // replica TRANTAB
+  int  optional;                                // replicate from the journal
+  int  gen;                                     // bumped on settings change
+  int  status;                                  // REPL_xxx
+  int  override[MAX_VOL];                       // use startpos, not replica's
+  repljpos startpos[MAX_VOL];                   // where to start a new replica
+  repljpos ackpos[MAX_VOL];                     // what the replica stored
 } repltab;
 
 typedef struct __ALIGNED__ SYSTAB              // system tables
@@ -686,6 +698,9 @@ typedef struct __ALIGNED__ SYSTAB              // system tables
   RWLOCK_T glorw[MAX_VOL];
 #endif
   VOLATILE u_int delaywt;                       // delay WRITEs
+  long long repl_epoch;                         // identifies this run
+  int crashed;                                  // not dismounted properly
+                                                // (vol->upto gets cleared)
   repltab replicas[MAX_REPLICAS];		// database replicas
   char bkpfile[VOL_FILENAME_MAX];		// backup file name
   u_int bkpvolmask;				// backup VOL mask 

@@ -60,7 +60,8 @@
 #ifdef MV1_DGP
 #include <nanomsg/nn.h>					// nanomsg lib
 #include <nanomsg/reqrep.h>				// REQREP
-#include "dgp.h"					// DGP protos
+#include "dgp.h"
+#include "dgp_sender.h"					// DGP protos
 #endif
 
 #if !defined(min)
@@ -604,7 +605,8 @@ void do_netdaemon(void)
       restart_phase = 0;
     }
 
-    if ((req.header.code > DGP_ZDAL) && (DGP_MNTV != req.header.code))
+    if ((req.header.code > DGP_ZDAL) && (DGP_MNTV != req.header.code) &&
+        (DGP_RPOS != req.header.code) && (DGP_RAPPLY != req.header.code))
     { old = req.data.buf[req.data.len];			// patch GLB name
       req.data.buf[req.data.len] = '\0';
       // fprintf(stderr,"got GLB=[%s] (len=%d)\n", (char *) &req.data.buf[0], req.data.len);
@@ -676,6 +678,14 @@ void do_netdaemon(void)
 	s = DB_Get(varptr, &rep.data.buf[0]);
 	if (s < 0) goto Error;
 	DGP_MkValue(&rep, s, &rep.data.buf[0]);
+        break;
+      case DGP_RPOS:                                    // optional replica
+        s = DGP_ReplPosition(&req, &rep);
+        if (s < 0) goto Error;
+        break;
+      case DGP_RAPPLY:
+        s = DGP_ReplApply(&req, &rep);
+        if (s < 0) goto Error;
         break;
       case DGP_SETV:
         ptr1 = (cstring *) (&req.data.buf[req.data.len]);

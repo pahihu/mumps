@@ -52,7 +52,8 @@
 #include "mumps.h"                      // standard includes
 #include "proto.h"                      // standard includes
 #include "database.h"                   // database includes
-#include "dgp.h"			// DGP stuff
+#include "dgp.h"
+#include "dgp_sender.h"			// DGP stuff
 
 #if defined(linux) || defined(__CYGWIN__)
 union semun {
@@ -461,6 +462,7 @@ int INIT_Start( char *file,                     // database
   if (SHM_GET(shm_vols[0]->vollab_ref)->clean == 0)	// if not a clean dismount
   { fprintf(stderr, "WARNING: Volume was not dismounted properly!\n");
     shm_vols[0]->upto = 1;			// mark for cleaning
+    systab->crashed = 1;                        // remember, for journal
   }
   else
   { SHM_GET(shm_vols[0]->vollab_ref)->clean = 0;		// mark as mounted, was 1
@@ -510,9 +512,24 @@ int INIT_Start( char *file,                     // database
     OpenJournal(0, 1);
     if (SHM_GET(shm_vols[0]->vollab_ref)->journal_available)// available ?
       shm_vols[0]->jnl_seq = 1;		//   start jnl sequence
+    if ((systab->crashed) &&                    // unclean shutdown: records
+        (SHM_GET(shm_vols[0]->vollab_ref)->journal_available)) // may have been lost
+    { jrnrec jj;
+      jj.action = JRN_GAP;
+      jj.time = MTIME(0);
+      jj.uci = 0;
+      DoJournal(&jj, NULL);
+      FlushJournal(0, 0, 1);
+    }
     SemOp( SEM_GLOBAL, -WRITE);			// unlock global
   }						// end journal stuff
   
+#ifdef MV1_DGP
+  systab->repl_epoch = ((long long) time(0) << 20) ^ (monotonic_time() & 0xFFFFF);
+  if (jobs > 1)                                 // for OPTIONAL replicas
+    ReplSender_Start();
+#endif
+
   SemOp( SEM_WD, -WRITE);			// release WD lock
 
   gptr = SHM_GET(shm_vols[0]->gbd_head_ref); 		// get start of gbds

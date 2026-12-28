@@ -801,7 +801,10 @@ void DGP_MsgDump(const char *fn, int dosend, DGPHeader *header, short status, in
         "rSER",
         "PING",
         "RSTA",
-        "REND"
+        "REND",
+        "-36-",
+        "RPOS",
+        "RAPL"
   };
 
   msg = header->code == DGP_MNTV ? "MNTV" : msgs[header->code / 2];

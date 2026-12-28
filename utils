@@ -1400,8 +1400,8 @@ SAVE I '$G(BLK) W "?There is no current block",$C(7),! Q
 ;#define JRN_SYNC        6                               // sync VOL
 ;#define JRN_BACKUP      7                               // backup VOL
 ;
- N NREC,ANS,OD,CTIME,OTIME,HDR,$ET,ACTS,DDATA,ZJU,GLOS
- S $ET="D ^%ET",OTIME="" S ACTS="CREATE,START,STOP,ESTOP,SET,KILL,SYNC,BACKUP"
+ N NREC,ANS,OD,CTIME,OTIME,HDR,$ET,ACTS,DDATA,ZJU,GLOS,RSIZ
+ S $ET="D ^%ET",OTIME="" S ACTS="CREATE,START,STOP,ESTOP,SET,KILL,SYNC,BACKUP,NEXT,GAP"
 ASK R "Enter file: ",FILE,! Q:FILE=""
  R "Enter outfile: ",OFILE,!
  I '$&%FILE(FILE,"EXISTS") W "NO SUCH FILE",! G ASK
@@ -1424,7 +1424,10 @@ ASK R "Enter file: ",FILE,! Q:FILE=""
 ;.Write the first bit
  .I 4+TSIZE=SIZE S OFF=OFF+SIZE W ! Q
 ;.If a "small" one, that's all
- .S:SIZE#4 SIZE=SIZE\4+1*4 S OFF=OFF+SIZE U 1 R DATA#(SIZE-4-TSIZE) U OD
+ .I ACTION'="SET",ACTION'="KILL" S:SIZE#4 SIZE=SIZE\4+1*4 S OFF=OFF+SIZE U 1 R DATA#(SIZE-4-TSIZE) U OD W ! Q
+ .S RSIZ=SIZE S:SIZE#4 SIZE=SIZE\4+1*4 S OFF=OFF+SIZE U 1 R DATA#(SIZE-4-TSIZE) U OD
+ .;SET and KILL end with a kill type and an origin byte: drop those
+ .S DATA=$E(DATA,1,RSIZ-6-TSIZE)
 ;.Get the rest of the record
 ;.I $E(DATA,1,4)=$C(0,0,0,0) S DATA=$E(DATA,5,99999)
 ;.Check for a 64 bit time_t here

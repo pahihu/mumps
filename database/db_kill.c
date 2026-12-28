@@ -106,6 +106,7 @@ short Kill_data_ex(int what)				// remove tree
                                         GL_JOURNAL))    // if journaling
   { jrnrec jj;						// jrn structure
     jj.action = JRN_KILL;				// doing kill
+    jrn_kill_what = (u_char) what;                      // KILL, KVALUE, ...
     jj.uci = db_var.uci;				// copy UCI
     //jj.name.var_qu = db_var.name.var_qu;		// global name
     jj.name.var_xu = db_var.name.var_xu;		// global name

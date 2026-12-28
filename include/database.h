@@ -234,6 +234,17 @@ typedef struct __PACKED__ JRNREC			// journal record
 #define JRN_KILL	5				// Kill global
 #define JRN_SYNC        6                               // sync VOL
 #define JRN_BACKUP	7				// backup VOL
+#define JRN_NEXT        8                               // continued in a file
+#define JRN_GAP         9                               // updates are missing
+
+// SET and KILL records end with two bytes: [kill type][origin]
+#define JRN_TRAILER     2
+#define JRN_LOCAL       0                               // made by a local job
+#define JRN_NOFWD       255                             // don't replicate
+                                                        // else: cascaded from
+
+// JRN_CREATE records carry a unique journal ID after the common part
+#define JRN_CREATE_SIZE (MIN_JRNREC_SIZE + sizeof(unsigned long long))
 
 // Note: The first 4 bytes (u_int) = (MUMPS_MAGIC - 1).
 //	 The next 8 bytes (off_t) in the file point at the next free byte.
@@ -335,6 +346,8 @@ short Set_data(cstring *data, int has_wrlock);          // set a record
 void Allign_record();					// allign record (int)
 void Copy_data(gbd *fptr, int fidx);			// copy records
 void DoJournal(jrnrec *jj, cstring *data); 		// Write journal
+extern u_char jrn_kill_what;                            // trailer of JRN_KILL
+void JournalLink(int vol, const char *oldfile);         // add JRN_NEXT record
 void Free_block(int vol, int blknum);			// free blk in map
 void Mark_changes(int vol, int blknum);
 void Mark_map_dirty(int vol, int blknum);		// mark map dirty
