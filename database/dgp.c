@@ -291,6 +291,32 @@ short DGP_ReplEnd(int i)                                // end replication
 }
 
 
+//------------------------------------------------------------------------------
+// Function: DGP_CloseSockets
+// Descript: Close all DGP sockets of this process before fork(). nanomsg does
+//           not survive fork(): its worker threads are not copied. Closing the
+//           last socket shuts the library down, so parent and child start
+//           afresh, each reconnecting when it next needs to. Nothing is sent,
+//           unlike DGP_ReplDisconnect().
+// Input(s): none
+// Return:   none
+//
+void DGP_CloseSockets(void)
+{ int i;
+
+  for (i = 0; i < MAX_VOL; i++)
+  { if (partab.dgp_sock[i] >= 0)
+      DGP_Disconnect(i);
+  }
+  for (i = 0; i < MAX_REPLICAS; i++)
+  { if (partab.dgp_repl[i] >= 0)
+    { nn_shutdown(partab.dgp_repl[i], partab.dgp_repl_ep[i]);
+      nn_close(partab.dgp_repl[i]);
+      partab.dgp_repl[i] = DGP_REPL_DISCONNECTED;
+    }
+  }
+}
+
 short DGP_ReplConnect(int i, int p_getsysid)
 { int sock;						// NN socket
   int rv;						// return value
@@ -322,7 +348,8 @@ short DGP_ReplConnect(int i, int p_getsysid)
   }
   rv = nn_connect(sock, systab->replicas[i].connection);
   if (rv < 0)
-  { return -(DGP_ErrNo()+ERRMLAST+ERRZLAST);
+  { nn_close(sock);
+    return -(DGP_ErrNo()+ERRMLAST+ERRZLAST);
   }
   // fprintf(stderr,"DGP_ReplConnect: %d @ %s\r\n",sock,systab->replicas[i].connection);
   partab.dgp_repl[i] = sock;

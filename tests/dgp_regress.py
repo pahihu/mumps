@@ -113,6 +113,16 @@ try:
     holder.communicate(timeout=30)
     m('S', 'S ^$SYSTEM("DGP_LOCK_TIMEOUT")=0')
 
+    # JOB and $&%FORK after the parent has connected to a remote volume
+    m('S', 'S ^fk="val"')
+    m('P', 'K A S A(1)="T S ^R=$G(^[""MGR"",""REM""]fk)_""-job"" Q",'
+           'A(2)="F S X=$&%FORK("""") I X<0 S ^R=$G(^[""MGR"",""REM""]fk)_""-fork"" H",'
+           'A(3)=" Q" M ^$R("FK")=A')
+    for how, cmd in (('JOB', 'J T^FK'), ('$&%FORK', 'D F^FK')):
+        check(f'remote volume in a child after {how}, and in the parent',
+              m('P', f'K ^R S X=$G({R}fk) {cmd} H 5 W $G(^R),"/",$G({R}fk)', to=30),
+              'val-' + ('job' if how == 'JOB' else 'fork') + '/val')
+
     def systt(n, entry):
         m('P', f'S ^$SYSTEM("TRANTAB",{n})={q(entry)}')
     systt(1, '^["MGR"]TA=^TQ')
@@ -138,6 +148,14 @@ try:
     time.sleep(1)
     check('first SET of a global is replicated', m('R', 'W $G(^NEW(1))'), 'first')
     check('first SET of a global is journaled', str(b'first' in open(f'{D}/P.jrn', 'rb').read()), 'True')
+
+    # the same with replica connections
+    m('P', 'K A S A(1)="T S ^FKR(1)=""child"" Q" M ^$R("FKREP")=A')
+    check('replicated SET before and after JOB',
+          m('P', 'S ^FKR(0)="parent" J T^FKREP H 5 S ^FKR(2)="after" W "ok"', to=30), 'ok')
+    time.sleep(1)
+    check('  all three reach the replica',
+          m('R', 'W $G(^FKR(0)),"/",$G(^FKR(1)),"/",$G(^FKR(2))'), 'parent/child/after')
 
     # a slow (stopped) replica must not block readers or unreplicated writes
     m('P', 'S ^$G("$GLOBAL","JOURNAL")=0', 'S ^NJ(0)=0', 'S ^$G("$GLOBAL","JOURNAL")=1')

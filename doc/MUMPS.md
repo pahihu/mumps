@@ -343,6 +343,11 @@ While a remote LOCK waits, the server goes on serving other requests. At most
 once. If a job is killed while it holds or waits for a remote LOCK, the LOCK
 may stay until a new job starts in its environment and cleans up.
 
+Each job opens its own DGP connections when it first needs them. `JOB` and
+`$&%FORK` close the connections of the parent job first, then parent and child
+each reconnect when needed. All jobs of a client environment use the network
+daemon whose port is given in the *FILE* parameter of the remote volume.
+
 On normal job termination or client MUMPS environment shutdown the remote 
 LOCKs are removed for the corresponding job or the client system as a whole.
 

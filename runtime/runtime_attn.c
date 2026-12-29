@@ -52,6 +52,9 @@
 #include "opcodes.h"				// the op codes
 #include "compile.h"				// for XECUTE
 #include "seqio.h"				// for sig stuff
+#ifdef MV1_DGP
+#include "dgp.h"                                // for DGP_CloseSockets()
+#endif
 
 extern int failed_tty;				// tty reset flag
 
@@ -167,6 +170,10 @@ int ForkIt(int cft)				// Copy File Table True/False
   ret = RFPROC | RFNOWAIT | RFCFDG;             // default - no copy ft
   if (cft > -1)					// if it is a fork or JOB
     ret = RFPROC | RFNOWAIT | RFFDG;		// copy the file table
+#endif
+
+#ifdef MV1_DGP
+  DGP_CloseSockets();                           // they do not survive fork()
 #endif
 
   if (cft > -1)					// not a write daemon

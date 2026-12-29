@@ -143,6 +143,7 @@ short DGP_ReplPingRecv(int i);
 short DGP_ReplStart(int i);
 short DGP_ReplEnd(int i);
 short DGP_ReplDisconnect(int i);
+void DGP_CloseSockets(void);                            // before fork()
 short DGP_ReplDialog(int i, DGPRequest *req, DGPReply *rep);
 short DGP_ReplDialogSend(int i, DGPRequest *req);
 short DGP_ReplDialogRecv(int i, DGPReply *rep);
