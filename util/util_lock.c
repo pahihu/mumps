@@ -140,6 +140,7 @@ short LCK_StringToLock(int count, const cstring *list, cstring *out)
 { int done, pos, size;				// input positions
   int outpos, outsize;				// output positions
   const cstring *current;			// current cstring entry
+  cstring *entry;				// output entry
   short current_len;				// length of current cstring
   short s;					// status
   mvar var;
@@ -150,13 +151,13 @@ short LCK_StringToLock(int count, const cstring *list, cstring *out)
   while (done < count)
   { current = (const cstring *) &((u_char *)list)[pos];
     current_len = ntohs(current->len);		// cvt to host fmt
-    out = (cstring *) &((u_char *)out)[outpos];
+    entry = (cstring *) &((u_char *)out)[outpos];
     // fprintf(stderr, "LCK_StringToLock: %s\n", &current->buf[0]); fflush(stderr);
     s = UTIL_MvarFromCStr(current, &var);
     if (s < 0) return s;
-    s = UTIL_mvartolock(&var, &out->buf[0]);
+    s = UTIL_mvartolock(&var, &entry->buf[0]);
     if (s < 0) return s;
-    out->len = s;
+    entry->len = s;
     outsize = sizeof(short) + s + sizeof(char); // count null
     if (outsize & 1) outsize++;
     outpos += outsize;
