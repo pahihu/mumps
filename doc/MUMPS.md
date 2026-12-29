@@ -338,6 +338,11 @@ parameter `DGP_LOCK_TIMEOUT` is used on the server system to specify a
 timeout for the LOCK commands. First the locks are established on the local
 system. If they succeed locks are placed on the remote system.
 
+While a remote LOCK waits, the server goes on serving other requests. At most
+1024 LOCK requests can wait on a server at the same time; further ones fail at
+once. If a job is killed while it holds or waits for a remote LOCK, the LOCK
+may stay until a new job starts in its environment and cleans up.
+
 On normal job termination or client MUMPS environment shutdown the remote 
 LOCKs are removed for the corresponding job or the client system as a whole.
 

@@ -139,6 +139,7 @@ DGP or replication fix, and see it fail on the unfixed binary.
 - The network daemon must not sleep on behalf of one request. A remote `LOCK`
   that cannot be granted is parked (`CheckLockWaits()`) and answered later,
   which is why the server uses a raw `NN_REP` socket.
+- When a change alters behaviour, limits or settings, update `doc/MUMPS.md`.
 - Stable's default build has no `MV1_DGP`: check both builds after a change.
 - `Get_data()` returns the data length (>= 0) on success, not 0.
 - `mumps` prints DGP messages on stderr.
