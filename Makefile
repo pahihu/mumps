@@ -22,6 +22,7 @@ endif
 
 
 ifeq ($(OSTYPE),darwin)
+LIBS  = -lm
 LIBS  += -framework CoreServices -framework DirectoryService -framework Security
 EXTRA += -Wno-deprecated-declarations
 
