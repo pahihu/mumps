@@ -136,6 +136,9 @@ DGP or replication fix, and see it fail on the unfixed binary.
   jobs can hang, even at exit.
 - With `MV1_SHSEM` a killed job does not release its
   semaphores; kill -9 during replication leaves `SEM_REPL` locked.
+- The network daemon must not sleep on behalf of one request. A remote `LOCK`
+  that cannot be granted is parked (`CheckLockWaits()`) and answered later,
+  which is why the server uses a raw `NN_REP` socket.
 - Stable's default build has no `MV1_DGP`: check both builds after a change.
 - `Get_data()` returns the data length (>= 0) on success, not 0.
 - `mumps` prints DGP messages on stderr.

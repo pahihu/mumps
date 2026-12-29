@@ -331,6 +331,138 @@ void do_rest(void)
 extern int   curr_sem_init;
 extern pid_t mypid;
 
+#ifdef MV1_DGP
+//------------------------------------------------------------------------------
+// Remote LOCKs which cannot be granted at once are parked here and retried
+// from the main loop, so that waiting never holds up other requests (notably
+// the ULOCK which would end the wait).
+//
+#define MAX_LOCKWAIT     1024
+
+typedef struct __LOCKWAIT__ {
+    void *ctrl;                                         // reply routing header
+    int remjob;                                         // remote JOB no.
+    u_char code;                                        // DGP_LOKV or DGP_ZALL
+    int count;                                          // no. of LOCKs
+    time_t start;                                       // when the wait began
+    cstring *list;                                      // LOCK list
+} lockwait;
+
+static lockwait waits[MAX_LOCKWAIT];                    // in arrival order
+static int nwaits = 0;                                  // no. of entries used
+
+static
+void SendReply(int sock, DGPReply *rep, void *ctrl)
+{ struct nn_iovec iov;
+  struct nn_msghdr hdr;
+  u_short msg_len;
+
+  if (systab->dgpDUMPMSG)
+  { DGP_MsgDump("NetDaemon ", 1, &rep->header, rep->data.len, sock);
+  }
+  msg_len = rep->header.msglen;
+  rep->header.remjob = htonl(rep->header.remjob);       // cvt to network fmt
+  rep->header.msglen = htons(rep->header.msglen);
+  rep->data.len      = htons(rep->data.len);
+
+  iov.iov_base = rep;
+  iov.iov_len  = msg_len;
+  memset(&hdr, 0, sizeof(hdr));
+  hdr.msg_iov        = &iov;
+  hdr.msg_iovlen     = 1;
+  hdr.msg_control    = &ctrl;                           // consumed by nanomsg
+  hdr.msg_controllen = NN_MSG;
+  if (nn_sendmsg(sock, &hdr, 0) < 0)
+  { do_log("nn_sendmsg: %s\n", nn_strerror(nn_errno()));
+    nn_freemsg(ctrl);
+  }
+}
+
+// Bytes used by a converted LOCK list, see LCK_StringToLock()
+static
+size_t LockListSize(int count, cstring *list)
+{ size_t pos = 0;
+  size_t size;
+
+  while (count-- > 0)
+  { size = sizeof(short) + ((cstring *) ((u_char *) list + pos))->len
+                         + sizeof(char);
+    if (size & 1) size++;
+    pos += size;
+  }
+  return pos;
+}
+
+static
+void DropLockWait(int i)
+{ free(waits[i].list);
+  nwaits--;
+  memmove(&waits[i], &waits[i+1], (nwaits - i) * sizeof(lockwait));
+}
+
+// Retry the parked LOCKs; answer those which succeed, fail or time out
+static
+void CheckLockWaits(int sock, int giveup)
+{ DGPReply rep;
+  short s;
+  int i;
+
+  for (i = 0; i < nwaits; )
+  { s = LCK_Add(waits[i].count, waits[i].list, 0, waits[i].remjob);
+    if ((s >= 0) && (0 == partab.jobtab->test) && !giveup &&
+        (waits[i].start + systab->dgpLOCKTO >= MTIME(0)))
+    { i++;                                              // keep waiting
+      continue;
+    }
+    if (s < 0) DGP_MkError(&rep, s);
+    else DGP_MkStatus(&rep, partab.jobtab->test);
+    SendReply(sock, &rep, waits[i].ctrl);
+    DropLockWait(i);
+  }
+}
+
+// A JOB has sent a new request. Returns 1 if it is nanomsg re-sending the
+// LOCK we are already working on, else forgets whatever the JOB waited for.
+static
+int SameLockWait(int remjob, u_char code, int count, cstring *list, void *ctrl)
+{ int i;
+
+  for (i = 0; i < nwaits; i++)
+  { if (waits[i].remjob != remjob) continue;
+    if (list && (waits[i].code == code) && (waits[i].count == count) &&
+        (0 == memcmp(waits[i].list, list, LockListSize(count, list))))
+    { nn_freemsg(waits[i].ctrl);
+      waits[i].ctrl = ctrl;                             // answer the new one
+      return 1;
+    }
+    nn_freemsg(waits[i].ctrl);
+    DropLockWait(i);
+    break;                                              // at most one per JOB
+  }
+  return 0;
+}
+
+// Park a LOCK request; returns 0 when there is no room for it
+static
+int AddLockWait(int remjob, u_char code, int count, cstring *list, void *ctrl)
+{ cstring *copy;
+
+  if (nwaits == MAX_LOCKWAIT) return 0;
+  copy = (cstring *) malloc(LockListSize(count, list));
+  if (NULL == copy) return 0;
+  memcpy(copy, list, LockListSize(count, list));
+  waits[nwaits].ctrl = ctrl;
+  waits[nwaits].remjob = remjob;
+  waits[nwaits].code = code;
+  waits[nwaits].count = count;
+  waits[nwaits].start = MTIME(0);
+  waits[nwaits].list = copy;
+  nwaits++;
+  return 1;
+}
+
+#endif
+
 //-----------------------------------------------------------------------------
 // Function: do_netdaemon
 // Descript: do network daemon type things
@@ -416,7 +548,9 @@ void do_netdaemon(void)
   DGPData *data;
   label_block *remote_label;				// remote VOL label
   int i, j;						// handy ints
-  u_short msg_len;					// message length
+  void *ctrl = NULL;                                    // reply routing header
+  struct nn_iovec iov;                                  // for nn_recvmsg()
+  struct nn_msghdr hdr;
   int client;						// client system ID
   int restart_phase = 1;
   int flags;                                            // $Query() flags
@@ -433,7 +567,7 @@ void do_netdaemon(void)
     infds[i] = 0;
   }
 
-  sock = nn_socket(AF_SP, NN_REP);
+  sock = nn_socket(AF_SP_RAW, NN_REP);                  // replies may be deferred
   if (sock < 0)
   { sprintf(msg, "nn_socket(): %s", nn_strerror(nn_errno()));
     mv1_panic(msg);
@@ -490,9 +624,16 @@ void do_netdaemon(void)
           ASSERT(-1 != fds[j].fd);
           if (0 == fds[j].repl)                         // socket?
           { req.data.len = 0;
-            bytes = nn_recv(sock, &req, sizeof(req), 0);// receive request
+            iov.iov_base = &req;
+            iov.iov_len  = sizeof(req);
+            memset(&hdr, 0, sizeof(hdr));
+            hdr.msg_iov        = &iov;
+            hdr.msg_iovlen     = 1;
+            hdr.msg_control    = &ctrl;                 // where to reply
+            hdr.msg_controllen = NN_MSG;
+            bytes = nn_recvmsg(sock, &hdr, 0);          // receive request
             if (bytes < 0)
-            { do_log("nn_recv(): %s\n", nn_strerror(nn_errno()));
+            { do_log("nn_recvmsg(): %s\n", nn_strerror(nn_errno()));
             }
           }
           else
@@ -512,6 +653,7 @@ void do_netdaemon(void)
     if (shm_vols[0]->dismount_flag)		        // dismounting?
     { t = time(0);					// for ctime()
       do_log("Network Daemon %d shutting down\n", myslot);// log success
+      CheckLockWaits(sock, 1);                          // answer the waiters
       nn_shutdown(sock, epid);
       nn_close(sock);
       SemStats();                                     	// print sem stats
@@ -556,6 +698,7 @@ void do_netdaemon(void)
         }
       }
     }
+    if (nwaits) CheckLockWaits(sock, 0);                // parked LOCKs
     if (bytes < 0)                                      // no message?
     { continue;
     }
@@ -594,6 +737,7 @@ void do_netdaemon(void)
     }
 
     client = DGP_SYSID(remjob);
+    lck_count = 0;
     MEM_BARRIER;
     if (/*(255 != client) &&*/				// not a system msg
         (systab->dgpRESTART))				//   AND restart phase?
@@ -630,6 +774,13 @@ void do_netdaemon(void)
       lck_list = &cstr;
     }
 
+    if (nwaits &&                                       // JOB was waiting?
+        SameLockWait(remjob, req.header.code, lck_count,
+                     ((DGP_LOKV == req.header.code) ||
+                      (DGP_ZALL == req.header.code)) ? lck_list : NULL, ctrl))
+    { continue;
+    }
+
     switch (req.header.code)
     { case DGP_MNTV:
         req.data.buf[req.data.len] = '\0';		// terminate VOL name
@@ -656,8 +807,11 @@ void do_netdaemon(void)
 	remote_label->txid         = htonll(remote_label->txid);
         break;
       case DGP_LOKV: 
-        s = LCK_Old(lck_count, lck_list, systab->dgpLOCKTO, remjob);
+        s = LCK_Old(lck_count, lck_list, 0, remjob);    // try once
         if (s < 0) goto Error;
+        if (lck_count && !partab.jobtab->test && systab->dgpLOCKTO &&
+            AddLockWait(remjob, DGP_LOKV, lck_count, lck_list, ctrl))
+          continue;                                     // answer later
         DGP_MkStatus(&rep, partab.jobtab->test);
         break;
       case DGP_ULOK: 
@@ -665,8 +819,11 @@ void do_netdaemon(void)
         DGP_MkStatus(&rep, 0);
         break;
       case DGP_ZALL: 
-        s = LCK_Add(lck_count, lck_list, systab->dgpLOCKTO, remjob);
+        s = LCK_Add(lck_count, lck_list, 0, remjob);    // try once
         if (s < 0) goto Error;
+        if (!partab.jobtab->test && systab->dgpLOCKTO &&
+            AddLockWait(remjob, DGP_ZALL, lck_count, lck_list, ctrl))
+          continue;                                     // answer later
         DGP_MkStatus(&rep, partab.jobtab->test);
         break;
       case DGP_ZDAL: 
@@ -787,17 +944,7 @@ Send:
     if (DGP_ERR == rep.header.code)
       DGP_MkError(&rep, -(ERRZ82+ERRMLAST));
 
-    if (systab->dgpDUMPMSG)
-    { DGP_MsgDump("NetDaemon ", 1, &rep.header, rep.data.len, sock);
-    }
-    msg_len = rep.header.msglen;
-    rep.header.remjob = htonl(rep.header.remjob);	// cvt to network fmt
-    rep.header.msglen = htons(rep.header.msglen);
-    rep.data.len      = htons(rep.data.len);
-    bytes = nn_send(sock, &rep, msg_len, 0);
-    if (bytes < 0)
-    { do_log("nn_send: %s\n", nn_strerror(nn_errno()));
-    }
+    SendReply(sock, &rep, ctrl);
   }
 #else
   for (;;)

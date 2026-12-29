@@ -72,6 +72,47 @@ try:
         journal(e)
     check('default replica client timeout', m('P', 'W $G(^$S("DGP_REPCLIENT_TIMEOUT"))'), '10')
 
+    # a remote LOCK which has to wait must not hold up the network daemon
+    R = '^["MGR","REM"]'
+    def out(p):
+        return p.communicate(timeout=40)[0].replace('M> ', '').strip()
+    m('S', 'S ^$SYSTEM("DGP_LOCK_TIMEOUT")=20')
+    holder = job('S', 'L +^x H 6')
+    time.sleep(1)
+    waiters = [job('P', f'L +{R}x:30 W $T') for _ in range(2)]
+    time.sleep(1)
+    check('read while a remote LOCK waits', m('P', f'W $D({R}y)', to=3), '0')
+    check('other remote LOCK while one waits', m('P', f'L +{R}z:5 W $T', to=3), '1')
+    check('  still waiting', str(waiters[0].poll() is None), 'True')
+    check('  granted when released', ''.join(out(p) for p in waiters), '11')
+    holder.communicate(timeout=30)
+
+    # a waiter which is killed must not get the lock afterwards
+    holder = job('S', 'L +^x H 6')
+    time.sleep(1)
+    victim = job('P', f'L +{R}x:30 H 60')
+    time.sleep(1)
+    victim.kill()
+    victim.wait()
+    holder.communicate(timeout=30)
+    time.sleep(2)
+    m('P', 'W 1')                            # a new job cleans up after the dead
+    check('killed waiter leaves no lock behind', m('S', 'L +^x:0 W $T'), '1')
+
+    m('S', 'S ^$SYSTEM("DGP_LOCK_TIMEOUT")=2')
+    holder = job('S', 'L +^x H 8')
+    time.sleep(1)
+    t0 = time.time()
+    check('remote LOCK gives up after DGP_LOCK_TIMEOUT', m('P', f'L +{R}x:30 W $T'), '0')
+    check('  after waiting for it', str(1 < time.time() - t0 < 6), 'True')
+    holder.communicate(timeout=30)
+
+    holder = job('P', f'L +({R}a,{R}b,{R}c):5 W $T H 4')
+    time.sleep(2)
+    check('three remote LOCKs at once', ''.join(m('S', f'L +^{n}:0 W $T') for n in 'abcd'), '0001')
+    holder.communicate(timeout=30)
+    m('S', 'S ^$SYSTEM("DGP_LOCK_TIMEOUT")=0')
+
     def systt(n, entry):
         m('P', f'S ^$SYSTEM("TRANTAB",{n})={q(entry)}')
     systt(1, '^["MGR"]TA=^TQ')
