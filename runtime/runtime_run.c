@@ -621,6 +621,8 @@ short run(long savasp, long savssp)		// run compiled code
         LB_Clear();				// clear local buffers
 	partab.jobtab->commands++;		// count a command
 	d = cstringtod((cstring *)astk[--asp]); // get the arg
+	s = DGP_Barrier();			// don't sleep on updates
+	if (s < 0) ERROR(s)
 	if (d < 0.001)				// less than 1ms
 	{ SchedYield();				// give up slice
 	  break;				// done
@@ -839,6 +841,8 @@ short run(long savasp, long savssp)		// run compiled code
 	break;					// and quit
       case CMREADS:				// read star
 	partab.jobtab->commands++;		// count a command
+	s = DGP_Barrier();			// updates before any I/O
+	if (s < 0) ERROR(s)
 	var = (mvar *) astk[--asp];		// get the variable
 	s = SQ_ReadStar(&i, -1);		// read it in
         if (s < 0) ERROR(s)			// complain on error
@@ -857,6 +861,8 @@ short run(long savasp, long savssp)		// run compiled code
 	break;
       case CMREADST:				// read star with timeout
 	partab.jobtab->commands++;		// count a command
+	s = DGP_Barrier();			// updates before any I/O
+	if (s < 0) ERROR(s)
 	j = cstringtoi((cstring *)astk[--asp]); // get timeout
 	var = (mvar *) astk[--asp];		// get the variable
 	if (j < 0)				// check for negative
@@ -879,6 +885,8 @@ short run(long savasp, long savssp)		// run compiled code
 	break;
       case CMREAD:				// read
 	partab.jobtab->commands++;		// count a command
+	s = DGP_Barrier();			// updates before any I/O
+	if (s < 0) ERROR(s)
 	var = (mvar *) astk[--asp];		// get the variable
 	cptr = (cstring *) &sstk[ssp];		// where we will put it
 	s = SQ_Read(cptr->buf, -1, -1);		// read it in
@@ -897,6 +905,8 @@ short run(long savasp, long savssp)		// run compiled code
 	break;
       case CMREADT:				// read with timeout
 	partab.jobtab->commands++;		// count a command
+	s = DGP_Barrier();			// updates before any I/O
+	if (s < 0) ERROR(s)
 	j = cstringtoi((cstring *)astk[--asp]); // get timeout
 	if (j < 0)				// check for negative
 	{ j = 0;				// set to zero
@@ -919,6 +929,8 @@ short run(long savasp, long savssp)		// run compiled code
 	break;
       case CMREADC:				// read with count
 	partab.jobtab->commands++;		// count a command
+	s = DGP_Barrier();			// updates before any I/O
+	if (s < 0) ERROR(s)
 	i = cstringtoi((cstring *)astk[--asp]); // get count
 	var = (mvar *) astk[--asp];		// get the variable
 	cptr = (cstring *) &sstk[ssp];		// where we will put it
@@ -938,6 +950,8 @@ short run(long savasp, long savssp)		// run compiled code
 	break;
       case CMREADCT:				// read with count & timeout
 	partab.jobtab->commands++;		// count a command
+	s = DGP_Barrier();			// updates before any I/O
+	if (s < 0) ERROR(s)
 	j = cstringtoi((cstring *)astk[--asp]); // get timeout
 	i = cstringtoi((cstring *)astk[--asp]); // get count
 	var = (mvar *) astk[--asp];		// get the variable
@@ -959,22 +973,30 @@ short run(long savasp, long savssp)		// run compiled code
 
       case CMWRTST:				// write star
 	partab.jobtab->commands++;		// count a command
+	s = DGP_Barrier();			// updates before any I/O
+	if (s < 0) ERROR(s)
 	i = cstringtoi((cstring *)astk[--asp]);	// get the argument
 	s = SQ_WriteStar((u_char) i);		// do it
         if (s < 0) ERROR(s)			// complain on error
         break;
       case CMWRTNL:                             // write !
 	partab.jobtab->commands++;		// count a command
+	s = DGP_Barrier();			// updates before any I/O
+	if (s < 0) ERROR(s)
         s = SQ_WriteFormat(SQ_LF);              // do it
         if (s < 0) ERROR(s)			// complain on error
         break;
       case CMWRTFF:                             // write #
 	partab.jobtab->commands++;		// count a command
+	s = DGP_Barrier();			// updates before any I/O
+	if (s < 0) ERROR(s)
         s = SQ_WriteFormat(SQ_FF);              // do it
         if (s < 0) ERROR(s)			// complain on error
         break;
       case CMWRTAB:                             // write ?expr
 	partab.jobtab->commands++;		// count a command
+	s = DGP_Barrier();			// updates before any I/O
+	if (s < 0) ERROR(s)
         i = cstringtoi((cstring *)astk[--asp]); // get the value
 	if (i < 1)				// ingore junk
 	{ break;
@@ -984,6 +1006,8 @@ short run(long savasp, long savssp)		// run compiled code
         break;
       case CMWRTEX:                             // write expr
 	partab.jobtab->commands++;		// count a command
+	s = DGP_Barrier();			// updates before any I/O
+	if (s < 0) ERROR(s)
         s = SQ_Write((cstring *)astk[--asp]);   // do it
         if (s < 0) ERROR(s)			// complain on error
         break;
@@ -2612,6 +2636,8 @@ short run(long savasp, long savssp)		// run compiled code
         i++;                                    // trailing zero
         if (i > MAX_STR_LEN)                    // should fit in cstring
           ERROR(-ERRM75);
+	s = DGP_Barrier();			// JOB may rely on them
+	if (s < 0) ERROR(s)
 	i = ForkIt(0);				// fork with no file table
 	if (i > 0) break;			// check for ok (parent)
 	if (i == 0) ERROR(-(ERRMLAST+ERRZLAST+errno)) // die on error
@@ -2942,6 +2968,8 @@ short run(long savasp, long savssp)		// run compiled code
       case CMLCKU:				// un LOCK all
         LB_Clear();
 	partab.jobtab->commands++;		// count a command
+	s = DGP_Barrier();			// updates before release
+	if (s < 0) ERROR(s)
 	LCK_Remove(0);				// doit
 	break;					// and exit
       case CMLCK:				// LOCK #args()

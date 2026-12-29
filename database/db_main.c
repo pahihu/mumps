@@ -585,6 +585,11 @@ short DB_SetEx(mvar *var, cstring *data, int has_wrlock)// set global data
     { ATOMIC_INCREMENT(shm_vols[volnum-1]->stats.dbset); // update stats
       return DGP_Set(volnum - 1, &db_var, data);
     }
+    s = DGP_Barrier();                          // remote updates first
+    if (s < 0)
+    { if (curr_lock) SemOp( SEM_GLOBAL, -curr_lock);
+      return s;
+    }
   }
   i = 4 + db_var.slen + 2 + data->len;			// space reqd
   i = ((i + 3) >> 2) << 2;				// round it up
@@ -826,6 +831,11 @@ short DB_KillEx(mvar *var, int what)                   	// remove sub-tree
       s = DGP_ReplKill(&db_var, what);                  // replicate KILL
     if (s < 0)
     { DB_ReplEnd(held);
+      return s;
+    }
+    s = DGP_Barrier();                          // remote updates first
+    if (s < 0)
+    { if (curr_lock) SemOp( SEM_GLOBAL, -curr_lock);
       return s;
     }
   }

@@ -452,6 +452,9 @@ short Xcall_signal(char *ret_buffer, cstring *pid, cstring *sig)
   if ((j > 31) || (j < 0))			// if out of range
   { return -ERRM99;				// error
   }
+  { short s = DGP_Barrier();			// signalled job may rely on them
+    if (s < 0) return s;
+  }
   i = kill(i, j);				// doit
   if ((!i) || ((!j) && (errno != ESRCH)))	// if ok
   { ret_buffer[0] = '1';			// say ok
@@ -477,6 +480,10 @@ short Xcall_spawn(char *ret_buffer, cstring *cmd, cstring *dummy)
 
   // ret_buffer unused
   ret_buffer[0] = '\0';
+
+  { short s = DGP_Barrier();			// command may rely on updates
+    if (s < 0) return s;
+  }
 
   // Do command
   ret = system ( (char *)cmd->buf );
@@ -1669,6 +1676,8 @@ short Xcall_setenv(char *ret_buffer, cstring *env, cstring *value)
 
 short Xcall_fork(char *ret_buffer, cstring *dum1, cstring *dum2)
 { short s;					// for returns
+  s = DGP_Barrier();				// child may rely on updates
+  if (s < 0) return s;
   s = ForkIt(1);				// do it, copy file table
   return itocstring((u_char *)ret_buffer, s);		// return result
 }

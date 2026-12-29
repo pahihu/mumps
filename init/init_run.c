@@ -129,6 +129,7 @@ int INIT_Run( char *file,                       // database file
 
 start:
   BitSetTrusted(0);                             // new job: strict bit vectors
+  DGP_PipeNewJob();                             // and synchronous SET/KILL
 #if defined(__APPLE__) || defined(__FreeBSD__)
   //srandomdev();					// randomize
   srandom(MUMPS_MAGIC);
@@ -436,6 +437,8 @@ start:
     if (s == -(ERRZ51+ERRMLAST))		// control c
       controlc();				// say
     else if (s < 0) ser(s);
+    s = DGP_Barrier();                          // report pipeline errors
+    if (s < 0) ser(s);                          //   before the prompt
     partab.jobtab->error_frame = 0;		// and that one
     var = (mvar *) &sstk[0];			// space to setup a var
     X_set("$ECODE\0\0", &var->name.var_cu[0], 8);

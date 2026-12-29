@@ -209,6 +209,7 @@ static struct
   {ERRZ93+ERRMLAST,	"Volume is read-only"},
   {ERRZ94+ERRMLAST,	"Block not found in local buffer"},
   {ERRZ95+ERRMLAST, 	"Too many local/argument names (max 255)"},
+  {ERRZ96+ERRMLAST, 	"DGP pipelined update lost"},
   {0,         NULL}
 };                                                      // merrtab[]
 

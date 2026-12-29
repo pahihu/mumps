@@ -660,7 +660,12 @@ void LCK_RemoveVOL(int volume)                  // remove all locks for a volume
 //****************************************************************
 
 short LCK_Old(int count, cstring *list, int to, int job)// old style lock
-{ 
+{ short s;
+
+  if (!job)
+  { s = DGP_Barrier();                          // updates before release
+    if (s < 0) return s;
+  }
   LCK_Remove(job);                             	// remove all locks for job
 
   if (partab.jobtab->trap & (SIG_CC | SIG_QUIT | SIG_TERM | SIG_STOP)) // quit
@@ -1215,6 +1220,10 @@ short LCK_Sub(int count, cstring *list, int job)// lock minus
   u_char remote_vols[MAX_VOL];
   int i;					// handy ints
 
+  if (!job)
+  { s = DGP_Barrier();                          // updates before release
+    if (s < 0) return s;
+  }
   if (!job) job = MV1_PID + 1;			// current job
 
   s = LCK_SubP(count, list, job);		// remove LOCKs

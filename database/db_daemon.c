@@ -333,6 +333,61 @@ extern pid_t mypid;
 
 #ifdef MV1_DGP
 //------------------------------------------------------------------------------
+// Pipelined SET/KILL (see dgp_pipe.c): updates of a stream are applied in
+// sequence, and nothing after the first failed or lost one.
+//
+typedef struct __PIPESTREAM__ {
+    int remjob;                                         // remote JOB no.
+    u_int stream;                                       // its current stream
+    u_int next;                                         // expected sequence
+    u_int errseq;                                       // failed one, or 0
+    short err;                                          // and why
+} pipestream;
+
+static pipestream *streams = NULL;                      // one per remote JOB
+static int nstreams = 0;
+
+static
+pipestream *PipeStream(int remjob, u_int stream)
+{ pipestream *p;
+  int i;
+
+  for (i = 0; (i < nstreams) && (streams[i].remjob != remjob); i++);
+  if (i == nstreams)
+  { p = (pipestream *) realloc(streams, (nstreams + 1) * sizeof(pipestream));
+    if (NULL == p) return NULL;
+    streams = p;
+    nstreams++;
+    streams[i].remjob = remjob;
+    streams[i].stream = ~stream;
+  }
+  p = &streams[i];
+  if (p->stream != stream)                              // a new stream
+  { p->stream = stream;
+    p->next = 1;
+    p->errseq = 0;
+    p->err = 0;
+  }
+  return p;
+}
+
+// Cumulative acknowledgement: stream, last sequence, failed sequence, error
+static
+void PipeReply(DGPReply *rep, const pipestream *p)
+{ u_char buf[3 * sizeof(u_int) + sizeof(short)];
+  u_int ack[3];
+  short err;
+
+  ack[0] = htonl(p->stream);
+  ack[1] = htonl(p->next - 1);
+  ack[2] = htonl(p->errseq);
+  err = htons(p->err);
+  bcopy(ack, buf, sizeof(ack));
+  bcopy(&err, buf + sizeof(ack), sizeof(err));
+  DGP_MkValue(rep, sizeof(buf), buf);
+}
+
+//------------------------------------------------------------------------------
 // Remote LOCKs which cannot be granted at once are parked here and retried
 // from the main loop, so that waiting never holds up other requests (notably
 // the ULOCK which would end the wait).
@@ -549,6 +604,8 @@ void do_netdaemon(void)
   label_block *remote_label;				// remote VOL label
   int i, j;						// handy ints
   void *ctrl = NULL;                                    // reply routing header
+  pipestream *ps;                                       // pipelined request
+  u_int pseq = 0;                                       // and its sequence
   struct nn_iovec iov;                                  // for nn_recvmsg()
   struct nn_msghdr hdr;
   int client;						// client system ID
@@ -703,6 +760,7 @@ void do_netdaemon(void)
     { continue;
     }
 
+    ps = NULL;
     req.header.remjob = ntohl(req.header.remjob);	// cvt to host fmt
     req.header.msglen = ntohs(req.header.msglen);
     req.data.len      = ntohs(req.data.len);
@@ -721,6 +779,34 @@ void do_netdaemon(void)
     partab.dgpREPL_SYSID = (DGP_F_CASD & req.header.msgflag)
                                 ? (0xFF & remjob)
                                 : 0;
+
+    if ((DGP_F_PIPE & req.header.msgflag) && (bytes == req.header.msglen))
+    { u_int tail[2];                                    // stream, sequence
+
+      req.header.msgflag &= ~DGP_F_PIPE;
+      bcopy((u_char *) &req + bytes - sizeof(tail), tail, sizeof(tail));
+      ps = PipeStream(remjob, ntohl(tail[0]));
+      pseq = ntohl(tail[1]);
+      if (NULL == ps) goto Send;                        // no memory: plain ERR
+      if (DGP_SYNC == req.header.code)                  // just asking
+      { // the probe follows the updates on the same connection, so one
+        // which is still missing now has been lost (eg. server restart)
+        if ((pseq >= ps->next) && !ps->errseq)
+        { ps->errseq = ps->next;
+          ps->err = -(ERRZ96+ERRMLAST);
+        }
+        goto Send;
+      }
+      if ((pseq != ps->next) || ps->errseq)             // not to be applied
+      { if ((pseq > ps->next) && !ps->errseq)           // something got lost
+        { ps->errseq = ps->next;
+          ps->err = -(ERRZ96+ERRMLAST);
+        }
+        else if (pseq == ps->next)
+          ps->next++;
+        goto Send;
+      }
+    }
 
     // do_log("REPL_SYSID = $%X\n", partab.dgpREPL_SYSID);
     // do_log("received request %d(len=%d)\n", req.header.code, req.header.msglen);
@@ -941,6 +1027,16 @@ Error:  DGP_MkError(&rep, s);
     }
 
 Send:
+    if (ps)                                             // pipelined?
+    { if ((DGP_SYNC != req.header.code) && (pseq == ps->next) && !ps->errseq)
+      { if (DGP_SER == rep.header.code)                 // it failed
+        { ps->errseq = pseq;
+          ps->err = rep.data.len;
+        }
+        ps->next++;
+      }
+      PipeReply(&rep, ps);
+    }
     if (DGP_ERR == rep.header.code)
       DGP_MkError(&rep, -(ERRZ82+ERRMLAST));
 

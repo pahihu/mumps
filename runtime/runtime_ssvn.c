@@ -245,6 +245,11 @@ short SS_Get(mvar *var, u_char *buf)            // get ssvn data
         { if (MV1_PID != i) return -ERRM38;
           return itocstring(buf, BitTrusted());
         }
+        if (subs[1]->len == 8 &&
+            !strncasecmp((char *)subs[1]->buf, "pipeline", 8))
+        { if (MV1_PID != i) return -ERRM38;
+          return itocstring(buf, DGP_PipeOn());
+        }
         if (strncasecmp( (char *) subs[1]->buf, "$io\0", 4) == 0)
 	  return itocstring(buf, shm_jobs[i].io); // ^$J(n,"$io")
         if (strncasecmp( (char *) subs[1]->buf, "$reference\0", 11) == 0)
@@ -793,6 +798,13 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
           return -ERRM28;
         BitSetTrusted(data->buf[0] == '1');
         return 0;
+      }
+      if (subs[1]->len == 8 &&
+          !strncasecmp((char *)subs[1]->buf, "pipeline", 8))
+      { if (MV1_PID != i) return -ERRM29;
+        if (data->len != 1 || (data->buf[0] != '0' && data->buf[0] != '1'))
+          return -ERRM28;
+        return DGP_PipeSet(data->buf[0] == '1');
       }
       j = cstringtoi(data);			// convert to int
       if ((j < 1) || (j > 64)) j = 65;		// limit size

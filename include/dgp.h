@@ -36,6 +36,8 @@ uint64_t NToHLL(uint64_t netlonglong);
 #define DGP_RSTA        32      /* replication start */
 #define DGP_REND        34      /* replication end   */
 
+#define DGP_SYNC        36      /* pipeline probe */
+
 #define DGP_MNTV	64	/* mount remote VOL */
 
 #define DGP_F_RDAT	128	/* request data for ORDV/QRYV/DATV */
@@ -43,6 +45,7 @@ uint64_t NToHLL(uint64_t netlonglong);
 #define DGP_F_NOUCI      32     /* original var didn't had UCI */
 #define DGP_F_NOVOL      16     /* original var didn't had VOL */
 #define DGP_F_CASD        8     /* cascaded replication */
+#define DGP_F_PIPE        4     /* pipelined SET/KILL, see dgp_pipe.c */
 
 /* NB. vvv--- same encoding as in mumps.h ---vvv */ 
 #define DGP_F_KSUBS	  2	/* KSUBSCRIPTS ^GLB */
@@ -94,6 +97,7 @@ typedef struct ATTR_PACKED DGPREPLY
 #define DGP_HAUSNUMERO  4096
 
 const char *DGP_StrError(int err);
+short DGP_ErrNo(void);
 
 short DGP_GetConnectionURL(const char* uri, char *buf);
 short DGP_GetRemoteVOL(const char *uri, char *buf);
@@ -143,6 +147,8 @@ short DGP_ReplPingRecv(int i);
 short DGP_ReplStart(int i);
 short DGP_ReplEnd(int i);
 short DGP_ReplDisconnect(int i);
+short DGP_PipeUpdate(int vol, DGPRequest *req);
+void DGP_PipeClose(int vol);
 void DGP_CloseSockets(void);                            // before fork()
 short DGP_ReplDialog(int i, DGPRequest *req, DGPReply *rep);
 short DGP_ReplDialogSend(int i, DGPRequest *req);

@@ -43,7 +43,6 @@ int nn_setsockopt(int s, int lvl, int opt, const void *optval, size_t optvallen)
 
 */
 
-static
 short DGP_ErrNo(void)
 { int lasterr;
 
@@ -201,6 +200,7 @@ short DGP_Disconnect(int vol)
 
   ASSERT((0 <= vol) && (vol < MAX_VOL));
 
+  DGP_PipeClose(vol);
   if (-1 == partab.dgp_sock[vol])
     return -(ERRZ89+ERRMLAST);
   rv = nn_shutdown(partab.dgp_sock[vol], partab.dgp_sock_ep[vol]);
@@ -304,8 +304,10 @@ short DGP_ReplEnd(int i)                                // end replication
 void DGP_CloseSockets(void)
 { int i;
 
+  (void) DGP_Barrier();                         // JOB and $&%FORK did this already
   for (i = 0; i < MAX_VOL; i++)
-  { if (partab.dgp_sock[i] >= 0)
+  { DGP_PipeClose(i);
+    if (partab.dgp_sock[i] >= 0)
       DGP_Disconnect(i);
   }
   for (i = 0; i < MAX_REPLICAS; i++)
@@ -679,7 +681,10 @@ ReSend:
 
 
 short DGP_Dialog(int vol, DGPRequest *req, DGPReply *rep)
-{ return DGP_Dialog2(vol, req, rep, 1);
+{ short s = DGP_Barrier();                              // pipelined updates first
+
+  if (s < 0) return s;
+  return DGP_Dialog2(vol, req, rep, 1);
 }
 
 

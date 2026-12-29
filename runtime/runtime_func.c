@@ -2473,6 +2473,9 @@ short Dzincrement2P(cstring *ret, mvar *var, cstring *expr, int reserve)
         return -(ERRM38);
       return DGP_ZIncrement(volnum-1, ret, &db_var, expr);
     }
+    { short b = DGP_Barrier();                  // remote updates first
+      if (b < 0) return b;
+    }
     trans = s;
     if (0 == s)
     { held = DB_ReplBegin(&repl);

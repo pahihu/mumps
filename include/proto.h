@@ -234,6 +234,10 @@ short run(long asp, long ssp);			// run compiled code
 short buildmvar(mvar *var, int nul_ok, int asp); // build an mvar
 short patmat(cstring *str, cstring *pattern);	// pattern match
 short attention();				// process attention
+short DGP_Barrier(void);                                // wait for pipelined updates
+int DGP_PipeOn(void);                                   // pipelining enabled?
+short DGP_PipeSet(int on);                              // enable or disable it
+void DGP_PipeNewJob(void);                              // a new JOB starts
 int ForkIt(int cft);				// Fork (copy file table)
 void SchedYield();				// do a sched_yield()
 void DoInfo();					// for control t

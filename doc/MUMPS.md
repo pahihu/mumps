@@ -348,6 +348,40 @@ Each job opens its own DGP connections when it first needs them. `JOB` and
 each reconnect when needed. All jobs of a client environment use the network
 daemon whose port is given in the *FILE* parameter of the remote volume.
 
+#### Pipelined SET and KILL
+
+A job can send its remote `SET`s and `KILL`s without waiting for each reply,
+which makes bulk updates several times faster:
+
+    SET ^$JOB($JOB,"pipeline")=1
+
+The default is 0, and it is not inherited by `JOB`ed or `$&%FORK`ed jobs.
+Up to 64 updates can be outstanding on a remote volume. The server applies
+them in order and stops at the first one which fails or gets lost: nothing
+after it is applied.
+
+Before the job does something others may react to, it waits until all of its
+updates have been applied:
+
+- `LOCK` release (`LOCK` without `+`, and `LOCK -`),
+- any other request to a remote volume, including reads,
+- `SET`, `KILL` and `$ZINCREMENT` of globals on local volumes,
+- an update of another remote volume,
+- `READ` and `WRITE` commands, and `HANG`,
+- `JOB`, `$&%FORK`, `$&%SPAWN`, `$&%SIGNAL` and SERVER sockets,
+- the end of the job, and of each direct mode line.
+
+**Errors are reported late.** The error of a failed update (e.g. database
+full) is raised at a later update or at one of the points above, not at the
+`SET` which caused it. `,Z96,` (*DGP pipelined update lost*) means that
+updates may not have reached the server, e.g. because it was restarted or the
+connection broke. After an error the job can go on using the volume. An error
+found while the job is ending can only be written to its standard error,
+so end with a `LOCK`, `HANG 0` or a read if it matters.
+
+`dgp_recv_timeout` limits the wait for an acknowledgement. Both the client and
+the server must run a version which knows pipelining.
+
 On normal job termination or client MUMPS environment shutdown the remote 
 LOCKs are removed for the corresponding job or the client system as a whole.
 
@@ -2863,6 +2897,7 @@ K ^$J ;Shutdown the system
 | ROUTINE | Routine environment (uci#) | by cur job |
 | ROUTINE_NAME | Routine name | no |
 | ROUTINE_VOL | Routine environment (volset#) | by cur job |
+| pipeline | Pipelined remote SET/KILL of the current job (0 or 1), see [Remote volume sets](#remote-volume-sets) | yes, own job only |
 | trusted_bitvectors | Current job trusted `$ZBIT` mode (0 or 1) | yes, own job only |
 | ZJU | Journal user extra data | yes |
 

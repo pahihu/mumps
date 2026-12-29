@@ -288,6 +288,12 @@ short CleanJob(int job)				// tidy up a job
     }
   }
   else j = MV1_PID;      			// or get current int job#
+  if (!job)
+  { short s = DGP_Barrier();                    // updates before release
+
+    if (s < 0)                                  // too late to trap it
+      fprintf(stderr, "DGP pipelined update failed: %d\r\n", -s);
+  }
   LCK_Remove(j + 1);				// remove locks
   i = shm_jobs[j].cur_do;			// get current do
 

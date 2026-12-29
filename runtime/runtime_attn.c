@@ -235,6 +235,8 @@ int ForkIt(int cft)				// Copy File Table True/False
   curr_sem_init = 1;
   mypid = getpid();
 
+  DGP_PipeNewJob();                             // pipelining is per JOB
+
   for (i = 0; i < 10000; i++)			// wait for the above to happen
   { if (getpid() == partab.jobtab->pid)		// done yet ?
       break;					// yes - exit

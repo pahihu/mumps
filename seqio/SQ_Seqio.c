@@ -2225,6 +2225,9 @@ int acceptSERVER (int chan, int tout)
 
     // Spawn server client process
 
+    { short b = DGP_Barrier();			// child may rely on updates
+      if (b < 0) return ( b );
+    }
     jobno = ForkIt ( 1 );			// copy the file table
     if ( jobno > 0 )                            // Parent process; child jobno 
     {
