@@ -245,8 +245,8 @@ short SS_Get(mvar *var, u_char *buf)            // get ssvn data
         { if (MV1_PID != i) return -ERRM38;
           return itocstring(buf, BitTrusted());
         }
-        if (subs[1]->len == 8 &&
-            !strncasecmp((char *)subs[1]->buf, "pipeline", 8))
+        if (subs[1]->len == 12 &&
+            !strncasecmp((char *)subs[1]->buf, "dgp_pipeline", 12))
         { if (MV1_PID != i) return -ERRM38;
           return itocstring(buf, DGP_PipeOn());
         }
@@ -799,8 +799,8 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
         BitSetTrusted(data->buf[0] == '1');
         return 0;
       }
-      if (subs[1]->len == 8 &&
-          !strncasecmp((char *)subs[1]->buf, "pipeline", 8))
+      if (subs[1]->len == 12 &&
+          !strncasecmp((char *)subs[1]->buf, "dgp_pipeline", 12))
       { if (MV1_PID != i) return -ERRM29;
         if (data->len != 1 || (data->buf[0] != '0' && data->buf[0] != '1'))
           return -ERRM28;

@@ -353,7 +353,7 @@ daemon whose port is given in the *FILE* parameter of the remote volume.
 A job can send its remote `SET`s and `KILL`s without waiting for each reply,
 which makes bulk updates several times faster:
 
-    SET ^$JOB($JOB,"pipeline")=1
+    SET ^$JOB($JOB,"dgp_pipeline")=1
 
 The default is 0, and it is not inherited by `JOB`ed or `$&%FORK`ed jobs.
 Up to 64 updates can be outstanding on a remote volume. The server applies
@@ -2882,6 +2882,7 @@ K ^$J ;Shutdown the system
 | \$STACK,lev,PLACE | as for \$STACK(level,PLACE) | no |
 | CHARACTER | Always returns "M" | no |
 | COMMANDS | Number of commands executed | no |
+| dgp_pipeline | Pipelined remote SET/KILL of the current job (0 or 1), see [Remote volume sets](#remote-volume-sets) | yes, own job only |
 | GLOBAL | Global environment (uci#) | by cur job |
 | GLOBAL_VOL | Global environment (volset#) | by cur job |
 | GREFS | Number of global references | no |
@@ -2897,7 +2898,6 @@ K ^$J ;Shutdown the system
 | ROUTINE | Routine environment (uci#) | by cur job |
 | ROUTINE_NAME | Routine name | no |
 | ROUTINE_VOL | Routine environment (volset#) | by cur job |
-| pipeline | Pipelined remote SET/KILL of the current job (0 or 1), see [Remote volume sets](#remote-volume-sets) | yes, own job only |
 | trusted_bitvectors | Current job trusted `$ZBIT` mode (0 or 1) | yes, own job only |
 | ZJU | Journal user extra data | yes |
 

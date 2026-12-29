@@ -104,7 +104,7 @@ class Proxy:
                 pass
 
 REM, FUL = '^["MGR","REM"]', '^["MGR","FUL"]'
-ON = 'S ^$JOB($JOB,"pipeline")=1'
+ON = 'S ^$JOB($JOB,"dgp_pipeline")=1'
 ERR = 'S $ET="S ^err=$EC S $EC="""" Q"'
 COUNT = 'S C=0,J="" F  S J=$O(^a(J)) Q:J=""  S C=C+1'
 
@@ -123,8 +123,8 @@ try:
     m('P', f'S ^$SYSTEM("VOL",3,"LOCAL_NAME")="FUL"',
       f'S ^$SYSTEM("VOL",3,"FILE")="tcp://127.0.0.1:{PORT["F"]}/DBV"')
 
-    check('pipelining is off by default', m('P', 'W ^$JOB($JOB,"pipeline")'), '0')
-    check('  and can be switched on', m('P', ON, 'W ^$JOB($JOB,"pipeline")'), '1')
+    check('pipelining is off by default', m('P', 'W ^$JOB($JOB,"dgp_pipeline")'), '0')
+    check('  and can be switched on', m('P', ON, 'W ^$JOB($JOB,"dgp_pipeline")'), '1')
     check('own reads see 500 pipelined SETs',
           m('P', ON, f'F I=1:1:500 S {REM}a(I)=I', f'W $G({REM}a(1)),",",$G({REM}a(500))'), '1,500')
     check('  all on the server', m('S', COUNT, 'W C'), '500')
@@ -145,7 +145,7 @@ try:
           m('P', 'F  Q:$D(^flag)  H .1', f'S J="",C=0 F  S J=$O({REM}a(J)) Q:J=""  S C=C+1', 'W C'), '2000')
     out(w)
 
-    m('P', 'K A S A(1)="T S ^ch=$G(^[""MGR"",""REM""]a(1))_""/""_^$JOB($JOB,""pipeline"") Q" M ^$R("CH")=A')
+    m('P', 'K A S A(1)="T S ^ch=$G(^[""MGR"",""REM""]a(1))_""/""_^$JOB($JOB,""dgp_pipeline"") Q" M ^$R("CH")=A')
     check('JOB: parent and child work on, child is synchronous',
           m('P', 'K ^ch', ON, f'S {REM}a(1)="x" J T^CH H 5 S {REM}a(2)="y"',
             f'W ^ch," ",{REM}a(2)', to=30), 'x/0 y')

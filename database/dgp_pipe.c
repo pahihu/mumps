@@ -1,6 +1,6 @@
 // File: mumps/database/dgp_pipe.c
 //
-// Pipelined remote SET/KILL, enabled per job with ^$JOB($JOB,"pipeline")=1.
+// Pipelined remote SET/KILL, enabled per job with ^$JOB($JOB,"dgp_pipeline")=1.
 //
 // Updates are sent on a raw NN_REQ socket per remote volume without waiting
 // for the reply. Every message carries a stream number and a sequence number.
