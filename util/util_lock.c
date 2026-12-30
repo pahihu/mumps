@@ -572,8 +572,10 @@ void LCK_Remove(int job)                        // remove all locks for a job
 
   if (!job) job = MV1_PID + 1; 			// current job
 
-  if ((job <= MAX_JOB) ||			// local job ?
-      (255 == DGP_SYSID(job)))			//   OR system shutdown
+  // NB. a system message received from another system must not be passed
+  //     on: two systems which mount each other would send it back and forth
+  if ((job <= MAX_JOB) ||                       // local job ?
+      (DGP_SYSJOB == job))                      //   OR this system shuts down
   { for (i = 0; i < MAX_VOL; i++)		// for each VOL
     { if (SHM_GET(shm_vols[i]->vollab_ref) == NULL)	// break if not mounted
         break;
