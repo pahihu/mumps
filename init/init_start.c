@@ -350,6 +350,7 @@ int INIT_Start( char *file,                     // database
   systab->dgpRCVTO = DGP_DEF_RECVTO;            // client recv timeout
   systab->dgpLINKID = -1;                       // no DGP link process
   systab->dgpBATCH = DGP_BATCH_MAX;             // requests in a message
+  systab->dgpWINDOW = DGP_WINDOW_DEF;           // messages under way
   systab->dgpLOCKTO = 0;			// default LOCK timeout
   systab->dgpRESTART = time(0) + DGP_RESTARTTO + 1;// DGP RESTART phase timeout
   systab->dgpROUAGE = 60;                       // remote routine age

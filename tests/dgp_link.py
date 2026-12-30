@@ -241,6 +241,14 @@ try:
     check('40 jobs with 30K values (messages near the limit)', res == ['err:0'] * 40, res)
     r = m('C', 'W ^$SYSTEM("DGP_LINK_BATCH")', 'S ^$SYSTEM("DGP_LINK_BATCH")=25')
     check('batch size is limited', r.startswith('24') and 'M28' in r, r)
+    r = m('C', 'W ^$SYSTEM("DGP_LINK_WINDOW")', 'S ^$SYSTEM("DGP_LINK_WINDOW")=17')
+    check('window defaults to 2 and is limited', r.startswith('2') and 'M28' in r, r)
+    for window in (1, 16):
+        m('C', f'S ^$SYSTEM("DGP_LINK_WINDOW")={window}')
+        ws = [job('C', f'S J={j}', loop, 'W "err:",E') for j in range(30)]
+        res = [out(w) for w in ws]
+        check(f'window {window}: 30 jobs', res == ['err:0'] * 30, res)
+    m('C', 'S ^$SYSTEM("DGP_LINK_WINDOW")=2')
     m('C', 'S ^$SYSTEM("DGP_LINK")=4')
 
     # requests lost on the way are sent again

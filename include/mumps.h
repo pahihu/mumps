@@ -713,6 +713,7 @@ typedef struct __ALIGNED__ SYSTAB              // system tables
   int compidxloc;                               // compile indexed locals
   int dgpLINKID;                                // DGP link shm id, -1 none
   int dgpBATCH;                                 // DGP link max. batch size
+  int dgpWINDOW;                                // DGP link messages under way
 } systab_struct;                                // end of systab
                                                 // Followed by jobtab.
 						// sizeof(systab_struct) = 256

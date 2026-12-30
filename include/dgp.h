@@ -42,6 +42,8 @@ uint64_t NToHLL(uint64_t netlonglong);
    header follow entries of [u_int id][u_int len][len bytes of a message]; the
    reply has the same form, with the ids of the requests. */
 #define DGP_BATCH       42
+#define DGP_WINDOW_DEF  2       /* link: data messages under way */
+#define DGP_WINDOW_MAX  16
 #define DGP_BATCH_MAX   24      /* entries, stays below NN_RCVMAXSIZE (1MB) */
 #define DGP_BATCH_BYTES (sizeof(DGPHeader) + DGP_BATCH_MAX * \
                           (2 * sizeof(u_int) + sizeof(DGPRequest)))

@@ -15,6 +15,7 @@ ap.add_argument('--jobs', type=int, default=50)
 ap.add_argument('--ops', type=int, default=2000, help='per job, in the throughput runs')
 ap.add_argument('--single', type=int, default=20000, help='operations of the latency runs')
 ap.add_argument('--rounds', type=int, default=3)
+ap.add_argument('--window', type=int, default=2, help='messages under way, batched runs (1-16)')
 ap.add_argument('--only', default='GET,SET,ORDER,MIX,LOCK')
 ap.add_argument('--csv', default='dgp_bench.csv', help='every measurement')
 a = ap.parse_args()
@@ -109,7 +110,8 @@ def linkstats():
 def link(n, batch):
     m('S ^$SYSTEM("DGP_LINK")=0')
     if n:
-        m(f'S ^$SYSTEM("DGP_LINK")={n}', f'S ^$SYSTEM("DGP_LINK_BATCH")={batch}')
+        m(f'S ^$SYSTEM("DGP_LINK")={n}', f'S ^$SYSTEM("DGP_LINK_BATCH")={batch}',
+          f'S ^$SYSTEM("DGP_LINK_WINDOW")={a.window}')
 
 started = False
 try:
@@ -142,11 +144,11 @@ try:
 
     with open(a.csv, 'w', newline='') as f:
         w = csv.writer(f)
-        w.writerow(['op', 'config', 'round', 'us_per_op_1job', 'ops_per_s', 'requests_per_message'])
+        w.writerow(['jobs', 'window', 'op', 'config', 'round', 'us_per_op_1job', 'ops_per_s', 'requests_per_message'])
         for (op, name), rows in res.items():
             for i, row in enumerate(rows):
-                w.writerow([op, name, i + 1] + [f'{x:.2f}' for x in row])
-    print(f'\n{a.server}, {a.jobs} jobs, {os.cpu_count()} CPUs here; medians (min-max)')
+                w.writerow([a.jobs, a.window, op, name, i + 1] + [f'{x:.2f}' for x in row])
+    print(f'\n{a.server}, {a.jobs} jobs, window {a.window}, {os.cpu_count()} CPUs here; medians (min-max)')
     print(f'{"":5} {"":20} {"1 job us/op":>22} {f"{a.jobs} jobs ops/s":>26} {"req/msg":>8}')
     for op in OPS:
         for name, n, batch, spread in CONFIGS:

@@ -18,7 +18,7 @@
 // a while is sent again, unless doing it twice would differ: $ZINCREMENT and
 // the incremental LOCKs (L +, L -).
 //
-// Batching: a connection has at most LK_WINDOW data messages under way. What
+// Batching: a connection has at most DGP_LINK_WINDOW data messages under way. What
 // arrives for it meanwhile goes together in the next one (DGP_BATCH), so a
 // single job is not delayed, and under load messages grow by themselves.
 // LOCKs are never batched or counted, as the server may hold them back.
@@ -68,7 +68,6 @@ extern systab_struct *systab;
 #define STATE(seq, ph)  (((uint32_t) (seq) << 3) | (ph))
 #define SEQBITS         19                              // of the request id
 #define LK_CONNS        64                              // max server URLs
-#define LK_WINDOW       2                               // messages under way
 #define LK_EXPIRE       2                               // [s] forget one
 #define ENTRY           (2 * sizeof(u_int))             // batch entry header
 
@@ -167,8 +166,8 @@ linkseg *Attach(void)
 typedef struct {
     char url[VOL_FILENAME_MAX];
     int sock;
-    volatile u_int flight[LK_WINDOW];                   // ids under way, or 0
-    time_t since[LK_WINDOW];
+    volatile u_int flight[DGP_WINDOW_MAX];                   // ids under way, or 0
+    time_t since[DGP_WINDOW_MAX];
 } linkconn;
 
 static linkconn conns[LK_CONNS];
@@ -232,7 +231,7 @@ void *Receiver(void *arg)
     }
     nn_freemsg(ctrl);
     if (!(id & 0x80000000) || (bytes < (int) sizeof(DGPHeader))) continue;
-    for (w = 0; w < LK_WINDOW; w++)
+    for (w = 0; w < DGP_WINDOW_MAX; w++)
     { if (Swap(&conn->flight[w], id, 0))                // room for the next
       { __atomic_add_fetch(&seg->doorbell, 1, __ATOMIC_ACQ_REL);
         Wake(&seg->doorbell);
@@ -423,7 +422,7 @@ int SendWaiting(waiting *list, int n, int max)
   for (i = 0; i < nconns; i++)
   { linkconn *c = &conns[i];
 
-    for (w = 0; w < LK_WINDOW; w++)
+    for (w = 0; w < systab->dgpWINDOW; w++)
     { if (c->flight[w] && (now - c->since[w] < LK_EXPIRE)) continue;
       again |= SendBatch(c, w, list, n, max);
     }

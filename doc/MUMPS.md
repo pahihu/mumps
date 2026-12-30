@@ -440,6 +440,8 @@ message, at most `^$SYSTEM("DGP_LINK_BATCH")` of them (1 to 24, default
 24; 1 turns this off). A server older than this feature does not
 understand such messages: upgrade servers first, or set 1. The replies of
 a batch are sent together, when its last request is done.
+`^$SYSTEM("DGP_LINK_WINDOW")` is the number of such messages under way on
+a connection (1 to 16, default 2).
 Its log is `dgplink.log`.
 
 ### MUMPS environment replicas
@@ -3020,6 +3022,7 @@ S ^$S("VOL",1,"UCI",2)="FRED" ; Create environment
 | DGP_ID | Network ID of the MUMPS environment | no |
 | DGP_LINK | Server daemons used by the DGP link (prototype), 0 off | set with priv |
 | DGP_LINK_BATCH | Requests in one message of the DGP link, default 24 | set with priv |
+| DGP_LINK_WINDOW | Messages under way per connection of the DGP link, default 2 | set with priv |
 | DGP_LOCK_TIMEOUT | LOCK timeout for network locks (0-60sec) | set with priv |
 | DGP_PORT | Base port number for network daemons | no |
 | DGP_RECV_TIMEOUT | Client-side recv timeout in seconds, default 60 | set with priv |
