@@ -140,7 +140,8 @@ DGP or replication fix, and see it fail on the unfixed binary.
   that cannot be granted is parked (`CheckLockWaits()`) and answered later,
   which is why the server uses a raw `NN_REP` socket.
 - DGP link prototype (`database/dgp_link.c`, `^$SYSTEM("DGP_LINK")`):
-  `tests/dgp_link.py`, `tests/dgp_link_bench.py`. Writes and `LOCK`s go to
+  `tests/dgp_link.py`, `tests/dgp_link_repl.py`; benchmark with
+  `tests/dgp_link_bench_server.py` and `tests/dgp_link_bench_client.py`. Writes and `LOCK`s go to
   one daemon: more writers only contend for the database.
 - When a change alters behaviour, limits or settings, update `doc/MUMPS.md`.
 - nanomsg does not survive `fork()`: `ForkIt()` closes the job's DGP sockets

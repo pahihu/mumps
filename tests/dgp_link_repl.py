@@ -64,7 +64,7 @@ try:
         m('A', f'K {g}s')
         check(f'{how}: KILL on A, forwarded by S', has(f'{g}s'), '')
 finally:
-    for e in ENV:
+    for e in reversed(ENV):                      # client first: it unlocks
         m(e, 'K ^$J')
     print(f'environments left in {D}')
 print(f'{len(failed)} failed')
