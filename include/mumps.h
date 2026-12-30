@@ -711,6 +711,7 @@ typedef struct __ALIGNED__ SYSTAB              // system tables
   char rstfile[VOL_FILENAME_MAX];		// file to restore
   u_int locbufTO;				// timeout (low 15 bits), generation
   int compidxloc;                               // compile indexed locals
+  int dgpLINKID;                                // DGP link shm id, -1 none
 } systab_struct;                                // end of systab
                                                 // Followed by jobtab.
 						// sizeof(systab_struct) = 256

@@ -149,6 +149,9 @@ short DGP_ReplStart(int i);
 short DGP_ReplEnd(int i);
 short DGP_ReplDisconnect(int i);
 short DGP_PipeUpdate(int vol, DGPRequest *req);
+int DGP_LinkDialog(int vol, DGPRequest *req, DGPReply *rep, short *status);
+int DGP_LinkWorkers(void);
+short DGP_LinkSet(int n);
 void DGP_PipeClose(int vol);
 void DGP_CloseSockets(void);                            // before fork()
 short DGP_ReplDialog(int i, DGPRequest *req, DGPReply *rep);

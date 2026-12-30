@@ -306,6 +306,16 @@ may hold a `LOCK` for up to its LOCK timeout before it answers, a remote
 `LOCK` waits up to 60 seconds longer.
 
 
+#### DGP link (prototype)
+
+`S ^$SYSTEM("DGP_LINK")=n` starts a process which carries the remote
+`$GET` and `SET` of all jobs, spread over `n` network daemons of the
+server (ports base to base+n-1, so the server needs at least `n` of them).
+`0` stops it. All other operations still use the connections of the jobs,
+as does a job with `dgp_pipeline` set. Unlike those connections, the link
+does not send a request again after a lost connection; the job gets an
+error after `DGP_RECV_TIMEOUT`. Its log is `dgplink.log`.
+
 ### MUMPS environment replicas
 
 This requires the nanomsg library as for the remote volume sets.
@@ -971,6 +981,7 @@ Additional `^$SYSTEM` variables or changed behavior.
 | COMPMSG            | Last routine compilation message. | no |
 | COMPIDXLOC         | Compile indexed locals.           | set with priv |
 | DGP_ID             | Network ID of the MUMPS environment  | no |
+| DGP_LINK | Server daemons used by the DGP link prototype, 0 off | set with priv |
 | DGP_LOCK_TIMEOUT   | LOCK timeout for network locks (0-60sec) | set with priv |
 | DGP_REPCLIENT_TIMEOUT | Timeout for replica connections (2-60sec) | set with priv |
 | DGP_REPSERVER_TIMEOUT | Timeout for replication server connections (0-60sec) | set with priv |

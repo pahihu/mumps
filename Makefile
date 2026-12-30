@@ -56,6 +56,7 @@ COMOBJS	= 	compile/dollar.o \
 		database/dgp.o \
 		database/dgp_main.o \
 		database/dgp_pipe.o \
+		database/dgp_link.o \
 		database/dgp_sender.o \
 		init/init_create.o \
 		init/init_run.o \
