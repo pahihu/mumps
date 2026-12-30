@@ -66,8 +66,8 @@ def one(op):
 
 def many(op, spread):
     """Operations per second of all jobs together, and in seconds after the
-    start: when the first, the median and the last job finished its loop, and
-    when the last one had exited."""
+    start: when the first, the median and the last job finished its loop, when
+    the last one had exited, and when the first and the last one started."""
     m('K ^ready,^done')
     gate = popen()
     gate.stdin.write('L +^gate W "held",!\n')
@@ -79,7 +79,7 @@ def many(op, spread):
         p, r = popen(), rem(j % spread)
         # touch the server first, so connecting is not timed
         p.stdin.write(f'S X={r}d(0) S ^ready($J)=1 L +^gate($J) '
-                      f'{LOOPS[op].format(n=a.ops, r=r)} S ^done($J)=1 W "end",!\nH\n')
+                      f'W "go",! {LOOPS[op].format(n=a.ops, r=r)} S ^done($J)=1 W "end",!\nH\n')
         p.stdin.close()
         jobs.append(p)
     count = 'S N=0,X="" F  S X=$O(^{}(X)) Q:X=""  S N=N+1'
@@ -90,10 +90,13 @@ def many(op, spread):
         time.sleep(0.5)
     time.sleep(1)
     out, ends, exits = [''] * a.jobs, [None] * a.jobs, [None] * a.jobs
+    gos = [None] * a.jobs
 
     def watch(j, p):
         for line in p.stdout:
             out[j] += line
+            if line.strip().endswith('go'):       # got its LOCK: loop starts
+                gos[j] = time.time()
             if line.strip().endswith('end'):
                 ends[j] = time.time()
         p.wait()
@@ -114,11 +117,11 @@ def many(op, spread):
     done = m(count.format('done'), 'W N')
     if bad or done != str(a.jobs):
         sys.exit(f'only {done} of {a.jobs} jobs finished {op}:\n{bad[:1]}')
-    if None in ends or None in exits:
+    if None in gos or None in ends or None in exits:
         sys.exit(f'a job of {op} did not finish in time')
     loops = sorted(e - t for e in ends)
     return (a.jobs * a.ops / elapsed, loops[0], statistics.median(loops), loops[-1],
-            max(exits) - t)
+            max(exits) - t, min(gos) - t, max(gos) - t)
 
 def linkstats():
     """Requests per message, re-sent requests and expired messages of the link
@@ -158,15 +161,15 @@ try:
                 link(n, batch)
                 lat = one(op)
                 link(n, batch)                  # count the throughput run alone
-                thr, first, median, last, gone = many(op, spread)
+                thr, first, median, last, gone, go1, go2 = many(op, spread)
                 size, resent, expired = 0, 0, 0
                 if n:
                     link(0, batch)
                     size, resent, expired = linkstats()
                 res.setdefault((op, name), []).append(
-                    (lat, thr, size, first, median, last, gone, resent, expired))
+                    (lat, thr, size, first, median, last, gone, resent, expired, go1, go2))
                 print(f'round {r + 1}  {op:5} {name:20} {lat:7.1f} us  {thr:9.0f} ops/s'
-                      f'  loops {first:.1f}/{median:.1f}/{last:.1f} s, exit {gone:.1f} s'
+                      f'  start {go1:.1f}-{go2:.1f} s, loops {first:.1f}/{median:.1f}/{last:.1f} s, exit {gone:.1f} s'
                       + (f'  {resent} re-sent, {expired} expired' if resent or expired else ''),
                       flush=True)
 
@@ -174,7 +177,7 @@ try:
         w = csv.writer(f)
         w.writerow(['jobs', 'window', 'op', 'config', 'round', 'us_per_op_1job', 'ops_per_s', 'requests_per_message',
                     'first_loop_s', 'median_loop_s', 'last_loop_s', 'last_exit_s',
-                    'resent', 'expired'])
+                    'resent', 'expired', 'first_start_s', 'last_start_s'])
         for (op, name), rows in res.items():
             for i, row in enumerate(rows):
                 w.writerow([a.jobs, a.window, op, name, i + 1] + [f'{x:.2f}' for x in row])
