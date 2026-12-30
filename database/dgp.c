@@ -182,6 +182,8 @@ short DGP_Connect(int vol)
   { while (SemOp( SEM_SYS, -systab->maxjob));
     if (SHM_GET(shm_vols[vol]->vollab_ref) == NULL)
     { // fprintf(stderr,"VOL%d copying vollab\r\n",vol);
+      // every reply carries DGP_SYSJOB - 1 of the server
+      shm_vols[vol]->remote_sysid = rep.header.remjob - 0x0FF000 + 1;
       SHM_SET(shm_vols[vol]->vollab_ref,
         (label_block *) ((void *) shm_vols[vol]->remote_vollab));
       bcopy(remote_vollab, SHM_GET(shm_vols[vol]->vollab_ref), SIZEOF_LABEL_BLOCK);

@@ -488,6 +488,7 @@ typedef struct __ALIGNED__ VOL_DEF
   char file_name[VOL_FILENAME_MAX];             // absolute pathname of volfile
   u_char local_name[MAX_NAME_BYTES];		// local VOL name for remote VOL
   u_char remote_vollab[SIZEOF_LABEL_BLOCK];	// remote VOL label
+  u_char remote_sysid;                          // its system ID, for LOCKs
   db_stat stats;                                // database statistics
   u_int map_chunks[MAX_MAP_CHUNKS];		// bitmap for dirty map blocks in 4K chunks
 } vol_def;                                      // end of volume def

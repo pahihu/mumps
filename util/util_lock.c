@@ -677,6 +677,129 @@ short LCK_Old(int count, cstring *list, int to, int job)// old style lock
   return LCK_Add(count, list, to, job);         // add all locks in list
 }                                               // end function LCK_Old()
 
+//------------------------------------------------------------------------------
+// A LOCK spanning several systems is taken system by system, in system ID
+// order, the local system in its own place. All systems use the same order,
+// so two such LOCKs cannot each hold what the other waits for.
+//
+static short LCK_AddP(int p_count, cstring *list, int p_to, int job);
+static short LCK_SubP(int count, cstring *list, int job);
+
+typedef struct __LCKSYSTEM__ {
+    int sysid;                                          // system ID
+    const char *url;                                    // server URL, or ""
+    int hostlen;                                        //   without port
+    int vol;                                            // a VOL of it, -1 local
+} lcksystem;
+
+static
+int LCK_CmpSystem(const lcksystem *a, const lcksystem *b)
+{ int i;
+
+  if (a->sysid != b->sysid) return a->sysid - b->sysid;
+  // IDs should be unique; if not, keep different hosts apart
+  i = strncmp(a->url, b->url, a->hostlen < b->hostlen ? a->hostlen : b->hostlen);
+  return i ? i : a->hostlen - b->hostlen;
+}
+
+// The system owning a VOL (-1: this one)
+static
+lcksystem LCK_System(int vol)
+{ lcksystem s = { systab->dgpID, "", 0, -1 };
+  const char *p;
+
+  if (vol >= 0)
+  { s.vol = vol;
+    s.sysid = shm_vols[vol]->remote_sysid;
+    s.url = shm_vols[vol]->file_name;
+    p = strrchr(s.url, ':');                            // drop port, VOL name
+    s.hostlen = p ? p - s.url : (int) strlen(s.url);
+  }
+  return s;
+}
+
+// Copy the entries of a LOCK list which belong to system sys
+static
+int LCK_CopySystem(int count, const cstring *list, const lcksystem *sys,
+                   cstring *out)
+{ int done, pos = 0, outpos = 0, size, vol, n = 0;
+  const cstring *current;
+  lcksystem s;
+
+  for (done = 0; done < count; done++)
+  { current = (const cstring *) &((const u_char *) list)[pos];
+    vol = -1;
+    if ((current->buf[1] != UCI_IS_LOCALVAR) &&
+        shm_vols[current->buf[0] - 1]->local_name[0])   // remote VOL ?
+      vol = current->buf[0] - 1;
+    size = sizeof(short) + current->len + sizeof(char);
+    if (size & 1) size++;
+    s = LCK_System(vol);
+    if (0 == LCK_CmpSystem(&s, sys))
+    { bcopy(current, &out->buf[outpos], size);
+      outpos += size;
+      n++;
+    }
+    pos += size;
+  }
+  out->len = outpos;
+  return n;
+}
+
+// LOCK + where some of the names are on remote systems
+static
+short LCK_AddOrdered(int count, cstring *list, u_char *remote_vols, int to,
+                     int job)
+{ lcksystem sys[MAX_VOL + 1];                           // in locking order
+  lcksystem s;
+  cstring part;                                         // LOCKs of one system
+  cstring *locks = (cstring *) &part.buf[0];            //   its entries
+  int nsys = 0;
+  int i, j, k, n, left;
+  short r;
+  time_t deadline = MTIME(0) + to;
+
+  for (i = -1; i < MAX_VOL; i++)                        // insertion sort
+  { if ((i >= 0) && !remote_vols[i]) continue;
+    s = LCK_System(i);
+    if ((i < 0) && !LCK_CopySystem(count, list, &s, &part)) continue;
+    for (j = 0; (j < nsys) && (LCK_CmpSystem(&sys[j], &s) < 0); j++);
+    if ((j < nsys) && (0 == LCK_CmpSystem(&sys[j], &s))) continue;
+    for (k = nsys++; k > j; k--) sys[k] = sys[k-1];
+    sys[j] = s;
+  }
+
+  for (i = 0; i < nsys; i++)
+  { n = LCK_CopySystem(count, list, &sys[i], &part);
+    left = to;                                          // timeout remaining
+    if (to > 0)
+    { left = deadline - MTIME(0);
+      if (left < 0) left = 0;
+    }
+    r = LCK_AddP(n, locks, left, job);                  // local LOCKs
+    if (r < 0) goto Undo;
+    if ((left > -1) && !partab.jobtab->test) goto Undo;
+    if (sys[i].vol < 0) continue;
+    // NB. DGP_LockAdd returns the remote $TEST, or an error
+    r = DGP_LockAdd(sys[i].vol, n, &part, job);
+    if (r <= 0)
+    { LCK_SubP(n, locks, job);
+      goto Undo;
+    }
+  }
+  return 0;
+
+Undo:                                                   // release the others
+  for (j = 0; j < i; j++)
+  { n = LCK_CopySystem(count, list, &sys[j], &part);
+    LCK_SubP(n, locks, job);
+    if (sys[j].vol >= 0)
+      (void) DGP_LockSub(sys[j].vol, n, &part, job);
+  }
+  partab.jobtab->test = 0;
+  return (r < 0) ? r : 0;
+}
+
 //****************************************************************
 
 typedef struct _lck_add {
@@ -1095,45 +1218,13 @@ short LCK_AddP(int p_count, cstring *list, int p_to, int job) // lock plus
 static short LCK_SubP(int count, cstring *list, int job);
 
 short LCK_Add(int count, cstring *list, int to, int job) // lock plus
-{ short s;
-  cstring remote_list;				// remote LOCKs
-  int remote_count;				// num. of remote LOCKs
-  u_char remote_vols[MAX_VOL];
-  int i, j;					// handy ints
+{ u_char remote_vols[MAX_VOL];                          // remote VOLs flags
 
-  if (!job) job = MV1_PID + 1;			// current job
-
-  s = LCK_AddP(count, list, to, job);		// add LOCKs
-  if (s < 0)					// failed ?
-    return s;					// return error
-
-  if ((job <= MAX_JOB) &&
-      LCK_HasRemote(count, list, remote_vols)) // has remote VOLs ?
-  { for (i = 0; i < MAX_VOL; i++)
-    { if (0 == remote_vols[i]) continue;	// no remote LOCKs, skip
-      remote_count = LCK_CopyRemote(count, list,//   copy remote LOCKs
-				    i + 1,
-				    &remote_list);
-      // NB. DGP_LockAdd returns the remote network daemon's $TEST
-      s = DGP_LockAdd(i, remote_count, 		// add remote LOCKs
-		      &remote_list, job); 	// for remote VOL
-      if (!s)					// failed ?
-      { LCK_SubP(count, list, job);		//   remove local LOCKs
-        goto Error;
-      }
-    }
-  }
-  return s;
-Error:
-  for (j = 0; j < i; j++)
-  { if (0 == remote_vols[j]) continue;
-    remote_count = LCK_CopyRemote(count, list,	// copy remote LOCKs
-				  j + 1,
-				  &remote_list);
-    DGP_LockSub(j, remote_count, &remote_list, job);
-  }
-  partab.jobtab->test = 0;
-  return s;
+  if (!job) job = MV1_PID + 1;                          // current job
+  if ((job <= MAX_JOB) &&                               // local job ?
+      LCK_HasRemote(count, list, remote_vols))          //   and remote LOCKs ?
+    return LCK_AddOrdered(count, list, remote_vols, to, job);
+  return LCK_AddP(count, list, to, job);
 }
 
 //****************************************************************
@@ -1217,6 +1308,7 @@ short LCK_SubP(int count, cstring *list, int job)// lock minus
 
 short LCK_Sub(int count, cstring *list, int job)// lock minus
 { short s;
+  short r;
   cstring remote_list;				// remote locks
   int remote_count;				// no. of remote locks
   u_char remote_vols[MAX_VOL];
@@ -1236,7 +1328,8 @@ short LCK_Sub(int count, cstring *list, int job)// lock minus
       remote_count = LCK_CopyRemote(count, list,// copy remote LOCKs
                                     i + 1,
 				    &remote_list);
-      DGP_LockSub(i, remote_count, &remote_list, job);// remove remote LOCKs
+      r = DGP_LockSub(i, remote_count, &remote_list, job);// remove remote LOCKs
+      if ((r < 0) && (s >= 0)) s = r;                   // report the first error
     }
   }
   return s;

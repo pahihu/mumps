@@ -145,6 +145,9 @@ DGP or replication fix, and see it fail on the unfixed binary.
 - Pipelined `SET`/`KILL` (`database/dgp_pipe.c`): call `DGP_Barrier()` before
   anything another job can react to, at a place which can raise its error.
   Test with `tests/dgp_pipeline.py ./mumps`.
+- A `LOCK` over several systems is taken in system ID order (`LCK_AddOrdered()`).
+- `LCK_Remove()` passes a system-wide release on only for its own system;
+  otherwise systems which mount each other loop. `tests/dgp_lock.py ./mumps`.
 - Stable's default build has no `MV1_DGP`: check both builds after a change.
 - `Get_data()` returns the data length (>= 0) on success, not 0.
 - `mumps` prints DGP messages on stderr.

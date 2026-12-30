@@ -348,6 +348,21 @@ Each job opens its own DGP connections when it first needs them. `JOB` and
 each reconnect when needed. All jobs of a client environment use the network
 daemon whose port is given in the *FILE* parameter of the remote volume.
 
+#### LOCKs on several systems
+
+A `LOCK` with names on several systems takes them system by system, in the
+order of the system IDs (the `-i` value of each environment), the local system
+in its own place. Since every system uses the same order, two such `LOCK`s do
+not block each other. For this each environment needs a unique system ID.
+
+If a name cannot be locked, or a remote system reports an error, the names
+already taken by this command are released, `$TEST` is 0 or the error is
+raised. The order covers one command only: jobs which lock names one after the
+other, as in `LOCK +^a LOCK +^b`, have to agree on the order themselves.
+
+After a receive timeout the server may still grant the LOCK later. Such a LOCK
+stays until the job does a `LOCK` without `+` or `-`, or ends.
+
 #### Pipelined SET and KILL
 
 A job can send its remote `SET`s and `KILL`s without waiting for each reply,
