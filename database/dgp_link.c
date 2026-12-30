@@ -191,6 +191,7 @@ void Deliver(u_int slot, u_int seq, const void *msg, int len, short err)
   }
   else
   { s->rep.header.code = DGP_SER;
+    s->rep.header.version = DGP_VERSION;
     s->rep.header.msglen = htons(sizeof(DGPHeader) + sizeof(short));
     s->rep.data.len = htons(err);
   }
@@ -568,6 +569,10 @@ int DGP_LinkDialog(int vol, DGPRequest *req, DGPReply *rep, short *status)
   rep->header.remjob = ntohl(rep->header.remjob);
   rep->header.msglen = ntohs(rep->header.msglen);
   rep->data.len      = ntohs(rep->data.len);
+  if (DGP_VERSION != rep->header.version)
+  { *status = -(ERRZ97+ERRMLAST);
+    return 1;
+  }
   if (systab->dgpDUMPMSG)
   { DGP_MsgDump("Link      ", 0, &rep->header, rep->data.len, 0);
   }

@@ -861,6 +861,14 @@ Batched:
     varptr = 0;
     remjob = req.header.remjob + 1;			// remote JOB no.
 
+    if (DGP_VERSION != req.header.version)              // another DGP version
+    { // NB. the stable branch has no message for ERRZ97
+      do_log("DGP version mismatch: received %d, this is %d\n",
+             req.header.version, DGP_VERSION);
+      DGP_MkError(&rep, -(ERRZ82+ERRMLAST));
+      goto Send;
+    }
+
     partab.dgpREPL_SYSID = (DGP_F_CASD & req.header.msgflag)
                                 ? (0xFF & remjob)
                                 : 0;

@@ -210,6 +210,7 @@ static struct
   {ERRZ94+ERRMLAST,	"Block not found in local buffer"},
   {ERRZ95+ERRMLAST, 	"Too many local/argument names (max 255)"},
   {ERRZ96+ERRMLAST, 	"DGP pipelined update lost"},
+  {ERRZ97+ERRMLAST,	"NET: DGP version mismatch"},
   {0,         NULL}
 };                                                      // merrtab[]
 

@@ -15,7 +15,9 @@ uint64_t NToHLL(uint64_t netlonglong);
 #endif
 
 
-#define DGP_VERSION	 1
+// Both ends check it. Change it when an older system would misread a message.
+// 1: stable branch (and development-on-stable before the check)
+#define DGP_VERSION	 2
 
 #define DGP_ERR	 	 0
 #define DGP_LOKV	 2	/* L ^GLB 	*/

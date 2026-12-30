@@ -653,6 +653,10 @@ ReSend:
   { return -(DGP_ErrNo()+ERRMLAST+ERRZLAST);		//   return error
   }
 
+  if (DGP_VERSION != rep->header.version)               // another DGP version
+  { return -(ERRZ97+ERRMLAST);
+  }
+
   rep->header.remjob = ntohl(rep->header.remjob);	// cvt to host fmt
   rep->header.msglen = ntohs(rep->header.msglen);
   rep->data.len      = ntohs(rep->data.len);
@@ -748,6 +752,10 @@ short DGP_ReplDialog(int i, DGPRequest *req, DGPReply *rep)
   { return -(DGP_ErrNo()+ERRMLAST+ERRZLAST);		//   return error
   }
 
+  if (DGP_VERSION != rep->header.version)               // another DGP version
+  { return -(ERRZ97+ERRMLAST);
+  }
+
   rep->header.remjob = ntohl(rep->header.remjob);	// cvt to host fmt
   rep->header.msglen = ntohs(rep->header.msglen);
   rep->data.len      = ntohs(rep->data.len);
@@ -814,6 +822,10 @@ short DGP_ReplDialogRecv(int i, DGPReply *rep)
   bytes = nn_recv(sock, rep, sizeof(DGPReply), 0);	// receive reply
   if (bytes < 0)					// failed ?
   { return -(DGP_ErrNo()+ERRMLAST+ERRZLAST);		//   return error
+  }
+
+  if (DGP_VERSION != rep->header.version)               // another DGP version
+  { return -(ERRZ97+ERRMLAST);
   }
 
   rep->header.remjob = ntohl(rep->header.remjob);	// cvt to host fmt

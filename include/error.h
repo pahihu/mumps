@@ -208,6 +208,7 @@
 #define ERRZ94		94	// Block not found in local buffer 
 #define ERRZ95		95	// Too many local/argument names (max 255)
 #define ERRZ96		96	// NET: Pipelined update lost
+#define ERRZ97		97	// NET: DGP version mismatch
 #define ERRZLAST	200	// Must equal last implementation error
 
 // Database dummy errors

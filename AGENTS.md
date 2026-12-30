@@ -143,6 +143,8 @@ DGP or replication fix, and see it fail on the unfixed binary.
   `tests/dgp_link.py`, `tests/dgp_link_repl.py`; benchmark with
   `tests/dgp_link_bench_server.py` and `tests/dgp_link_bench_client.py`. Writes and `LOCK`s go to
   one daemon: more writers only contend for the database.
+- `DGP_VERSION` is checked by both ends; change it when an older system would
+  misread a message. `tests/dgp_version.py ./mumps <stable mumps>`.
 - When a change alters behaviour, limits or settings, update `doc/MUMPS.md`.
 - nanomsg does not survive `fork()`: `ForkIt()` closes the job's DGP sockets
   first (`DGP_CloseSockets()`).

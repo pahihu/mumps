@@ -444,6 +444,12 @@ a batch are sent together, when its last request is done.
 a connection (1 to 16, default 2).
 Its log is `dgplink.log`.
 
+Both ends check the DGP protocol version (2). A system with another version,
+such as one built from the stable branch, is refused: mounting it or
+replicating to it gives `Z97` (NET: DGP version mismatch). A stable-branch
+client or primary gets `Z82` or `Z88`, as it has no `Z97` message. Upgrade
+all systems which talk to each other together.
+
 ### MUMPS environment replicas
 
 This requires the nanomsg library as for the remote volume sets.
