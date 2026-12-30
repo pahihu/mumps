@@ -347,7 +347,7 @@ int INIT_Start( char *file,                     // database
   strcpy((char*) systab->dgpURL, srvurl);	// server URL
   systab->dgpPORT = srvport;			// server base port
   systab->dgpSNDTO = srvsndto;                  // server send timeout
-  systab->dgpRCVTO = -1;                        // client recv timeout
+  systab->dgpRCVTO = DGP_DEF_RECVTO;            // client recv timeout
   systab->dgpLOCKTO = 0;			// default LOCK timeout
   systab->dgpRESTART = time(0) + DGP_RESTARTTO + 1;// DGP RESTART phase timeout
   systab->dgpROUAGE = 60;                       // remote routine age

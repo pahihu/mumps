@@ -60,6 +60,7 @@ uint64_t NToHLL(uint64_t netlonglong);
 #define DGP_DEF_REPCLNTO        10
 #define DGP_MAX_REPSRVTO        60
 #define DGP_RESTARTTO	         5
+#define DGP_DEF_RECVTO	        60	// client receive timeout [s]
 
 #define DGP_REPL_DISCONNECTED   -1
 #define DGP_REPL_BROKEN         -2

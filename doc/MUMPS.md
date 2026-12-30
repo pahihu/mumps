@@ -415,12 +415,13 @@ timeout. You can query the send timeout value from the system parameter
 `DGP_SEND_TIMEOUT`. If the server cannot send a reply to a client, 
 the event is logged in the netdaemon log file.
 
-There is no timeout for receiving server replies in the client 
-environment. You can set the timeout with the system parameter
-`DGP_RECV_TIMEOUT`.  The timeout parameter is in seconds, -1 means
-no timeout. If the client does not receive a reply from a server
-and the timeout parameter is set, it results in an error on the
-client side.
+The client environment waits 60 seconds for a server reply. You can
+change this with the system parameter `DGP_RECV_TIMEOUT`, in seconds;
+-1 means no timeout. A change applies to connections made afterwards. If
+no reply arrives in time, the client gets an error; a `SET` or `KILL`
+which ended this way may still be applied by the server. Since a server
+may hold a `LOCK` for up to its LOCK timeout before it answers, a remote
+`LOCK` waits up to 60 seconds longer.
 
 ### MUMPS environment replicas
 
@@ -3000,7 +3001,7 @@ S ^$S("VOL",1,"UCI",2)="FRED" ; Create environment
 | DGP_ID | Network ID of the MUMPS environment | no |
 | DGP_LOCK_TIMEOUT | LOCK timeout for network locks (0-60sec) | set with priv |
 | DGP_PORT | Base port number for network daemons | no |
-| DGP_RECV_TIMEOUT | Client-side recv timeout in seconds | set with priv |
+| DGP_RECV_TIMEOUT | Client-side recv timeout in seconds, default 60 | set with priv |
 | DGP_REPCLIENT_TIMEOUT | Timeout for replica connections (2-60sec) | set with priv |
 | DGP_REPSERVER_TIMEOUT | Timeout for replication server connections (0-60sec) | set with priv |
 | DGP_ROUTINE_AGE | Max. remote routine age in routine cache (0-60sec) | set with priv |

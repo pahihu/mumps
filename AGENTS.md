@@ -132,8 +132,8 @@ DGP or replication fix, and see it fail on the unfixed binary.
   still apply a queued update after the sender got `Z88`.
 - `CleanJob()` of a dead job runs early in `INIT_Run` (`partab.jobtab` is
   still NULL) with `SEM_SYS` held, and may talk to remote volumes.
-- `DGP_RECV_TIMEOUT` defaults to -1: while a mounted server is down, client
-  jobs can hang, even at exit.
+- `DGP_RECV_TIMEOUT` defaults to 60 s (-1 waits for ever); remote `LOCK`s
+  wait `DGP_MAX_LOCKTO` longer, as the server may park them.
 - With `MV1_SHSEM` a killed job does not release its
   semaphores; kill -9 during replication leaves `SEM_REPL` locked.
 - The network daemon must not sleep on behalf of one request. A remote `LOCK`

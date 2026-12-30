@@ -577,6 +577,8 @@ short DGP_Dialog2(int vol, DGPRequest *req, DGPReply *rep, int do_restart)
   short s;						// status
   u_short msg_len;
   time_t wait_start;					// start of wait status
+  int to;                                               // timeout
+  int lockto;                                           // LOCK: longer wait
 
   if (vol < 0)						// called with socket ?
   { // fprintf(stderr,"DGP_Dialog(%d): socket call\r\n",vol);
@@ -596,6 +598,9 @@ short DGP_Dialog2(int vol, DGPRequest *req, DGPReply *rep, int do_restart)
   { DGP_MsgDump("Dialog2   ", 1, &req->header, req->data.len, sock);
   }
   
+  // the server may hold a LOCK for its LOCK timeout before it answers
+  lockto = ((DGP_LOKV == req->header.code) || (DGP_ZALL == req->header.code))
+           && (-1 != systab->dgpRCVTO);
   msg_len = req->header.msglen;				// cvt to network fmt
   req->header.remjob = htonl(req->header.remjob);
   req->header.msglen = htons(req->header.msglen);
@@ -627,6 +632,10 @@ ReSend:
     }
   }
 
+  if (lockto)
+  { to = (systab->dgpRCVTO + DGP_MAX_LOCKTO) * 1000;
+    (void) nn_setsockopt(sock, NN_SOL_SOCKET, NN_RCVTIMEO, &to, sizeof(to));
+  }
   bytes = nn_send(sock, req, msg_len, 0);		// send request
   if (bytes < 0)					// failed ?
   { return -(DGP_ErrNo()+ERRMLAST+ERRZLAST);		//   return error
@@ -634,6 +643,12 @@ ReSend:
   // fprintf(stderr, "sent request %d(len=%d)\r\n", req->header.code, req->header.msglen);
   rep->data.len = 0;
   bytes = nn_recv(sock, rep, sizeof(DGPReply), 0);	// receive reply
+  if (lockto)
+  { s = DGP_ErrNo();                                    // keep the recv error
+    to = systab->dgpRCVTO * 1000;
+    (void) nn_setsockopt(sock, NN_SOL_SOCKET, NN_RCVTIMEO, &to, sizeof(to));
+    if (bytes < 0) return -(s+ERRMLAST+ERRZLAST);
+  }
   if (bytes < 0)					// failed ?
   { return -(DGP_ErrNo()+ERRMLAST+ERRZLAST);		//   return error
   }
