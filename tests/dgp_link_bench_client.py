@@ -4,7 +4,7 @@ Start dgp_link_bench_server.py first, then give its address here, e.g.
   tests/dgp_link_bench_client.py tcp://192.168.1.10
 Latency is measured with one job, throughput with --jobs jobs. A LOCK
 operation is an L + and L - pair."""
-import argparse, csv, os, re, shutil, statistics, subprocess, sys, tempfile, time
+import argparse, csv, os, re, shutil, statistics, subprocess, sys, tempfile, threading, time
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
 ap.add_argument('server', help='tcp://HOST, or ipc://PATH as the server printed it')
@@ -64,7 +64,9 @@ def one(op):
     return (run(a.single) - base) / a.single * 1e6
 
 def many(op, spread):
-    """Operations per second of all jobs together."""
+    """Operations per second of all jobs together, and in seconds after the
+    start: when the first, the median and the last job finished its loop, and
+    when the last one had exited."""
     m('K ^ready,^done')
     gate = popen()
     gate.stdin.write('L +^gate W "held",!\n')
@@ -76,7 +78,7 @@ def many(op, spread):
         p, r = popen(), rem(j % spread)
         # touch the server first, so connecting is not timed
         p.stdin.write(f'S X={r}d(0) S ^ready($J)=1 L +^gate($J) '
-                      f'{LOOPS[op].format(n=a.ops, r=r)} S ^done($J)=1\nH\n')
+                      f'{LOOPS[op].format(n=a.ops, r=r)} S ^done($J)=1 W "end",!\nH\n')
         p.stdin.close()
         jobs.append(p)
     count = 'S N=0,X="" F  S X=$O(^{}(X)) Q:X=""  S N=N+1'
@@ -86,26 +88,47 @@ def many(op, spread):
             sys.exit('not all jobs became ready')
         time.sleep(0.5)
     time.sleep(1)
+    out, ends, exits = [''] * a.jobs, [None] * a.jobs, [None] * a.jobs
+
+    def watch(j, p):
+        for line in p.stdout:
+            out[j] += line
+            if line.strip().endswith('end'):
+                ends[j] = time.time()
+        p.wait()
+        exits[j] = time.time()
+
+    watchers = [threading.Thread(target=watch, args=(j, p), daemon=True)
+                for j, p in enumerate(jobs)]
+    for w in watchers:
+        w.start()
     t = time.time()
     gate.stdin.write('L\nH\n')
     gate.stdin.close()
-    out = []
-    for p in jobs:
-        out.append(p.stdout.read())
-        p.wait(timeout=600)
-    t = time.time() - t
+    for w in watchers:
+        w.join(timeout=600)
+    elapsed = time.time() - t
     gate.wait()
     bad = [o for o in out if '$ECODE' in o]
     done = m(count.format('done'), 'W N')
     if bad or done != str(a.jobs):
         sys.exit(f'only {done} of {a.jobs} jobs finished {op}:\n{bad[:1]}')
-    return a.jobs * a.ops / t
+    if None in ends or None in exits:
+        sys.exit(f'a job of {op} did not finish in time')
+    loops = sorted(e - t for e in ends)
+    return (a.jobs * a.ops / elapsed, loops[0], statistics.median(loops), loops[-1],
+            max(exits) - t)
 
 def linkstats():
-    """Requests per message of the link which ran last."""
+    """Requests per message, re-sent requests and expired messages of the link
+    which ran last."""
     time.sleep(1)
-    got = re.findall(r'(\d+) requests in (\d+) messages', open(f'{D}/dgplink.log').read())
-    return int(got[-1][0]) / max(int(got[-1][1]), 1) if got else 0
+    got = re.findall(r'(\d+) requests in (\d+) messages, (\d+) re-sent, (\d+) expired',
+                     open(f'{D}/dgplink.log').read())
+    if not got:
+        return 0, 0, 0
+    req, msg, resent, expired = map(int, got[-1])
+    return req / max(msg, 1), resent, expired
 
 def link(n, batch):
     m('S ^$SYSTEM("DGP_LINK")=0')
@@ -134,17 +157,23 @@ try:
                 link(n, batch)
                 lat = one(op)
                 link(n, batch)                  # count the throughput run alone
-                thr = many(op, spread)
-                size = 0
+                thr, first, median, last, gone = many(op, spread)
+                size, resent, expired = 0, 0, 0
                 if n:
                     link(0, batch)
-                    size = linkstats()
-                res.setdefault((op, name), []).append((lat, thr, size))
-                print(f'round {r + 1}  {op:5} {name:20} {lat:7.1f} us  {thr:9.0f} ops/s', flush=True)
+                    size, resent, expired = linkstats()
+                res.setdefault((op, name), []).append(
+                    (lat, thr, size, first, median, last, gone, resent, expired))
+                print(f'round {r + 1}  {op:5} {name:20} {lat:7.1f} us  {thr:9.0f} ops/s'
+                      f'  loops {first:.1f}/{median:.1f}/{last:.1f} s, exit {gone:.1f} s'
+                      + (f'  {resent} re-sent, {expired} expired' if resent or expired else ''),
+                      flush=True)
 
     with open(a.csv, 'w', newline='') as f:
         w = csv.writer(f)
-        w.writerow(['jobs', 'window', 'op', 'config', 'round', 'us_per_op_1job', 'ops_per_s', 'requests_per_message'])
+        w.writerow(['jobs', 'window', 'op', 'config', 'round', 'us_per_op_1job', 'ops_per_s', 'requests_per_message',
+                    'first_loop_s', 'median_loop_s', 'last_loop_s', 'last_exit_s',
+                    'resent', 'expired'])
         for (op, name), rows in res.items():
             for i, row in enumerate(rows):
                 w.writerow([a.jobs, a.window, op, name, i + 1] + [f'{x:.2f}' for x in row])
@@ -152,7 +181,7 @@ try:
     print(f'{"":5} {"":20} {"1 job us/op":>22} {f"{a.jobs} jobs ops/s":>26} {"req/msg":>8}')
     for op in OPS:
         for name, n, batch, spread in CONFIGS:
-            lat, thr, size = zip(*res[op, name])
+            lat, thr, size = list(zip(*res[op, name]))[:3]
             print(f'{op:5} {name:20} {statistics.median(lat):7.1f} ({min(lat):.1f}-{max(lat):.1f})'
                   f' {statistics.median(thr):10.0f} ({min(thr):.0f}-{max(thr):.0f})'
                   + (f' {statistics.median(size):6.1f}' if n else ''))

@@ -284,6 +284,7 @@ linkconn *Connection(const char *url)
 }
 
 static u_long nmsgs = 0, nreqs = 0;                     // for the log
+static u_long nresent = 0, nexpired = 0;
 static uint32_t sentv[MAX_JOB];                         // state when sent
 static time_t sentt[MAX_JOB];                           // and when
 
@@ -323,6 +324,7 @@ int Forward(u_int i, uint32_t v, int again)
   sentt[i] = time(NULL);
   if (nn_sendmsg(c->sock, &hdr, NN_DONTWAIT) >= 0)
   { nmsgs++; nreqs++;
+    if (again) nresent++;
     return 0;
   }
   if (nn_errno() == EAGAIN)                             // try again later
@@ -424,7 +426,11 @@ int SendWaiting(waiting *list, int n, int max)
   { linkconn *c = &conns[i];
 
     for (w = 0; w < systab->dgpWINDOW; w++)
-    { if (c->flight[w] && (now - c->since[w] < LK_EXPIRE)) continue;
+    { if (c->flight[w])
+      { if (now - c->since[w] < LK_EXPIRE) continue;
+        c->flight[w] = 0;                               // no reply: forget it
+        nexpired++;
+      }
       again |= SendBatch(c, w, list, n, max);
     }
   }
@@ -469,7 +475,8 @@ void LinkMain(void)
     // sleeps only if nothing arrived since the scan began
     Wait(&seg->doorbell, bell, again ? 1 : 500);
   }
-  fprintf(stderr, "link ends: %lu requests in %lu messages\n", nreqs, nmsgs);
+  fprintf(stderr, "link ends: %lu requests in %lu messages, %lu re-sent, "
+                  "%lu expired\n", nreqs, nmsgs, nresent, nexpired);
   fflush(stderr);
   seg->pid = 0;
   shmctl(segid, IPC_RMID, NULL);
