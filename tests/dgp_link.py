@@ -111,7 +111,7 @@ def mount():
 try:
     before = segments()
     for e, sysid, port in (('C', 1, BASE), ('S', 2, BASE + 100)):
-        subprocess.run([M, '-v', 'DBV', '-b', '4', '-s', '4000', e], cwd=D, stdout=subprocess.DEVNULL)
+        subprocess.run([M, '-v', 'DBV', '-b', '64', '-s', '1000', e], cwd=D, stdout=subprocess.DEVNULL)
         start(e, sysid, port)
     time.sleep(8)
     mount()
@@ -211,6 +211,37 @@ try:
     time.sleep(1)
     r = m('C', f'W {REM}a')
     check('  and works afterwards', r == 'x', r)
+
+    # batches: many jobs, all kinds of batched requests, then maximum values
+    def linklog():
+        m('C', 'S ^$SYSTEM("DGP_LINK")=0')
+        time.sleep(1)
+        got = re.findall(r'(\d+) requests in (\d+) messages', open(f'{D}/dgplink.log').read())
+        return tuple(map(int, got[-1])) if got else (0, 0)
+
+    loop = (f'S E=0 K {REM}b(J) F I=1:1:200 S {REM}b(J,I)=J*1000+I '
+            f'S:{REM}b(J,I)\'=(J*1000+I) E=E+1 S:$D({REM}b(J,I))\'=1 E=E+1 '
+            f'S:$O({REM}b(J,I),-1)\'=$S(I>1:I-1,1:"") E=E+1 '
+            f'S:$ZINCREMENT({REM}b(J,"n"))\'=I E=E+1')
+    for size in (24, 1):
+        m('C', 'S ^$SYSTEM("DGP_LINK")=0')
+        m('C', 'S ^$SYSTEM("DGP_LINK")=2', f'S ^$SYSTEM("DGP_LINK_BATCH")={size}')
+        ws = [job('C', f'S J={j}', loop, 'W "err:",E') for j in range(30)]
+        res = [out(w) for w in ws]
+        check(f'batch size {size}: 30 jobs, all kinds', res == ['err:0'] * 30, res)
+        nreq, nmsg = linklog()
+        ok = nreq >= 30000 and (nmsg < nreq * 3 // 4 if size > 1 else nmsg == nreq)
+        check(f'  {nreq} requests in {nmsg} messages', ok, (nreq, nmsg))
+
+    m('C', 'S ^$SYSTEM("DGP_LINK")=1', 'S ^$SYSTEM("DGP_LINK_BATCH")=24')
+    big = (f'S X="" F I=1:1:3000 S X=X_"0123456789"',
+           f'S E=0 F I=1:1:20 S {REM}big(J)=X_J S:{REM}big(J)\'=(X_J) E=E+1')
+    ws = [job('C', f'S J={j}', *big, 'W "err:",E') for j in range(10, 50)]
+    res = [out(w) for w in ws]
+    check('40 jobs with 30K values (messages near the limit)', res == ['err:0'] * 40, res)
+    r = m('C', 'W ^$SYSTEM("DGP_LINK_BATCH")', 'S ^$SYSTEM("DGP_LINK_BATCH")=25')
+    check('batch size is limited', r.startswith('24') and 'M28' in r, r)
+    m('C', 'S ^$SYSTEM("DGP_LINK")=4')
 
     # requests lost on the way are sent again
     proxy = Proxy(BASE + 150, BASE + 100)

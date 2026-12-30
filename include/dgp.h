@@ -38,6 +38,18 @@ uint64_t NToHLL(uint64_t netlonglong);
 
 #define DGP_SYNC        36      /* pipeline probe */
 
+/* Several requests of different JOBs in one message (DGP link). After the
+   header follow entries of [u_int id][u_int len][len bytes of a message]; the
+   reply has the same form, with the ids of the requests. */
+#define DGP_BATCH       42
+#define DGP_BATCH_MAX   24      /* entries, stays below NN_RCVMAXSIZE (1MB) */
+#define DGP_BATCH_BYTES (sizeof(DGPHeader) + DGP_BATCH_MAX * \
+                          (2 * sizeof(u_int) + sizeof(DGPRequest)))
+#define DGP_BATCHABLE(c) ((DGP_GETV == (c)) || (DGP_SETV == (c)) || \
+                          (DGP_KILV == (c)) || (DGP_ORDV == (c)) || \
+                          (DGP_QRYV == (c)) || (DGP_DATV == (c)) || \
+                          (DGP_ZINC == (c)))
+
 #define DGP_MNTV	64	/* mount remote VOL */
 
 #define DGP_F_RDAT	128	/* request data for ORDV/QRYV/DATV */

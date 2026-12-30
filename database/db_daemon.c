@@ -60,6 +60,7 @@
 #ifdef MV1_DGP
 #include <nanomsg/nn.h>					// nanomsg lib
 #include <nanomsg/reqrep.h>				// REQREP
+#include <nanomsg/tcp.h>
 #include "dgp.h"
 #include "dgp_sender.h"					// DGP protos
 #endif
@@ -433,6 +434,51 @@ void SendReply(int sock, DGPReply *rep, void *ctrl)
   }
 }
 
+// Number of entries of a DGP_BATCH message, 0 if it is not well formed. LOCKs
+// are not allowed in a batch: they may be answered later, on their own.
+static
+int BatchEntries(const u_char *buf, int bytes)
+{ int pos = sizeof(DGPHeader);
+  int n = 0;
+  u_int len;
+
+  while (pos < bytes)
+  { if (bytes - pos < (int) (2 * sizeof(u_int))) return 0;
+    bcopy(buf + pos + sizeof(u_int), &len, sizeof(len));
+    len = ntohl(len);
+    pos += 2 * sizeof(u_int);
+    if ((len < sizeof(DGPHeader)) || (len > sizeof(DGPRequest)) ||
+        (len > (u_int) (bytes - pos)) || !DGP_BATCHABLE(buf[pos]) ||
+        (++n > DGP_BATCH_MAX))
+      return 0;
+    pos += len;
+  }
+  return n;
+}
+
+static
+void SendBatchReply(int sock, u_char *buf, int len, void *ctrl)
+{ DGPHeader *header = (DGPHeader *) buf;
+  struct nn_iovec iov;
+  struct nn_msghdr hdr;
+
+  bzero(header, sizeof(DGPHeader));
+  header->code    = DGP_BATCH;
+  header->version = DGP_VERSION;
+  header->hdrlen  = sizeof(DGPHeader);
+  iov.iov_base = buf;
+  iov.iov_len  = len;
+  memset(&hdr, 0, sizeof(hdr));
+  hdr.msg_iov        = &iov;
+  hdr.msg_iovlen     = 1;
+  hdr.msg_control    = &ctrl;                           // consumed by nanomsg
+  hdr.msg_controllen = NN_MSG;
+  if (nn_sendmsg(sock, &hdr, 0) < 0)
+  { do_log("nn_sendmsg: %s\n", nn_strerror(nn_errno()));
+    nn_freemsg(ctrl);
+  }
+}
+
 // Bytes used by a converted LOCK list, see LCK_StringToLock()
 static
 size_t LockListSize(int count, cstring *list)
@@ -604,6 +650,13 @@ void do_netdaemon(void)
   label_block *remote_label;				// remote VOL label
   int i, j;						// handy ints
   void *ctrl = NULL;                                    // reply routing header
+  static u_char netbuf[DGP_BATCH_BYTES];                // received message
+  static u_char outbuf[DGP_BATCH_BYTES];                // replies of a batch
+  int inbatch = 0;                                      // doing a DGP_BATCH
+  int bleft = 0;                                        // entries to do
+  int bpos = 0;                                         // position in netbuf
+  int outlen = 0;                                       // used of outbuf
+  u_int bid = 0;                                        // id of the entry
   pipestream *ps;                                       // pipelined request
   u_int pseq = 0;                                       // and its sequence
   struct nn_iovec iov;                                  // for nn_recvmsg()
@@ -642,6 +695,9 @@ void do_netdaemon(void)
   epid = rv;
   // fprintf(stderr,"NetDaemon: bound %d to %s\r\n",sock,url);
 
+  i = 1;                                                // no Nagle delays
+  (void) nn_setsockopt(sock, NN_TCP, NN_TCP_NODELAY, &i, sizeof(i));
+
   to = systab->dgpSNDTO;                                // set send timeout
   if (-1 != to) to *= 1000;                             //   in milliseconds
   rv = nn_setsockopt(sock, NN_SOL_SOCKET, NN_SNDTIMEO, &to, sizeof(to));
@@ -657,7 +713,9 @@ void do_netdaemon(void)
   AddNetFD(fds, sock, 0, 0);                    // sock, not replica, no timeout
 
   for (;;)
-  { npfd = 0; t = MTIME(0);
+  { if (bleft) goto Batched;                            // more of a batch
+
+    npfd = 0; t = MTIME(0);
     for (i = 0; i < MAX_NETFD; i++)
     { if (-1 != fds[i].fd)                              // not empty?
       { if (fds[i].to && fds[i].to < t)                 // handle timeout
@@ -681,8 +739,8 @@ void do_netdaemon(void)
           ASSERT(-1 != fds[j].fd);
           if (0 == fds[j].repl)                         // socket?
           { req.data.len = 0;
-            iov.iov_base = &req;
-            iov.iov_len  = sizeof(req);
+            iov.iov_base = netbuf;
+            iov.iov_len  = sizeof(netbuf);
             memset(&hdr, 0, sizeof(hdr));
             hdr.msg_iov        = &iov;
             hdr.msg_iovlen     = 1;
@@ -692,6 +750,22 @@ void do_netdaemon(void)
             if (bytes < 0)
             { do_log("nn_recvmsg(): %s\n", nn_strerror(nn_errno()));
             }
+            else if ((bytes >= (int) sizeof(DGPHeader)) &&
+                     (DGP_BATCH == netbuf[0]))
+            { bleft = BatchEntries(netbuf, bytes);
+              if (!bleft)
+              { do_log("malformed batch of %d bytes\n", bytes);
+                nn_freemsg(ctrl);
+                bytes = -1;
+              }
+              else
+              { bpos = outlen = sizeof(DGPHeader);
+                inbatch = 1;
+              }
+            }
+            else
+              memcpy(&req, netbuf,
+                     (bytes < (int) sizeof(req)) ? bytes : (int) sizeof(req));
           }
           else
           { s = DGP_ReplPingRecv(fds[j].repl-1);        // get PING reply
@@ -758,6 +832,17 @@ void do_netdaemon(void)
     if (nwaits) CheckLockWaits(sock, 0);                // parked LOCKs
     if (bytes < 0)                                      // no message?
     { continue;
+    }
+
+Batched:
+    if (inbatch)                                        // take the next one
+    { u_int head[2];                                    // id, length
+
+      bcopy(netbuf + bpos, head, sizeof(head));
+      bid = head[0];
+      bytes = ntohl(head[1]);
+      memcpy(&req, netbuf + bpos + sizeof(head), bytes);
+      bpos += sizeof(head) + bytes;
     }
 
     ps = NULL;
@@ -1046,6 +1131,23 @@ Send:
     if (DGP_ERR == rep.header.code)
       DGP_MkError(&rep, -(ERRZ82+ERRMLAST));
 
+    if (inbatch)                                        // collect the replies
+    { u_int head[2];
+      u_short len = rep.header.msglen;
+
+      head[0] = bid;
+      head[1] = htonl(len);
+      rep.header.remjob = htonl(rep.header.remjob);     // cvt to network fmt
+      rep.header.msglen = htons(len);
+      rep.data.len      = htons(rep.data.len);
+      memcpy(outbuf + outlen, head, sizeof(head));
+      memcpy(outbuf + outlen + sizeof(head), &rep, len);
+      outlen += sizeof(head) + len;
+      if (--bleft) continue;
+      inbatch = 0;
+      SendBatchReply(sock, outbuf, outlen, ctrl);
+      continue;
+    }
     SendReply(sock, &rep, ctrl);
   }
 #else

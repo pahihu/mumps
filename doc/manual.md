@@ -317,6 +317,12 @@ updates (`dgp_pipeline`) still use the connections of the jobs. A request
 without a reply is sent again after 10 seconds or less, except
 `$ZINCREMENT` and `LOCK +` or `-`, which get an error after
 `DGP_RECV_TIMEOUT`.
+Requests of
+different jobs which wait for the same server daemon are sent in one
+message, at most `^$SYSTEM("DGP_LINK_BATCH")` of them (1 to 24, default
+24; 1 turns this off). A server older than this feature does not
+understand such messages: upgrade servers first, or set 1. The replies of
+a batch are sent together, when its last request is done.
 Its log is `dgplink.log`.
 
 ### MUMPS environment replicas
@@ -985,6 +991,7 @@ Additional `^$SYSTEM` variables or changed behavior.
 | COMPIDXLOC         | Compile indexed locals.           | set with priv |
 | DGP_ID             | Network ID of the MUMPS environment  | no |
 | DGP_LINK | Server daemons used by the DGP link (prototype), 0 off | set with priv |
+| DGP_LINK_BATCH | Requests in one message of the DGP link, default 24 | set with priv |
 | DGP_LOCK_TIMEOUT   | LOCK timeout for network locks (0-60sec) | set with priv |
 | DGP_REPCLIENT_TIMEOUT | Timeout for replica connections (2-60sec) | set with priv |
 | DGP_REPSERVER_TIMEOUT | Timeout for replication server connections (0-60sec) | set with priv |

@@ -18,6 +18,11 @@
 // a while is sent again, unless doing it twice would differ: $ZINCREMENT and
 // the incremental LOCKs (L +, L -).
 //
+// Batching: a connection has at most LK_WINDOW data messages under way. What
+// arrives for it meanwhile goes together in the next one (DGP_BATCH), so a
+// single job is not delayed, and under load messages grow by themselves.
+// LOCKs are never batched or counted, as the server may hold them back.
+//
 // A slot's state word is (sequence << 3 | phase), so one compare-and-swap
 // checks both, and late replies for abandoned requests are dropped.
 
@@ -46,6 +51,7 @@
 #include <pthread.h>
 #include <nanomsg/nn.h>
 #include <nanomsg/reqrep.h>
+#include <nanomsg/tcp.h>
 #ifdef __linux__
 #include <sys/syscall.h>
 #include <linux/futex.h>
@@ -62,6 +68,9 @@ extern systab_struct *systab;
 #define STATE(seq, ph)  (((uint32_t) (seq) << 3) | (ph))
 #define SEQBITS         19                              // of the request id
 #define LK_CONNS        64                              // max server URLs
+#define LK_WINDOW       2                               // messages under way
+#define LK_EXPIRE       2                               // [s] forget one
+#define ENTRY           (2 * sizeof(u_int))             // batch entry header
 
 typedef struct {
     volatile uint32_t state;
@@ -158,6 +167,8 @@ linkseg *Attach(void)
 typedef struct {
     char url[VOL_FILENAME_MAX];
     int sock;
+    volatile u_int flight[LK_WINDOW];                   // ids under way, or 0
+    time_t since[LK_WINDOW];
 } linkconn;
 
 static linkconn conns[LK_CONNS];
@@ -190,11 +201,15 @@ void Deliver(u_int slot, u_int seq, const void *msg, int len, short err)
 
 static
 void *Receiver(void *arg)
-{ int sock = ((linkconn *) arg)->sock;
-  static __thread DGPReply rep;
+{ linkconn *conn = (linkconn *) arg;
+  int sock = conn->sock;
+  u_char *buf = (u_char *) malloc(DGP_BATCH_BYTES);
+  int w;
+
+  if (NULL == buf) return NULL;
 
   for (;;)
-  { struct nn_iovec iov = { &rep, sizeof(rep) };
+  { struct nn_iovec iov = { buf, DGP_BATCH_BYTES };
     struct nn_msghdr hdr;
     struct nn_cmsghdr *c;
     void *ctrl = NULL;
@@ -216,9 +231,31 @@ void *Receiver(void *arg)
       }
     }
     nn_freemsg(ctrl);
-    if (id & 0x80000000)
-      Deliver((id & 0x7FFFFFFF) >> SEQBITS, id & ((1 << SEQBITS) - 1),
-              &rep, bytes, 0);
+    if (!(id & 0x80000000) || (bytes < (int) sizeof(DGPHeader))) continue;
+    for (w = 0; w < LK_WINDOW; w++)
+    { if (Swap(&conn->flight[w], id, 0))                // room for the next
+      { __atomic_add_fetch(&seg->doorbell, 1, __ATOMIC_ACQ_REL);
+        Wake(&seg->doorbell);
+      }
+    }
+    if (DGP_BATCH != buf[0])
+    { Deliver((id & 0x7FFFFFFF) >> SEQBITS, id & ((1 << SEQBITS) - 1),
+              buf, bytes, 0);
+    }
+    else
+    { int pos = sizeof(DGPHeader);
+      u_int head[2];                                    // id, length
+
+      while (pos + (int) ENTRY <= bytes)
+      { bcopy(buf + pos, head, ENTRY);
+        id = ntohl(head[0]);
+        pos += ENTRY;
+        if (ntohl(head[1]) > (u_int) (bytes - pos)) break;
+        Deliver((id & 0x7FFFFFFF) >> SEQBITS, id & ((1 << SEQBITS) - 1),
+                buf + pos, ntohl(head[1]), 0);
+        pos += ntohl(head[1]);
+      }
+    }
   }
   return NULL;
 }
@@ -235,6 +272,8 @@ linkconn *Connection(const char *url)
   c = &conns[nconns];
   c->sock = nn_socket(AF_SP_RAW, NN_REQ);
   if (c->sock < 0) return NULL;
+  i = 1;                                                // no Nagle delays
+  (void) nn_setsockopt(c->sock, NN_TCP, NN_TCP_NODELAY, &i, sizeof(i));
   strcpy(c->url, url);
   if ((nn_connect(c->sock, url) < 0) || pthread_create(&t, NULL, Receiver, c))
   { nn_close(c->sock);
@@ -244,6 +283,7 @@ linkconn *Connection(const char *url)
   return c;
 }
 
+static u_long nmsgs = 0, nreqs = 0;                     // for the log
 static uint32_t sentv[MAX_JOB];                         // state when sent
 static time_t sentt[MAX_JOB];                           // and when
 
@@ -281,30 +321,156 @@ int Forward(u_int i, uint32_t v, int again)
   hdr.msg_iovlen = 2;
   sentv[i] = STATE(v >> 3, LK_SENT);
   sentt[i] = time(NULL);
-  if (nn_sendmsg(c->sock, &hdr, NN_DONTWAIT) >= 0) return 0;
+  if (nn_sendmsg(c->sock, &hdr, NN_DONTWAIT) >= 0)
+  { nmsgs++; nreqs++;
+    return 0;
+  }
   if (nn_errno() == EAGAIN)                             // try again later
     return again ? 0 : Swap(&s->state, STATE(v >> 3, LK_SENT), v);
   Deliver(i, seq, NULL, 0, -(DGP_ErrNo()+ERRMLAST+ERRZLAST));
   return 0;
 }
 
+typedef struct {
+    linkconn *conn;                                     // NULL: taken
+    u_int slot;
+    uint32_t state;
+} waiting;
+
+// Send one message with up to max of the waiting requests of connection c.
+// Returns 1 if the connection cannot take it yet.
+static
+int SendBatch(linkconn *c, int w, waiting *list, int n, int max)
+{ static u_char buf[DGP_BATCH_BYTES];
+  static waiting in[DGP_BATCH_MAX];
+  DGPHeader *header = (DGPHeader *) buf;
+  struct nn_iovec iov[2];
+  struct nn_msghdr hdr;
+  int pos = sizeof(DGPHeader);
+  int count = 0;
+  u_int reqid = 0;
+  time_t now = time(NULL);
+  int i, err;
+
+  for (i = 0; (i < n) && (count < max); i++)
+  { linkslot *s;
+    uint32_t v = list[i].state;
+    u_int head[2];
+    int len;
+
+    if (list[i].conn != c) continue;
+    list[i].conn = NULL;
+    s = &seg->slot[list[i].slot];
+    len = s->reqlen;
+    if ((len < 0) || (len > (int) sizeof(DGPRequest))) continue;
+    bcopy(&s->req, buf + pos + ENTRY, len);
+    // fails if the job gave up, so a torn copy is never sent
+    if (!Swap(&s->state, v, STATE(v >> 3, LK_SENT))) continue;
+    head[0] = htonl(0x80000000 | (list[i].slot << SEQBITS) |
+                    ((v >> 3) & ((1 << SEQBITS) - 1)));
+    head[1] = htonl(len);
+    bcopy(head, buf + pos, ENTRY);
+    if (!count) reqid = head[0];                        // names the message
+    pos += ENTRY + len;
+    in[count++] = list[i];
+    sentv[list[i].slot] = STATE(v >> 3, LK_SENT);
+    sentt[list[i].slot] = now;
+  }
+  if (!count) return 0;
+
+  iov[0].iov_base = &reqid;  iov[0].iov_len = sizeof(reqid);
+  if (1 == count)                                       // a plain message
+  { iov[1].iov_base = buf + sizeof(DGPHeader) + ENTRY;
+    iov[1].iov_len  = pos - sizeof(DGPHeader) - ENTRY;
+  }
+  else
+  { bzero(header, sizeof(DGPHeader));
+    header->code    = DGP_BATCH;
+    header->version = DGP_VERSION;
+    header->hdrlen  = sizeof(DGPHeader);
+    iov[1].iov_base = buf;
+    iov[1].iov_len  = pos;
+  }
+  memset(&hdr, 0, sizeof(hdr));
+  hdr.msg_iov = iov;
+  hdr.msg_iovlen = 2;
+  c->since[w] = now;
+  __atomic_store_n(&c->flight[w], ntohl(reqid), __ATOMIC_RELEASE);
+  if (nn_sendmsg(c->sock, &hdr, NN_DONTWAIT) >= 0)
+  { nmsgs++; nreqs += count;
+    return 0;
+  }
+  err = nn_errno();
+  c->flight[w] = 0;
+  for (i = 0; i < count; i++)
+  { uint32_t v = in[i].state;
+
+    if (EAGAIN == err)                                  // try again later
+      (void) Swap(&seg->slot[in[i].slot].state, STATE(v >> 3, LK_SENT), v);
+    else
+      Deliver(in[i].slot, (v >> 3) & ((1 << SEQBITS) - 1), NULL, 0,
+              -(DGP_ErrNo()+ERRMLAST+ERRZLAST));
+  }
+  return EAGAIN == err;
+}
+
+// Send the waiting requests, as far as the windows of the connections allow
+static
+int SendWaiting(waiting *list, int n, int max)
+{ int i, w, again = 0;
+  time_t now = time(NULL);
+
+  for (i = 0; i < nconns; i++)
+  { linkconn *c = &conns[i];
+
+    for (w = 0; w < LK_WINDOW; w++)
+    { if (c->flight[w] && (now - c->since[w] < LK_EXPIRE)) continue;
+      again |= SendBatch(c, w, list, n, max);
+    }
+  }
+  return again;
+}
+
 static
 void LinkMain(void)
 { uint32_t bell;
-  int i, again;
+  static waiting list[MAX_JOB];
+  int i, j, n, max, again, first = 0;
 
   while (!seg->stop && !shm_vols[0]->dismount_flag)
   { bell = __atomic_load_n(&seg->doorbell, __ATOMIC_ACQUIRE);
     again = 0;
-    for (i = 0; i < seg->nslots; i++)
-    { uint32_t v = __atomic_load_n(&seg->slot[i].state, __ATOMIC_ACQUIRE);
-      if (PHASE(v) == LK_REQ) again |= Forward(i, v, 0);
+    n = 0;
+    max = systab->dgpBATCH;                             // 1: no batching
+    first = (first + 1) % seg->nslots;                  // take turns
+    for (j = 0; j < seg->nslots; j++)
+    { uint32_t v;
+
+      i = (first + j) % seg->nslots;
+      v = __atomic_load_n(&seg->slot[i].state, __ATOMIC_ACQUIRE);
+      if (PHASE(v) == LK_REQ)
+      { u_char code = seg->slot[i].req.header.code;
+        char url[VOL_FILENAME_MAX];
+
+        bcopy(seg->slot[i].url, url, sizeof(url));
+        url[sizeof(url) - 1] = '\0';
+        if ((max > 1) && DGP_BATCHABLE(code) &&
+            (NULL != (list[n].conn = Connection(url))))
+        { list[n].slot = i;
+          list[n++].state = v;
+        }
+        else
+          again |= Forward(i, v, 0);
+      }
       else if ((v == sentv[i]) && (time(NULL) - sentt[i] >= ResendAfter()))
         (void) Forward(i, v, 1);                        // lost on the way?
     }
-    // sleeps only if no request arrived since the scan began
+    if (n) again |= SendWaiting(list, n, max);
+    // sleeps only if nothing arrived since the scan began
     Wait(&seg->doorbell, bell, again ? 1 : 500);
   }
+  fprintf(stderr, "link ends: %lu requests in %lu messages\n", nreqs, nmsgs);
+  fflush(stderr);
   seg->pid = 0;
   shmctl(segid, IPC_RMID, NULL);
   _exit(0);                                             // ends the threads

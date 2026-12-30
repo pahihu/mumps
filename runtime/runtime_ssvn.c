@@ -433,6 +433,10 @@ short SS_Get(mvar *var, u_char *buf)            // get ssvn data
       { return itocstring(buf, systab->dgpRCVTO);// return the value
       }
       if ((nsubs == 1) &&
+	  (strncasecmp( (char *) subs[0]->buf, "dgp_link_batch\0", 15) == 0))
+      { return itocstring(buf, systab->dgpBATCH);// return the value
+      }
+      if ((nsubs == 1) &&
 	  (strncasecmp( (char *) subs[0]->buf, "dgp_link\0", 9) == 0))
       { return itocstring(buf, DGP_LinkWorkers());// return the value
       }
@@ -976,6 +980,13 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
       { j = cstringtoi(data);
 	if (j < -1) return -ERRM28;
         systab->dgpRCVTO = j;
+	return 0;				// and exit
+      }
+      if ((nsubs == 1) &&
+	  (strncasecmp( (char *) subs[0]->buf, "dgp_link_batch\0", 15) == 0))
+      { j = cstringtoi(data);
+	if ((j < 1) || (j > DGP_BATCH_MAX)) return -ERRM28;
+        systab->dgpBATCH = j;
 	return 0;				// and exit
       }
       if ((nsubs == 1) &&
