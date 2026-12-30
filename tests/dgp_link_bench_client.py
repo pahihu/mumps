@@ -16,6 +16,7 @@ ap.add_argument('--ops', type=int, default=2000, help='per job, in the throughpu
 ap.add_argument('--single', type=int, default=20000, help='operations of the latency runs')
 ap.add_argument('--rounds', type=int, default=3)
 ap.add_argument('--window', type=int, default=2, help='messages under way, batched runs (1-16)')
+ap.add_argument('--log', default='/tmp/dgplink.log', help='where to keep the log of the link')
 ap.add_argument('--only', default='GET,SET,ORDER,MIX,LOCK')
 ap.add_argument('--csv', default='dgp_bench.csv', help='every measurement')
 a = ap.parse_args()
@@ -189,5 +190,11 @@ try:
 finally:
     if started:
         subprocess.run([M, f'{D}/C'], input='K ^$J\nH\n', capture_output=True, text=True, timeout=60)
-        time.sleep(3)
+        time.sleep(3)           # the link writes its last line when it ends
+    if os.path.exists(f'{D}/dgplink.log'):
+        try:
+            shutil.copyfile(f'{D}/dgplink.log', a.log)
+            print(f'log of the link: {a.log}')
+        except OSError as e:
+            print(f'cannot copy the log of the link: {e}')
     shutil.rmtree(D, ignore_errors=True)
