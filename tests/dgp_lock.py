@@ -128,6 +128,12 @@ try:
     m('S', 'S ^$SYSTEM("VOL",2,"LOCAL_NAME")="REM"',
       f'S ^$SYSTEM("VOL",2,"FILE")="tcp://127.0.0.1:{PORT["P"]}/DBV"')
 
+    # the value argument of a node without data must not get what an earlier
+    # request (here a LOCK) left in the server
+    r = m('P', f'K {REM}v S {REM}v(1)="a",{REM}v(2,1)="b" L {REM}leftover L',
+          f'S V="old" W $O({REM}v(1),1,V),",",V S W="old" W ",",$D({REM}v(2),W),",",W')
+    check('remote $ORDER/$DATA of a node without data keep the variable', r, '2,old,10,old')
+
     # ^a belongs to system 1, ^b to system 3: system 3 must take ^a first
     holder = job('P', 'L +^a H 6')
     time.sleep(1)

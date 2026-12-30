@@ -867,6 +867,12 @@ void do_netdaemon(void)
     { continue;
     }
 
+    // $ORDER, $QUERY and $DATA set the value only if there is one, and cstr
+    // still holds what an earlier request left there
+    if ((DGP_ORDV == req.header.code) || (DGP_QRYV == req.header.code) ||
+        (DGP_DATV == req.header.code))
+      cstr.len = VAR_UNDEFINED;
+
     switch (req.header.code)
     { case DGP_MNTV:
         req.data.buf[req.data.len] = '\0';		// terminate VOL name
