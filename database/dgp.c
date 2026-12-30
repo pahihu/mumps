@@ -701,6 +701,7 @@ short DGP_Dialog(int vol, DGPRequest *req, DGPReply *rep)
 { short s = DGP_Barrier();                              // pipelined updates first
 
   if (s < 0) return s;
+  if (DGP_LinkDialog(vol, req, rep, &s)) return s;      // link process, if on
   return DGP_Dialog2(vol, req, rep, 1);
 }
 

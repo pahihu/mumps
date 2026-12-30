@@ -1,6 +1,6 @@
 // File: mumps/database/dgp_link.c
 //
-// PROTOTYPE: one DGP link process per system for remote $GET and SET.
+// PROTOTYPE: one DGP link process per system for synchronous remote requests.
 // Enabled with S ^$SYSTEM("DGP_LINK")=n, disabled with 0.
 //
 // A job puts its request into its own slot of a shared memory segment and
@@ -8,9 +8,15 @@
 // URL), and a receiver thread puts the reply back into the slot. The job does
 // not use nanomsg for these requests.
 //
-// The workers on the server are its network daemons: job J uses the daemon at
-// port base+(J mod n), base being the port in the VOL's URL. A job thus always
-// talks to the same daemon.
+// The workers on the server are its network daemons, base being the port in
+// the VOL's URL. A volume has many readers but one writer, so SET, KILL,
+// $ZINCREMENT and LOCKs all go to the daemon at base, and with n > 1 the reads
+// of job J go to base+1+(J mod n-1). A job waits for each reply, so its
+// requests are applied in order whichever daemon takes them.
+//
+// nanomsg does not re-send on a raw socket. A request which has no reply after
+// a while is sent again, unless doing it twice would differ: $ZINCREMENT and
+// the incremental LOCKs (L +, L -).
 //
 // A slot's state word is (sequence << 3 | phase), so one compare-and-swap
 // checks both, and late replies for abandoned requests are dropped.
@@ -76,6 +82,27 @@ typedef struct {
 
 static linkseg *seg = NULL;                             // attached segment
 static int segid = -1;
+
+static
+int IsRead(u_char code)
+{ return (DGP_GETV == code) || (DGP_ORDV == code) ||
+         (DGP_QRYV == code) || (DGP_DATV == code);
+}
+
+static
+int MayResend(u_char code)
+{ return IsRead(code) || (DGP_SETV == code) || (DGP_KILV == code) ||
+         (DGP_LOKV == code) || (DGP_ULOK == code);
+}
+
+// Seconds without a reply before sending again
+static
+int ResendAfter(void)
+{ int to = systab->dgpRCVTO;
+
+  if ((-1 == to) || (to >= 60)) return 10;
+  return (to < 12) ? 2 : to / 6;
+}
 
 // --- sleep and wake on a word in shared memory
 static
@@ -154,6 +181,7 @@ void Deliver(u_int slot, u_int seq, const void *msg, int len, short err)
   }
   else
   { s->rep.header.code = DGP_SER;
+    s->rep.header.msglen = htons(sizeof(DGPHeader) + sizeof(short));
     s->rep.data.len = htons(err);
   }
   __atomic_store_n(&s->state, STATE(v >> 3, LK_REPLY), __ATOMIC_RELEASE);
@@ -216,10 +244,14 @@ linkconn *Connection(const char *url)
   return c;
 }
 
-// Send the request of one slot. Returns 1 if the connection cannot take it
-// yet; the sender never blocks, so one dead server does not delay the others.
+static uint32_t sentv[MAX_JOB];                         // state when sent
+static time_t sentt[MAX_JOB];                           // and when
+
+// Send (again) the request of one slot. Returns 1 if the connection cannot
+// take it yet; the sender never blocks, so one dead server does not delay the
+// others.
 static
-int Forward(u_int i, uint32_t v)
+int Forward(u_int i, uint32_t v, int again)
 { linkslot *s = &seg->slot[i];
   static DGPRequest req;
   char url[VOL_FILENAME_MAX];
@@ -235,6 +267,7 @@ int Forward(u_int i, uint32_t v)
   bcopy(s->url, url, sizeof(url));
   // fails if the job gave up, so a torn copy is never sent
   if (!Swap(&s->state, v, STATE(v >> 3, LK_SENT))) return 0;
+  if (again && !MayResend(req.header.code)) return 0;
   c = Connection(url);
   if (NULL == c)
   { Deliver(i, seq, NULL, 0, -(ERRZ96+ERRMLAST));
@@ -246,9 +279,11 @@ int Forward(u_int i, uint32_t v)
   memset(&hdr, 0, sizeof(hdr));
   hdr.msg_iov = iov;
   hdr.msg_iovlen = 2;
+  sentv[i] = STATE(v >> 3, LK_SENT);
+  sentt[i] = time(NULL);
   if (nn_sendmsg(c->sock, &hdr, NN_DONTWAIT) >= 0) return 0;
   if (nn_errno() == EAGAIN)                             // try again later
-    return Swap(&s->state, STATE(v >> 3, LK_SENT), v);
+    return again ? 0 : Swap(&s->state, STATE(v >> 3, LK_SENT), v);
   Deliver(i, seq, NULL, 0, -(DGP_ErrNo()+ERRMLAST+ERRZLAST));
   return 0;
 }
@@ -263,7 +298,9 @@ void LinkMain(void)
     again = 0;
     for (i = 0; i < seg->nslots; i++)
     { uint32_t v = __atomic_load_n(&seg->slot[i].state, __ATOMIC_ACQUIRE);
-      if (PHASE(v) == LK_REQ) again |= Forward(i, v);
+      if (PHASE(v) == LK_REQ) again |= Forward(i, v, 0);
+      else if ((v == sentv[i]) && (time(NULL) - sentt[i] >= ResendAfter()))
+        (void) Forward(i, v, 1);                        // lost on the way?
     }
     // sleeps only if no request arrived since the scan began
     Wait(&seg->doorbell, bell, again ? 1 : 500);
@@ -292,8 +329,9 @@ int DGP_LinkDialog(int vol, DGPRequest *req, DGPReply *rep, short *status)
   linkslot *s;
   uint32_t v, seq;
   time_t start;
-  short len;
-  int w;
+  u_char code = req->header.code;
+  u_short msglen;
+  int w, limit;
 
   if ((systab->dgpLINKID < 0) || partab.daemon || (NULL == partab.jobtab) ||
       (NULL == SHM_GET(shm_vols[vol]->vollab_ref)))     // not mounted yet
@@ -315,7 +353,11 @@ int DGP_LinkDialog(int vol, DGPRequest *req, DGPReply *rep, short *status)
   }
   seq = ((v >> 3) + 1) & 0x1FFFFFFF;
   if (DGP_GetConnectionURL(shm_vols[vol]->file_name, s->url) < 0) return 0;
-  AddPort(s->url, MV1_PID % w);
+  if (IsRead(code) && (w > 1))                          // writes and LOCKs: base
+    AddPort(s->url, 1 + MV1_PID % (w - 1));
+  if (systab->dgpDUMPMSG)
+  { DGP_MsgDump("Link      ", 1, &req->header, req->data.len, 0);
+  }
   s->reqlen = req->header.msglen;
   bcopy(req, &s->req, req->header.msglen);
   s->req.header.remjob = htonl(req->header.remjob);
@@ -325,6 +367,9 @@ int DGP_LinkDialog(int vol, DGPRequest *req, DGPReply *rep, short *status)
   __atomic_add_fetch(&l->doorbell, 1, __ATOMIC_ACQ_REL);
   Wake(&l->doorbell);
 
+  limit = systab->dgpRCVTO;                             // LOCK: longer wait
+  if ((-1 != limit) && ((DGP_LOKV == code) || (DGP_ZALL == code)))
+    limit += DGP_MAX_LOCKTO;
   start = MTIME(0);
   for (;;)
   { v = __atomic_load_n(&s->state, __ATOMIC_ACQUIRE);
@@ -336,8 +381,7 @@ int DGP_LinkDialog(int vol, DGPRequest *req, DGPReply *rep, short *status)
         return 0;                                       // was never sent
     }
     else if (!(partab.jobtab->trap & (SIG_CC | SIG_QUIT | SIG_TERM | SIG_STOP))
-             && ((-1 == systab->dgpRCVTO) ||
-                 (MTIME(0) - start <= systab->dgpRCVTO)))
+             && ((-1 == limit) || (MTIME(0) - start <= limit)))
       continue;
     // give up, unless the reply is just arriving
     if (Swap(&s->state, STATE(seq, LK_REQ),  STATE(seq, LK_IDLE)) ||
@@ -351,17 +395,22 @@ int DGP_LinkDialog(int vol, DGPRequest *req, DGPReply *rep, short *status)
     }
   }
 
-  len = ntohs(s->rep.data.len);
-  rep->header = s->rep.header;
+  // the whole message: $ORDER and $QUERY append a value after the data
+  msglen = ntohs(s->rep.header.msglen);
+  if ((msglen < sizeof(DGPHeader) + sizeof(short)) || (msglen > sizeof(DGPReply)))
+    msglen = sizeof(DGPHeader) + sizeof(short);
+  bcopy(&s->rep, rep, msglen);
   rep->header.remjob = ntohl(rep->header.remjob);
   rep->header.msglen = ntohs(rep->header.msglen);
-  rep->data.len = len;
+  rep->data.len      = ntohs(rep->data.len);
+  if (systab->dgpDUMPMSG)
+  { DGP_MsgDump("Link      ", 0, &rep->header, rep->data.len, 0);
+  }
   if (DGP_SER == rep->header.code)
-  { if (len == -(ERRZ85+ERRMLAST)) return 0;            // server restart: it
-    *status = len;                                      //   applied nothing
+  { if (rep->data.len == -(ERRZ85+ERRMLAST)) return 0;  // server restart: it
+    *status = rep->data.len;                            //   applied nothing
     return 1;
   }
-  if (len > 0) bcopy(&s->rep.data.buf[0], &rep->data.buf[0], len);
   *status = 0;
   return 1;
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """DGP link prototype tests.  Usage: tests/dgp_link.py [./mumps] [baseport]
 C is system 1 and mounts S, system 2, as REM. Linux only."""
-import glob, os, re, signal, subprocess, sys, tempfile, time
+import glob, os, re, signal, socket, subprocess, sys, tempfile, threading, time
 
 M = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else './mumps')
 BASE = int(sys.argv[2]) if len(sys.argv) > 2 else 9400
@@ -61,6 +61,44 @@ def linkpid():
         except OSError:
             pass
 
+class Proxy:
+    """TCP relay which can lose what the client sends, or the connection."""
+    def __init__(self, port, target):
+        self.swallow, self.conns, self.target = False, [], target
+        self.srv = socket.socket()
+        self.srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.srv.bind(('127.0.0.1', port))
+        self.srv.listen(64)
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while True:
+            c, _ = self.srv.accept()
+            try:
+                s = socket.create_connection(('127.0.0.1', self.target))
+            except OSError:                             # server is down
+                c.close()
+                continue
+            self.conns += [c, s]
+            for a, b, up in ((c, s, True), (s, c, False)):
+                threading.Thread(target=self.pump, args=(a, b, up), daemon=True).start()
+
+    def pump(self, a, b, up):
+        try:
+            while True:
+                d = a.recv(65536)
+                if not d:
+                    break
+                if not (up and self.swallow):
+                    b.sendall(d)
+        except OSError:
+            pass
+        for x in (a, b):
+            try:
+                x.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
 def start(e, sysid, port, jobs='70'):
     subprocess.run([M, '-j', jobs, '-g', '20', '-r', '4', '-i', str(sysid), '-n', '4',
                     '-u', 'tcp://127.0.0.1', '-p', str(port), e], cwd=D,
@@ -105,8 +143,43 @@ try:
     res = [out(w) for w in ws]
     check('20 jobs, 300 SET+GET each', res == ['err:0'] * 20, res)
 
-    r = m('C', f'L +{REM}lk S {REM}o=1 L -{REM}lk W $O({REM}t("")),{REM}o')
-    check('LOCK and $ORDER still go direct', r == '01', r)
+    # every operation: the same answers with the link as without
+    ops = [f'K {REM}g S {REM}g(1)="a",{REM}g(2,1)="b",{REM}g(3)="c"',
+           f'W $O({REM}g("")),$O({REM}g(1)),$O({REM}g(""),-1),$O({REM}g(3))="",!',
+           f'W $O({REM}g(1),1,V)," ",$G(V,"-"),!',
+           f'S X=$Q({REM}g) W X,!  W $Q(@X),!',
+           f'W $D({REM}g),$D({REM}g(1)),$D({REM}g(2)),$D({REM}g(9)),!',
+           f'K {REM}g(1) W $D({REM}g(1)),$O({REM}g("")),!',
+           f'W $ZINCREMENT({REM}g("n"),5),",",$ZINCREMENT({REM}g("n")),!',
+           f'L {REM}lk W $T L +{REM}lk2:1 W $T L -{REM}lk2 L  W "u",!']
+    linked = m('C', *ops)
+    m('C', 'S ^$SYSTEM("DGP_LINK")=0')
+    direct = m('C', *ops)
+    m('C', 'S ^$SYSTEM("DGP_LINK")=4')
+    check('all operations: link and direct agree', linked == direct and '11' in linked,
+          (linked, direct))
+
+    for name, op in (('$ORDER', f'W $O({REM}g(""))'), ('LOCK', f'L +{REM}st:1 W $T'),
+                     ('KILL', f'K {REM}st W 1')):
+        os.kill(linkpid(), signal.SIGSTOP)
+        w = job('C', op)
+        time.sleep(1.5)
+        check(f'{name} goes over the link', w.poll() is None)
+        os.kill(linkpid(), signal.SIGCONT)
+        out(w)
+
+    holder = job('S', 'L +^held H 8')
+    time.sleep(1)
+    t = time.time()
+    m('S', 'S ^$SYSTEM("DGP_LOCK_TIMEOUT")=20')
+    m('C', 'S ^$SYSTEM("DGP_LOCK_TIMEOUT")=20')
+    w = job('C', f'L +{REM}held:20 W $T')
+    time.sleep(1)
+    r = m('C', f'W {REM}a')
+    check('a waiting LOCK does not delay others', r == 'x', r)
+    out(holder)
+    r = out(w)
+    check('  and is granted when free', r == '1', r)
 
     w = job('C', f'W {REM}a H 5 W {REM}a')
     time.sleep(2)
@@ -131,12 +204,41 @@ try:
     t = time.time()
     r = m('C', f'W {REM}a')
     t = time.time() - t
-    check('hung server: GET fails after the receive timeout', 'Z96' in r and 2 < t < 8, (r, t))
+    # twice the timeout: for the GET, and for the unlock when the job ends
+    check('hung server: GET fails after the receive timeout', 'Z96' in r and 2 < t < 12, (r, t))
     for p in daemons:
         os.kill(p, signal.SIGCONT)
     time.sleep(1)
     r = m('C', f'W {REM}a')
     check('  and works afterwards', r == 'x', r)
+
+    # requests lost on the way are sent again
+    proxy = Proxy(BASE + 150, BASE + 100)
+    m('C', f'S ^$SYSTEM("VOL",3,"LOCAL_NAME")="VIA"',
+      f'S ^$SYSTEM("VOL",3,"FILE")="tcp://127.0.0.1:{BASE + 150}/DBV"')
+    m('C', 'S ^$SYSTEM("DGP_LINK")=1', 'S ^$SYSTEM("DGP_RECV_TIMEOUT")=30')
+    via = '^["MGR","VIA"]'
+    r = m('C', f'W {via}a')
+    check('through the proxy', r == 'x', r)
+    for name, op, want in (('GET', f'W {via}a', 'x'), ('SET', f'S {via}r=7 W {via}r', '7')):
+        proxy.swallow = True
+        t = time.time()
+        w = job('C', op)
+        time.sleep(1)
+        proxy.swallow = False
+        r = out(w)
+        t = time.time() - t
+        check(f'a lost {name} is sent again', r == want and 3 < t < 15, (r, t))
+    m('C', 'S ^$SYSTEM("DGP_RECV_TIMEOUT")=6')
+    proxy.swallow = True
+    w = job('C', f'W $ZINCREMENT({via}z)')
+    time.sleep(1)
+    proxy.swallow = False
+    r = out(w)
+    check('a lost $ZINCREMENT is not: error', 'Z96' in r, r)
+    r = m('C', f'W $D({via}z)')
+    check('  and nothing was applied', r == '0', r)
+    m('C', 'S ^$SYSTEM("DGP_LINK")=4', 'S ^$SYSTEM("DGP_RECV_TIMEOUT")=3')
 
     m('S', 'K ^$J')
     time.sleep(3)
@@ -151,8 +253,11 @@ try:
 finally:
     for e in 'CS':
         m(e, 'K ^$J')
-    time.sleep(3)
-    check('shutdown: no process left', not procs('C') and linkpid() is None)
+    for _ in range(20):
+        time.sleep(1)
+        if not (procs('C') or procs('S') or linkpid() or segments() != before):
+            break
+    check('shutdown: no process left', not procs('C') and not procs('S') and linkpid() is None)
     check('  and no shared memory', segments() == before, (before, segments()))
     print(f'environments left in {D}')
 print(f'{len(failed)} failed')

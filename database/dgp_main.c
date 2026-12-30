@@ -30,8 +30,7 @@ short DGP_Get(int vol, mvar *var, u_char *buf)
   short s;
   
   DGP_MkRequest(&req, DGP_GETV, 0, var, 0, NULL);
-  if (DGP_PipeOn() || !DGP_LinkDialog(vol, &req, &rep, &s))
-    s = DGP_Dialog(vol, &req, &rep);
+  s = DGP_Dialog(vol, &req, &rep);
   if (s < 0) return s;
   if (buf)
   { bcopy(&rep.data.buf[0], buf, rep.data.len);
@@ -51,8 +50,7 @@ short DGP_Set(int vol, mvar *var, cstring *data)
   { s = DGP_PipeUpdate(vol, &req);                      // don't wait
     return (s < 0) ? s : data->len;
   }
-  if (!DGP_LinkDialog(vol, &req, &rep, &s))
-    s = DGP_Dialog(vol, &req, &rep);
+  s = DGP_Dialog(vol, &req, &rep);
   if (s < 0) return s;
   return rep.data.len;
 }
