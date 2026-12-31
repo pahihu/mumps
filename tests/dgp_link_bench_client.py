@@ -78,8 +78,10 @@ def many(op, spread):
     for j in range(a.jobs):
         p, r = popen(), rem(j % spread)
         # touch the server first, so connecting is not timed
-        p.stdin.write(f'S X={r}d(0) S ^ready($J)=1 L +^gate($J) '
-                      f'W "go",! {LOOPS[op].format(n=a.ops, r=r)} S ^done($J)=1 W "end",!\nH\n')
+        # FOR repeats the rest of its line, so the loop has a line of its own
+        p.stdin.write(f'S X={r}d(0) S ^ready($J)=1 L +^gate($J) W "go",!\n'
+                      f'{LOOPS[op].format(n=a.ops, r=r)}\n'
+                      'S ^done($J)=1 W "end",!\nH\n')
         p.stdin.close()
         jobs.append(p)
     count = 'S N=0,X="" F  S X=$O(^{}(X)) Q:X=""  S N=N+1'
