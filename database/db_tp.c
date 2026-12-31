@@ -45,6 +45,7 @@
 
 #define TP_MAXCHANGE    (64 << 20)              // bytes of changes
 #define TP_GATESLEEP    2000                    // microseconds
+#define TP_MAXBATCH     1024                    // blocks validated per lock
 
 int tp_repl_held = 0;                           // commit has SEM_REPL
 
@@ -656,37 +657,68 @@ short TPG_Serial(int on)                        // lock out other writers
   return 0;
 }
 
-// Are the blocks we read of a volume what they were? Holds the exclusive lock
-// of the volume while it looks. 0 same, 1 changed, <0 error
+// Are the blocks we read of a volume what they were? If there are many, we
+// hold the commit gate, so no job can change a block before we are done: they
+// can be looked at in batches which fit in the buffer cache, giving up the
+// lock in between.
+static size_t batch_size(int vol)
+{ size_t batch = shm_vols[vol]->num_gbd / 4;    // leave room for others
+
+  if (batch > TP_MAXBATCH) batch = TP_MAXBATCH; // and do not hold the lock long
+  return batch ? batch : 1;
+}
+
+// Can the read set be checked while holding one lock once? If not, a commit
+// which has nothing to write must take the gate too.
+static int one_batch(void)
+{ size_t k, n = 0;
+  int vol = -1;
+
+  for (k = 0; k < rs_cap; k++)
+    if (rs[k].block)
+    { if (vol >= 0 && rs[k].vol != (u_int) vol) return 0;
+      vol = rs[k].vol;
+      n++;
+    }
+  return !n || n <= batch_size(vol);
+}
+
+// 0 same, 1 changed, <0 error
 static short validate_vol(int vol)
-{ size_t i, n = 0;
+{ size_t i = 0, n = 0, batch, k;
   short s;
   int changed = 0;
 
-  for (i = 0; i < rs_cap; i++)
-    if (rs[i].block && rs[i].vol == (u_int) vol) n++;
+  for (k = 0; k < rs_cap; k++)
+    if (rs[k].block && rs[k].vol == (u_int) vol) n++;
   if (!n) return 0;
   volnum = vol + 1;
-  if (n + 4 * MAXTREEDEPTH > (size_t) shm_vols[vol]->num_gbd / 2)
-    return -(ERRZ100 + ERRMLAST);               // cannot be held in the cache
-  curr_lock = 0;
-  writing = 0;
-  Get_GBDsEx(n + 2 * MAXTREEDEPTH, 0);          // returns with WRITE lock
-  for (i = 0; i < rs_cap && !changed; i++)
-  { DB_Block *b;
-    if (!rs[i].block || rs[i].vol != (u_int) vol) continue;
-    level = 0;
-    s = Get_block_raw(rs[i].block);
-    if (s < 0)
-    { SemOp(SEM_GLOBAL, -curr_lock);
-      return s;
+  batch = batch_size(vol);
+  while (n && !changed)
+  { size_t todo = n < batch ? n : batch;
+
+    curr_lock = 0;
+    writing = 0;
+    Get_GBDsEx(todo + 2 * MAXTREEDEPTH, 0);     // returns with WRITE lock
+    for (; todo && !changed; i++)
+    { DB_Block *b;
+      if (!rs[i].block || rs[i].vol != (u_int) vol) continue;
+      todo--;
+      n--;
+      level = 0;
+      s = Get_block_raw(rs[i].block);
+      if (s < 0)
+      { level = -1;
+        SemOp(SEM_GLOBAL, -curr_lock);
+        return s;
+      }
+      b = SHM_GET(blk[0]->mem_ref);
+      if ((((u_int64) b->blkver_hi << 32) | b->blkver_lo) != rs[i].ver)
+        changed = 1;
     }
-    b = SHM_GET(blk[0]->mem_ref);
-    if ((((u_int64) b->blkver_hi << 32) | b->blkver_lo) != rs[i].ver)
-      changed = 1;
+    level = -1;
+    SemOp(SEM_GLOBAL, -curr_lock);
   }
-  level = -1;
-  SemOp(SEM_GLOBAL, -curr_lock);
   return changed;
 }
 
@@ -739,7 +771,14 @@ short TPG_Commit(void)                          // 0 done, 1 changed, <0 error
 
   rs_on = 0;                                    // our own reads do not count
   if (!writes)                                  // nothing to write
-  { s = validate();
+  { int gate = !serial && !one_batch();
+    if (gate)
+    { s = gate_take();                          // no SEM_REPL: no updates
+      if (s < 0) return s;
+      gate_mine = 1;
+    }
+    s = validate();
+    if (gate) TPG_Serial(0);
     if (s == 0) TPG_Reset();
     return s;
   }
