@@ -17,7 +17,9 @@ uint64_t NToHLL(uint64_t netlonglong);
 
 // Both ends check it. Change it when an older system would misread a message.
 // 1: stable branch (and development-on-stable before the check)
-#define DGP_VERSION	 2
+// 2: version checked, batches
+// 3: request tags of the DGP link, LOCKs in batches
+#define DGP_VERSION	 3
 
 #define DGP_ERR	 	 0
 #define DGP_LOKV	 2	/* L ^GLB 	*/
@@ -48,11 +50,17 @@ uint64_t NToHLL(uint64_t netlonglong);
 #define DGP_WINDOW_MAX  16
 #define DGP_BATCH_MAX   24      /* entries, stays below NN_RCVMAXSIZE (1MB) */
 #define DGP_BATCH_BYTES (sizeof(DGPHeader) + DGP_BATCH_MAX * \
-                          (2 * sizeof(u_int) + sizeof(DGPRequest)))
-#define DGP_BATCHABLE(c) ((DGP_GETV == (c)) || (DGP_SETV == (c)) || \
-                          (DGP_KILV == (c)) || (DGP_ORDV == (c)) || \
-                          (DGP_QRYV == (c)) || (DGP_DATV == (c)) || \
-                          (DGP_ZINC == (c)))
+                (2 * sizeof(u_int) + sizeof(DGPRequest) + sizeof(DGPTag)))
+#define DGP_ISLOCK(c)   ((DGP_LOKV == (c)) || (DGP_ULOK == (c)) || \
+                         (DGP_ZALL == (c)) || (DGP_ZDAL == (c)))
+#define DGP_BATCHABLE(c) (DGP_ISLOCK(c) || (DGP_GETV == (c)) || \
+                          (DGP_SETV == (c)) || (DGP_KILV == (c)) || \
+                          (DGP_ORDV == (c)) || (DGP_QRYV == (c)) || \
+                          (DGP_DATV == (c)) || (DGP_ZINC == (c)))
+// requests which must not be applied a second time
+#define DGP_ONCE(c)     ((DGP_SETV == (c)) || (DGP_KILV == (c)) || \
+                         (DGP_ZINC == (c)) || (DGP_ZALL == (c)) || \
+                         (DGP_ZDAL == (c)))
 
 #define DGP_MNTV	64	/* mount remote VOL */
 
@@ -110,6 +118,15 @@ typedef struct ATTR_PACKED DGPREPLY
   DGPData   data;
   u_char    buf[1024];
 } DGPReply;
+
+/* Appended by the DGP link to a DGP_ONCE() request, after msglen bytes. The
+   server repeats its reply if it has applied (link, seq) of the JOB already.
+   Network byte order. */
+typedef struct ATTR_PACKED DGPTAG
+{ u_int   link;                 /* the link process, never 0 */
+  u_int   seq;                  /* its number of the request */
+  u_short resent;               /* 0, or seconds since first sent + 1 */
+} DGPTag;
 
 #define DGP_HAUSNUMERO  4096
 

@@ -58,6 +58,7 @@
 #include "seqio.h"                                      // for setSignal()
 
 #ifdef MV1_DGP
+#include <stddef.h>
 #include <nanomsg/nn.h>					// nanomsg lib
 #include <nanomsg/reqrep.h>				// REQREP
 #include <nanomsg/tcp.h>
@@ -402,7 +403,43 @@ typedef struct __LOCKWAIT__ {
     int count;                                          // no. of LOCKs
     time_t start;                                       // when the wait began
     cstring *list;                                      // LOCK list
+    int wrapped;                                        // came in a batch
+    u_int bid;                                          //   under this id
+    DGPTag tag;                                         // .link 0: none
 } lockwait;
+
+// The reply to the last DGP_ONCE() request of each remote JOB, by the link
+typedef struct __DONE__ {
+    u_int link, seq;                                    // of its DGPTag
+    u_short len;
+    u_char rep[256];                                    // host byte order
+} donereq;
+
+#define MAX_REMJOB      0x100000
+static donereq **done = NULL;                           // indexed by remjob
+
+static
+donereq *Done(int remjob)
+{ if (done && (remjob > 0) && (remjob < MAX_REMJOB)) return done[remjob];
+  return NULL;
+}
+
+static
+void Remember(int remjob, const DGPTag *tag, const DGPReply *rep)
+{ donereq *d;
+
+  if ((!tag->link) || (rep->header.msglen > sizeof(d->rep))) return;
+  if ((remjob <= 0) || (remjob >= MAX_REMJOB)) return;
+  if (!done) done = (donereq **) calloc(MAX_REMJOB, sizeof(donereq *));
+  if (!done) return;
+  d = done[remjob];
+  if (!d) d = done[remjob] = (donereq *) malloc(sizeof(donereq));
+  if (!d) return;
+  d->link = tag->link;
+  d->seq  = tag->seq;
+  d->len  = rep->header.msglen;
+  memcpy(d->rep, rep, d->len);
+}
 
 static lockwait waits[MAX_LOCKWAIT];                    // in arrival order
 static int nwaits = 0;                                  // no. of entries used
@@ -434,28 +471,6 @@ void SendReply(int sock, DGPReply *rep, void *ctrl)
   }
 }
 
-// Number of entries of a DGP_BATCH message, 0 if it is not well formed. LOCKs
-// are not allowed in a batch: they may be answered later, on their own.
-static
-int BatchEntries(const u_char *buf, int bytes)
-{ int pos = sizeof(DGPHeader);
-  int n = 0;
-  u_int len;
-
-  while (pos < bytes)
-  { if (bytes - pos < (int) (2 * sizeof(u_int))) return 0;
-    bcopy(buf + pos + sizeof(u_int), &len, sizeof(len));
-    len = ntohl(len);
-    pos += 2 * sizeof(u_int);
-    if ((len < sizeof(DGPHeader)) || (len > sizeof(DGPRequest)) ||
-        (len > (u_int) (bytes - pos)) || !DGP_BATCHABLE(buf[pos]) ||
-        (++n > DGP_BATCH_MAX))
-      return 0;
-    pos += len;
-  }
-  return n;
-}
-
 static
 void SendBatchReply(int sock, u_char *buf, int len, void *ctrl)
 { DGPHeader *header = (DGPHeader *) buf;
@@ -477,6 +492,27 @@ void SendBatchReply(int sock, u_char *buf, int len, void *ctrl)
   { do_log("nn_sendmsg: %s\n", nn_strerror(nn_errno()));
     nn_freemsg(ctrl);
   }
+}
+
+// Number of entries of a DGP_BATCH message, 0 if it is not well formed
+static
+int BatchEntries(const u_char *buf, int bytes)
+{ int pos = sizeof(DGPHeader);
+  int n = 0;
+  u_int len;
+
+  while (pos < bytes)
+  { if (bytes - pos < (int) (2 * sizeof(u_int))) return 0;
+    bcopy(buf + pos + sizeof(u_int), &len, sizeof(len));
+    len = ntohl(len);
+    pos += 2 * sizeof(u_int);
+    if ((len < sizeof(DGPHeader)) || (len > sizeof(DGPRequest) + sizeof(DGPTag)) ||
+        (len > (u_int) (bytes - pos)) || !DGP_BATCHABLE(buf[pos]) ||
+        (++n > DGP_BATCH_MAX))
+      return 0;
+    pos += len;
+  }
+  return n;
 }
 
 // Bytes used by a converted LOCK list, see LCK_StringToLock()
@@ -501,6 +537,33 @@ void DropLockWait(int i)
   memmove(&waits[i], &waits[i+1], (nwaits - i) * sizeof(lockwait));
 }
 
+// Append rep as the entry bid of the batch reply in buf, returns the new length
+static
+int PackReply(u_char *buf, int pos, u_int bid, DGPReply *rep)
+{ u_int head[2];
+  u_short len = rep->header.msglen;
+
+  head[0] = bid;
+  head[1] = htonl(len);
+  rep->header.remjob = htonl(rep->header.remjob);       // cvt to network fmt
+  rep->header.msglen = htons(len);
+  rep->data.len      = htons(rep->data.len);
+  memcpy(buf + pos, head, sizeof(head));
+  memcpy(buf + pos + sizeof(head), rep, len);
+  return pos + sizeof(head) + len;
+}
+
+// The reply routing of a batch is used once per message, so a parked entry
+// needs its own copy
+static
+void *CopyCtrl(void *ctrl)
+{ size_t len = ((struct nn_cmsghdr *) ctrl)->cmsg_len;
+  void *copy = nn_allocmsg(len, 0);
+
+  if (copy) memcpy(copy, ctrl, len);
+  return copy;
+}
+
 // Retry the parked LOCKs; answer those which succeed, fail or time out
 static
 void CheckLockWaits(int sock, int giveup)
@@ -517,7 +580,15 @@ void CheckLockWaits(int sock, int giveup)
     }
     if (s < 0) DGP_MkError(&rep, s);
     else DGP_MkStatus(&rep, partab.jobtab->test);
-    SendReply(sock, &rep, waits[i].ctrl);
+    Remember(waits[i].remjob, &waits[i].tag, &rep);
+    if (waits[i].wrapped)                               // as a batch of one
+    { u_char buf[sizeof(DGPHeader) + 2 * sizeof(u_int) + sizeof(DGPReply)];
+      int len = PackReply(buf, sizeof(DGPHeader), waits[i].bid, &rep);
+
+      SendBatchReply(sock, buf, len, waits[i].ctrl);
+    }
+    else
+      SendReply(sock, &rep, waits[i].ctrl);
     DropLockWait(i);
   }
 }
@@ -525,15 +596,22 @@ void CheckLockWaits(int sock, int giveup)
 // A JOB has sent a new request. Returns 1 if it is nanomsg re-sending the
 // LOCK we are already working on, else forgets whatever the JOB waited for.
 static
-int SameLockWait(int remjob, u_char code, int count, cstring *list, void *ctrl)
+int SameLockWait(int remjob, u_char code, int count, cstring *list, void *ctrl,
+                 int wrapped, u_int bid, const DGPTag *tag)
 { int i;
 
   for (i = 0; i < nwaits; i++)
   { if (waits[i].remjob != remjob) continue;
     if (list && (waits[i].code == code) && (waits[i].count == count) &&
         (0 == memcmp(waits[i].list, list, LockListSize(count, list))))
-    { nn_freemsg(waits[i].ctrl);
-      waits[i].ctrl = ctrl;                             // answer the new one
+    { void *c = wrapped ? CopyCtrl(ctrl) : ctrl;
+
+      if (NULL == c) return 1;                          // keep the old one
+      nn_freemsg(waits[i].ctrl);
+      waits[i].ctrl = c;                                // answer the new one
+      waits[i].wrapped = wrapped;
+      waits[i].bid = bid;
+      waits[i].tag = *tag;
       return 1;
     }
     nn_freemsg(waits[i].ctrl);
@@ -545,13 +623,21 @@ int SameLockWait(int remjob, u_char code, int count, cstring *list, void *ctrl)
 
 // Park a LOCK request; returns 0 when there is no room for it
 static
-int AddLockWait(int remjob, u_char code, int count, cstring *list, void *ctrl)
+int AddLockWait(int remjob, u_char code, int count, cstring *list, void *ctrl,
+                int wrapped, u_int bid, const DGPTag *tag)
 { cstring *copy;
 
   if (nwaits == MAX_LOCKWAIT) return 0;
   copy = (cstring *) malloc(LockListSize(count, list));
   if (NULL == copy) return 0;
   memcpy(copy, list, LockListSize(count, list));
+  if (wrapped && (NULL == (ctrl = CopyCtrl(ctrl))))
+  { free(copy);
+    return 0;
+  }
+  waits[nwaits].wrapped = wrapped;
+  waits[nwaits].bid = bid;
+  waits[nwaits].tag = *tag;
   waits[nwaits].ctrl = ctrl;
   waits[nwaits].remjob = remjob;
   waits[nwaits].code = code;
@@ -657,6 +743,9 @@ void do_netdaemon(void)
   int bpos = 0;                                         // position in netbuf
   int outlen = 0;                                       // used of outbuf
   u_int bid = 0;                                        // id of the entry
+  u_char *src = netbuf;                                 // message to do
+  DGPTag tag;                                           // .link 0: none
+  time_t started = MTIME(0);
   pipestream *ps;                                       // pipelined request
   u_int pseq = 0;                                       // and its sequence
   struct nn_iovec iov;                                  // for nn_recvmsg()
@@ -763,9 +852,7 @@ void do_netdaemon(void)
                 inbatch = 1;
               }
             }
-            else
-              memcpy(&req, netbuf,
-                     (bytes < (int) sizeof(req)) ? bytes : (int) sizeof(req));
+
           }
           else
           { s = DGP_ReplPingRecv(fds[j].repl-1);        // get PING reply
@@ -835,15 +922,29 @@ void do_netdaemon(void)
     }
 
 Batched:
+    src = netbuf;
     if (inbatch)                                        // take the next one
     { u_int head[2];                                    // id, length
 
       bcopy(netbuf + bpos, head, sizeof(head));
       bid = head[0];
       bytes = ntohl(head[1]);
-      memcpy(&req, netbuf + bpos + sizeof(head), bytes);
+      src = netbuf + bpos + sizeof(head);
       bpos += sizeof(head) + bytes;
     }
+    tag.link = 0;
+    if (bytes >= (int) sizeof(DGPHeader))
+    { u_short msglen;
+
+      memcpy(&msglen, src + offsetof(DGPHeader, msglen), sizeof(msglen));
+      msglen = ntohs(msglen);
+      if (bytes == (int) (msglen + sizeof(tag)))
+      { memcpy(&tag, src + msglen, sizeof(tag));
+        bytes = msglen;
+      }
+    }
+    memcpy(&req, src,
+           (bytes < (int) sizeof(req)) ? bytes : (int) sizeof(req));
 
     ps = NULL;
     req.header.remjob = ntohl(req.header.remjob);	// cvt to host fmt
@@ -867,6 +968,20 @@ Batched:
              req.header.version, DGP_VERSION);
       DGP_MkError(&rep, -(ERRZ82+ERRMLAST));
       goto Send;
+    }
+
+    if (tag.link)                                       // may be a re-send
+    { donereq *d = Done(remjob);
+
+      if (d && (d->link == tag.link) && (d->seq == tag.seq))
+      { memcpy(&rep, d->rep, d->len);                   // applied already
+        goto Send;
+      }
+      // sent before we started: the daemon before us may have applied it
+      if (tag.resent && (ntohs(tag.resent) >= MTIME(0) - started))
+      { DGP_MkError(&rep, -(ERRZ96+ERRMLAST));
+        goto Send;
+      }
     }
 
     partab.dgpREPL_SYSID = (DGP_F_CASD & req.header.msgflag)
@@ -956,8 +1071,9 @@ Batched:
     if (nwaits &&                                       // JOB was waiting?
         SameLockWait(remjob, req.header.code, lck_count,
                      ((DGP_LOKV == req.header.code) ||
-                      (DGP_ZALL == req.header.code)) ? lck_list : NULL, ctrl))
-    { continue;
+                      (DGP_ZALL == req.header.code)) ? lck_list : NULL, ctrl,
+                     inbatch, bid, &tag))
+    { goto Parked;
     }
 
     // $ORDER, $QUERY and $DATA set the value only if there is one, and cstr
@@ -995,8 +1111,9 @@ Batched:
         s = LCK_Old(lck_count, lck_list, 0, remjob);    // try once
         if (s < 0) goto Error;
         if (lck_count && !partab.jobtab->test && systab->dgpLOCKTO &&
-            AddLockWait(remjob, DGP_LOKV, lck_count, lck_list, ctrl))
-          continue;                                     // answer later
+            AddLockWait(remjob, DGP_LOKV, lck_count, lck_list, ctrl,
+                        inbatch, bid, &tag))
+          goto Parked;                                  // answer later
         DGP_MkStatus(&rep, partab.jobtab->test);
         break;
       case DGP_ULOK: 
@@ -1007,8 +1124,9 @@ Batched:
         s = LCK_Add(lck_count, lck_list, 0, remjob);    // try once
         if (s < 0) goto Error;
         if (!partab.jobtab->test && systab->dgpLOCKTO &&
-            AddLockWait(remjob, DGP_ZALL, lck_count, lck_list, ctrl))
-          continue;                                     // answer later
+            AddLockWait(remjob, DGP_ZALL, lck_count, lck_list, ctrl,
+                        inbatch, bid, &tag))
+          goto Parked;                                  // answer later
         DGP_MkStatus(&rep, partab.jobtab->test);
         break;
       case DGP_ZDAL: 
@@ -1139,24 +1257,24 @@ Send:
     if (DGP_ERR == rep.header.code)
       DGP_MkError(&rep, -(ERRZ82+ERRMLAST));
 
-    if (inbatch)                                        // collect the replies
-    { u_int head[2];
-      u_short len = rep.header.msglen;
+    if (tag.link) Remember(remjob, &tag, &rep);
 
-      head[0] = bid;
-      head[1] = htonl(len);
-      rep.header.remjob = htonl(rep.header.remjob);     // cvt to network fmt
-      rep.header.msglen = htons(len);
-      rep.data.len      = htons(rep.data.len);
-      memcpy(outbuf + outlen, head, sizeof(head));
-      memcpy(outbuf + outlen + sizeof(head), &rep, len);
-      outlen += sizeof(head) + len;
+    if (inbatch)                                        // collect the replies
+    { outlen = PackReply(outbuf, outlen, bid, &rep);
       if (--bleft) continue;
       inbatch = 0;
       SendBatchReply(sock, outbuf, outlen, ctrl);
       continue;
     }
     SendReply(sock, &rep, ctrl);
+    continue;
+
+Parked:                                                 // no reply for now
+    if (inbatch)
+    { if (--bleft) continue;
+      inbatch = 0;                                      // answer the batch,
+      SendBatchReply(sock, outbuf, outlen, ctrl);       //   maybe empty
+    }
   }
 #else
   for (;;)

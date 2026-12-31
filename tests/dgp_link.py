@@ -64,7 +64,7 @@ def linkpid():
 class Proxy:
     """TCP relay which can lose what the client sends, or the connection."""
     def __init__(self, port, target):
-        self.swallow, self.conns, self.target = False, [], target
+        self.swallow, self.mute, self.conns, self.target = False, False, [], target
         self.srv = socket.socket()
         self.srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.srv.bind(('127.0.0.1', port))
@@ -89,7 +89,7 @@ class Proxy:
                 d = a.recv(65536)
                 if not d:
                     break
-                if not (up and self.swallow):
+                if not (self.swallow if up else self.mute):
                     b.sendall(d)
         except OSError:
             pass
@@ -233,6 +233,31 @@ try:
         ok = nreq >= 30000 and (nmsg < nreq * 3 // 4 if size > 1 else nmsg == nreq)
         check(f'  {nreq} requests in {nmsg} messages', ok, (nreq, nmsg))
 
+    # LOCKs in batches: many jobs contend, so some are parked
+    m('C', 'S ^$SYSTEM("DGP_LINK")=0')
+    m('C', 'S ^$SYSTEM("DGP_LINK")=1', 'S ^$SYSTEM("DGP_LINK_BATCH")=24',
+      'S ^$SYSTEM("DGP_LOCK_TIMEOUT")=30')
+    m('S', 'S ^$SYSTEM("DGP_LOCK_TIMEOUT")=30', 'K ^n')
+    loop = (f'S E=0 F I=1:1:40 L +{REM}mx:30 S:\'$T E=E+1 '
+            f'S X=$G({REM}n),{REM}n=X+1 L -{REM}mx '
+            f'L +{REM}own(J):5 S:\'$T E=E+1 L -{REM}own(J)')
+    ws = [job('C', f'S J={j}', loop, 'W "err:",E') for j in range(20)]
+    res = [out(w) for w in ws]
+    r = m('S', 'W ^n')
+    check('20 jobs take turns by LOCK: nothing lost', res == ['err:0'] * 20 and r == '800',
+          (res, r))
+    linklog()
+
+    # jobs which do not contend show the batching of LOCKs
+    m('C', 'S ^$SYSTEM("DGP_LINK")=1')
+    loop = f'S E=0 F I=1:1:200 L +{REM}own(J):5 S:\'$T E=E+1 L -{REM}own(J)'
+    ws = [job('C', f'S J={j}', loop, 'W "err:",E') for j in range(30)]
+    res = [out(w) for w in ws]
+    check('30 jobs, own LOCKs', res == ['err:0'] * 30, res)
+    nreq, nmsg = linklog()
+    check(f'  LOCKs were batched: {nreq} requests in {nmsg} messages', nmsg < nreq * 3 // 4,
+          (nreq, nmsg))
+
     m('C', 'S ^$SYSTEM("DGP_LINK")=1', 'S ^$SYSTEM("DGP_LINK_BATCH")=24')
     big = (f'S X="" F I=1:1:3000 S X=X_"0123456789"',
            f'S E=0 F I=1:1:20 S {REM}big(J)=X_J S:{REM}big(J)\'=(X_J) E=E+1')
@@ -268,15 +293,44 @@ try:
         r = out(w)
         t = time.time() - t
         check(f'a lost {name} is sent again', r == want and 3 < t < 15, (r, t))
-    m('C', 'S ^$SYSTEM("DGP_RECV_TIMEOUT")=6')
-    proxy.swallow = True
-    w = job('C', f'W $ZINCREMENT({via}z)')
+    m('C', 'S ^$SYSTEM("DGP_RECV_TIMEOUT")=12')       # re-sent after 2s
+
+    def lost_reply(*lines, between=None, restart=False):
+        # the server applies the request, but its reply does not arrive
+        proxy.mute = True
+        w = job('C', *lines)
+        time.sleep(1)
+        if between:
+            between()
+        if restart:
+            m('S', 'K ^$J')
+            time.sleep(3)
+            start('S', 2, BASE + 100)
+            time.sleep(1)
+        proxy.mute = False
+        return out(w)
+
+    r = lost_reply(f'W "v:",$ZINCREMENT({via}z)')
+    got = m('C', f'W {via}z')
+    check('lost reply: $ZINCREMENT is applied once', (r, got) == ('v:1', '1'), (r, got))
+    r = lost_reply(f'L +{via}once:1 W "t:",$T L -{via}once H 6')
+    check('lost reply: L + is granted', r == 't:1', r)
+    m('C', 'S ^$SYSTEM("DGP_RECV_TIMEOUT")=12')
+    holder = job('C', f'L +{via}two W "" L -{via}two H 8')
     time.sleep(1)
-    proxy.swallow = False
-    r = out(w)
-    check('a lost $ZINCREMENT is not: error', 'Z96' in r, r)
-    r = m('C', f'W $D({via}z)')
-    check('  and nothing was applied', r == '0', r)
+    r = m('S', 'L +^two:0 W $T L -^two')
+    check('  and one L - releases it', r == '1', r)
+    out(holder)
+    r = lost_reply(f'S {via}s="old" W "ok"',
+                   between=lambda: m('S', 'S ^s="new"'))
+    got = m('S', 'W ^s')
+    check('lost reply: a SET does not undo a later one', (r, got) == ('ok', 'new'), (r, got))
+    r = lost_reply(f'W $ZINCREMENT({via}rs)', restart=True)
+    got = m('S', 'W ^rs')
+    check('server restarted before the reply: error, applied once',
+          'Z96' in r and got == '1', (r, got))
+    time.sleep(8)
+
     m('C', 'S ^$SYSTEM("DGP_LINK")=4', 'S ^$SYSTEM("DGP_RECV_TIMEOUT")=3')
 
     m('S', 'K ^$J')

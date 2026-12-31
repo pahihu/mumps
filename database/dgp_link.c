@@ -14,14 +14,15 @@
 // of job J go to base+1+(J mod n-1). A job waits for each reply, so its
 // requests are applied in order whichever daemon takes them.
 //
-// nanomsg does not re-send on a raw socket. A request which has no reply after
-// a while is sent again, unless doing it twice would differ: $ZINCREMENT and
-// the incremental LOCKs (L +, L -).
+// nanomsg does not re-send on a raw socket, so a request which has no reply
+// after a while is sent again. Writes carry a DGPTag, by which the server
+// knows that it has applied one already and only repeats the reply.
 //
 // Batching: a connection has at most DGP_LINK_WINDOW data messages under way. What
 // arrives for it meanwhile goes together in the next one (DGP_BATCH), so a
 // single job is not delayed, and under load messages grow by themselves.
-// LOCKs are never batched or counted, as the server may hold them back.
+// A LOCK the server cannot grant at once is left out of the reply, and
+// answered later as a batch of its own.
 //
 // A slot's state word is (sequence << 3 | phase), so one compare-and-swap
 // checks both, and late replies for abandoned requests are dropped.
@@ -84,6 +85,7 @@ typedef struct {
     volatile int pid;                                   // link process
     volatile int stop;
     volatile int workers;                               // server daemons used
+    u_int instance;                                     // tag of this link
     int nslots;
     linkslot slot[];
 } linkseg;
@@ -95,12 +97,6 @@ static
 int IsRead(u_char code)
 { return (DGP_GETV == code) || (DGP_ORDV == code) ||
          (DGP_QRYV == code) || (DGP_DATV == code);
-}
-
-static
-int MayResend(u_char code)
-{ return IsRead(code) || (DGP_SETV == code) || (DGP_KILV == code) ||
-         (DGP_LOKV == code) || (DGP_ULOK == code);
 }
 
 // Seconds without a reply before sending again
@@ -287,6 +283,20 @@ static u_long nmsgs = 0, nreqs = 0;                     // for the log
 static u_long nresent = 0, nexpired = 0;
 static uint32_t sentv[MAX_JOB];                         // state when sent
 static time_t sentt[MAX_JOB];                           // and when
+static time_t sent0[MAX_JOB];                           // first time
+
+// The tag of the request in slot i; returns its size, 0 if it needs none
+static
+int Tag(DGPTag *tag, u_int i, uint32_t v, u_char code, int again)
+{ time_t age;
+
+  if (!DGP_ONCE(code)) return 0;
+  age = again ? time(NULL) - sent0[i] + 1 : 0;
+  tag->link   = htonl(seg->instance);
+  tag->seq    = htonl(v >> 3);
+  tag->resent = htons((age > 0xFFFF) ? 0xFFFF : age);
+  return sizeof(DGPTag);
+}
 
 // Send (again) the request of one slot. Returns 1 if the connection cannot
 // take it yet; the sender never blocks, so one dead server does not delay the
@@ -300,15 +310,15 @@ int Forward(u_int i, uint32_t v, int again)
   int len = s->reqlen;
   linkconn *c;
   u_int reqid;
-  struct nn_iovec iov[2];
+  struct nn_iovec iov[3];
   struct nn_msghdr hdr;
+  DGPTag tag;
 
   if ((len < 0) || (len > (int) sizeof(req))) return 0;
   bcopy(&s->req, &req, len);
   bcopy(s->url, url, sizeof(url));
   // fails if the job gave up, so a torn copy is never sent
   if (!Swap(&s->state, v, STATE(v >> 3, LK_SENT))) return 0;
-  if (again && !MayResend(req.header.code)) return 0;
   c = Connection(url);
   if (NULL == c)
   { Deliver(i, seq, NULL, 0, -(ERRZ96+ERRMLAST));
@@ -320,6 +330,10 @@ int Forward(u_int i, uint32_t v, int again)
   memset(&hdr, 0, sizeof(hdr));
   hdr.msg_iov = iov;
   hdr.msg_iovlen = 2;
+  iov[2].iov_base = &tag;
+  iov[2].iov_len = Tag(&tag, i, v, req.header.code, again);
+  if (iov[2].iov_len) hdr.msg_iovlen = 3;
+  if (!again) sent0[i] = time(NULL);
   sentv[i] = STATE(v >> 3, LK_SENT);
   sentt[i] = time(NULL);
   if (nn_sendmsg(c->sock, &hdr, NN_DONTWAIT) >= 0)
@@ -351,6 +365,7 @@ int SendBatch(linkconn *c, int w, waiting *list, int n, int max)
   int pos = sizeof(DGPHeader);
   int count = 0;
   u_int reqid = 0;
+  int lock = 0;                                         // holds a LOCK
   time_t now = time(NULL);
   int i, err;
 
@@ -358,7 +373,9 @@ int SendBatch(linkconn *c, int w, waiting *list, int n, int max)
   { linkslot *s;
     uint32_t v = list[i].state;
     u_int head[2];
-    int len;
+    int len, tlen;
+    u_char code;
+    DGPTag tag;
 
     if (list[i].conn != c) continue;
     list[i].conn = NULL;
@@ -368,6 +385,12 @@ int SendBatch(linkconn *c, int w, waiting *list, int n, int max)
     bcopy(&s->req, buf + pos + ENTRY, len);
     // fails if the job gave up, so a torn copy is never sent
     if (!Swap(&s->state, v, STATE(v >> 3, LK_SENT))) continue;
+    code = buf[pos + ENTRY];
+    if (DGP_ISLOCK(code)) lock = 1;
+    tlen = Tag(&tag, list[i].slot, v, code, 0);
+    bcopy(&tag, buf + pos + ENTRY + len, tlen);
+    len += tlen;
+    sent0[list[i].slot] = now;
     head[0] = htonl(0x80000000 | (list[i].slot << SEQBITS) |
                     ((v >> 3) & ((1 << SEQBITS) - 1)));
     head[1] = htonl(len);
@@ -381,7 +404,8 @@ int SendBatch(linkconn *c, int w, waiting *list, int n, int max)
   if (!count) return 0;
 
   iov[0].iov_base = &reqid;  iov[0].iov_len = sizeof(reqid);
-  if (1 == count)                                       // a plain message
+  // a LOCK always goes in a batch: the server answers that at once
+  if ((1 == count) && !lock)                            // a plain message
   { iov[1].iov_base = buf + sizeof(DGPHeader) + ENTRY;
     iov[1].iov_len  = pos - sizeof(DGPHeader) - ENTRY;
   }
@@ -662,6 +686,7 @@ short DGP_LinkSet(int n)
   segid = id;
   seg->nslots = systab->maxjob;
   seg->workers = n;
+  seg->instance = ((u_int) time(NULL) ^ ((u_int) getpid() << 16)) | 1;
   SemOp(SEM_SYS, systab->maxjob);                       // ForkIt() may need it
 
   fit = ForkIt(-1);

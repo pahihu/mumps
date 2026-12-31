@@ -431,9 +431,11 @@ to base+n-1, so the server needs at least `n` of them); `0` stops it.
 `SET`, `KILL`, `$ZINCREMENT` and `LOCK` go to the daemon at the port of
 the volume, and with `n` over 1 the reads go to the others. Pipelined
 updates (`dgp_pipeline`) still use the connections of the jobs. A request
-without a reply is sent again after 10 seconds or less, except
-`$ZINCREMENT` and `LOCK +` or `-`, which get an error after
-`DGP_RECV_TIMEOUT`.
+without a reply is sent again after 10 seconds or less. The server
+remembers the last write it applied for each job, so a write sent again
+is not applied twice. If the server was restarted meanwhile, such a write
+gets an error (`Z96`), as it may or may not have been applied.
+`LOCK`s are batched too.
 Requests of
 different jobs which wait for the same server daemon are sent in one
 message, at most `^$SYSTEM("DGP_LINK_BATCH")` of them (1 to 24, default
@@ -444,7 +446,7 @@ a batch are sent together, when its last request is done.
 a connection (1 to 16, default 2).
 Its log is `dgplink.log`.
 
-Both ends check the DGP protocol version (2). A system with another version,
+Both ends check the DGP protocol version (3). A system with another version,
 such as one built from the stable branch, is refused: mounting it or
 replicating to it gives `Z97` (NET: DGP version mismatch). A stable-branch
 client or primary gets `Z82` or `Z88`, as it has no `Z97` message. Upgrade
