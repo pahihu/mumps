@@ -60,8 +60,11 @@
 - Transactions (`database/db_tp.c`, `runtime/runtime_tp.c`, `include/tp.h`):
   global changes are private until `TCOMMIT`, which holds `systab->tpgate`
   (waited for in `SemOpEx` after taking the write lock), validates block
-  versions and replays through `DB_SetEx`/`DB_KillEx`. Any new way to change or
-  read a global must honour `tp_level`. Test with `tests/transactions.py`.
+  versions (in batches: only the gate keeps them stable, so take it also for a
+  read-only commit of more than one batch) and replays through
+  `DB_SetEx`/`DB_KillEx`. Any new way to change or
+  read a global must honour `tp_level`. Test with `tests/transactions.py` and
+  `tests/transactions-kill.py`.
 - `make benchmark-symbol` and `./tests/symbol-benchmark hot`: use identical
   workloads and build flags for before/after comparisons.
 - Prefer regression cases which fail before a fix and pass after it; run

@@ -1305,15 +1305,16 @@ is raised.
 
 **Limitations:**
 
-- Only `KILL` of a whole global node (with descendants) is allowed. `ZKILL`,
-  `KVALUE` and `KSUBSCRIPTS` of globals give the error Z101, as do translated
-  globals (TRANTAB) and remote (DGP) volumes.
+- Remote (DGP) volumes and globals translated to a routine give the error
+  Z101. `KILL`, `KVALUE`, `KSUBSCRIPTS` and globals translated to another
+  global (TRANTAB) are allowed.
 - `NEW` and by-reference bindings made after `TSTART` are not undone by
   `TROLLBACK`; a restart cuts the `NEW`s of the `TSTART` frame.
 - `QUIT` from the `TSTART` frame and `GOTO` to another routine give Z101 and
   roll the transaction back. `HALT` discards it.
-- The transaction is limited by the buffer cache (the blocks read must be
-  validated in the cache; else Z100) and 64 MB of changes.
+- A transaction may read at most 1048576 blocks and hold 64 MB of changes
+  (else Z100). It may be larger than the buffer cache: `TCOMMIT` then checks
+  the blocks in batches, holding off other writers until it is done.
 - A job that is not able to finish the replay (for example a database error
   in the middle of `TCOMMIT`) has applied part of its changes.
 - Local database buffers are not used inside a transaction.
