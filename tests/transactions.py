@@ -137,6 +137,21 @@ def main():
                   + xq('F  S i=$O(^g(i)) Q:i=""  W i,","') + 'TRO',
                   "-1,9,10,a,b,")
 
+            check("KVALUE in a transaction",
+                  'K ^g S ^g(1)=1,^g(1,1)=2 TS  KV ^g(1) W $D(^g(1)),^g(1,1) TC  '
+                  'W $D(^g(1)),^g(1,1)', "102102")
+            check("KSUBSCRIPTS in a transaction",
+                  'K ^g S ^g(1)=1,^g(1,1)=2 TS  KS ^g(1) W $D(^g(1)),^g(1) TC  '
+                  'W $D(^g(1)),^g(1)', "1111")
+            check("partial KILLs rolled back",
+                  'K ^g S ^g=1,^g(1)=2 TS  KV ^g KS ^g W $D(^g) TRO  W $D(^g),^g,^g(1)',
+                  "0" + "11" + "12")
+            # TRANTAB entry target=source: ^tsrc means ^tdst
+            x('S ^$SYSTEM("TRANTAB",1)="^[""MGR""]tdst=^[""MGR""]tsrc"')
+            check("translated global in a transaction",
+                  'K ^tsrc TS  S ^tsrc=1 W ^tsrc,^["MGR"]tdst TC  W ^["MGR"]tdst', "111")
+            x('K ^$SYSTEM("TRANTAB",1)')
+
             # --- local variables
             check("locals rolled back",
                   'S x=1,x(1)=5 TS  S x=2,y=3,x(1)=6,x(2)=7 K x(1) '
@@ -244,6 +259,33 @@ def main():
                   flush=True)
             if not ok:
                 failures += 1
+
+            # more blocks than the buffer cache holds (-g 1: 1 MB)
+            x('S v="",$P(v,"x",900)="" X "F i=1:1:2000 S ^big(i)=v"')
+            total = str(2000 * 899)
+            routine("TPB", [
+                "TPB",
+                'SUM() N i,n S n=0,i="" F  S i=$O(^big(i)) Q:i=""  S n=n+$L(^big(i))',
+                " Q n",
+                "RD() TS  S n=$$SUM() TC  Q n",
+                "WR() TS  S n=$$SUM(),^sum=n TC  Q ^sum",
+                "SLOW(w) TS  S n=$$SUM() H 1 S t=$TR S:w ^sum=n TC  Q n_\":\"_t",
+                "UPD H .5 S ^big(1)=\"\" Q",
+            ])
+            check("large transaction, read only", 'W $$RD^TPB()', total)
+            check("large transaction with a write", 'W $$WR^TPB()', total)
+            for w, name in ((0, "read only"), (1, "with a write")):
+                x('S v="",$P(v,"x",900)="" S ^big(1)=v')
+                p = subprocess.Popen([str(BIN), "-x", f'W $$SLOW^TPB({w})', str(db)],
+                                     stdout=subprocess.PIPE, text=True)
+                x('D UPD^TPB')
+                out, _ = p.communicate(timeout=120)
+                ok = out.replace("\r", "").strip() == f"{1999 * 899}:1"
+                print(("PASS " if ok else "FAIL ") + f"large transaction restarted, {name}",
+                      flush=True)
+                if not ok:
+                    failures += 1
+                    print("   got", repr(out))
 
             # a read-only transaction is restarted when its data changed
             x('S ^ro=1')
