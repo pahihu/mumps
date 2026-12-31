@@ -57,8 +57,8 @@ Remote access uses DGP instead, see [Remote volume sets](#remote-volume-sets).
 
 Transaction processing is implemented with optimistic concurrency control:
 `TSTART`, `TCOMMIT`, `TROLLBACK`, `TRESTART`, `$TLEVEL` and `$TRESTART`.
-See [`TS[TART]`](#tstart). Nested transaction levels are counted but do not
-roll back separately, and there is no restore list for local variables.
+See [`TS[TART]`](#tstart). Nested transaction levels can be rolled back
+separately with `TROLLBACK n`, and there is no restore list for local variables.
 
 ### Mnemonic Name Space
 
@@ -1278,10 +1278,25 @@ of the `TSTART` frame. Without a transaction the error Z98 is raised.
 
 **Conditional:** Valid
 
-**Use:** Discards all changes of the transaction and ends it (`$TLEVEL` is 0).
-Execution continues after `TROLLBACK`. Only full rollback is supported: an
-argument other than 0 gives the error Z102. Without a transaction the error
-Z98 is raised.
+**Use:** Without an argument, or with 0, discards all changes of the
+transaction and ends it (`$TLEVEL` is 0). A positive `n` smaller than
+`$TLEVEL` rolls back to level `n`: what was changed since the `TSTART` which
+left level `n` is undone, and the transaction goes on. A negative argument
+drops that many levels, so `TROLLBACK -1` undoes the innermost one. Other
+values give the error Z102, and without a transaction the error Z98 is raised.
+Execution continues after `TROLLBACK`.
+
+Globals and local variables are restored; `$TEST` and the DO/FOR stack are
+not. What was read on a dropped level is still validated by `TCOMMIT`.
+
+**Standard:** Extension.
+
+```mumps
+TSTART  SET ^A=1
+TSTART  SET ^A=2,^B=1
+TROLLBACK -1  ; $TLEVEL is 1, ^A is 1, ^B is as before
+TCOMMIT
+```
 
 ### `TS[TART] [argument]`
 
@@ -1309,7 +1324,8 @@ is raised.
   Z101. `KILL`, `KVALUE`, `KSUBSCRIPTS` and globals translated to another
   global (TRANTAB) are allowed.
 - `NEW` and by-reference bindings made after `TSTART` are not undone by
-  `TROLLBACK`; a restart cuts the `NEW`s of the `TSTART` frame.
+  `TROLLBACK` (the values of the variables which they hide are restored); a restart cuts
+  the `NEW`s of the `TSTART` frame.
 - `QUIT` from the `TSTART` frame and `GOTO` to another routine give Z101 and
   roll the transaction back. `HALT` discards it.
 - A transaction may read at most 1048576 blocks and hold 64 MB of changes

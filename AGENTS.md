@@ -65,6 +65,9 @@
   `DB_SetEx`/`DB_KillEx`. Any new way to change or
   read a global must honour `tp_level`. Test with `tests/transactions.py` and
   `tests/transactions-kill.py`.
+- Nested `TSTART` is a savepoint: every change of the change-set or of a local
+  must be logged so that `TROLLBACK n` can undo it, also for bindings hidden
+  by `NEW`. Test with `tests/transactions-savepoint.py` (`SEED`, `ROUNDS`).
 - `make benchmark-symbol` and `./tests/symbol-benchmark hot`: use identical
   workloads and build flags for before/after comparisons.
 - Prefer regression cases which fail before a fix and pass after it; run
