@@ -1365,6 +1365,8 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
             { shm_vols[i]->file_name[0] = '\0';      //   clear name
               return s;                                 //   quit on error
             }
+	    if (DGP_LinkStart(DGP_LINK_DEF) < 0)			// jobs use the link
+	      fprintf(stderr, "DGP: link not started, jobs connect alone\r\n");
 	    fprintf(stderr, "DGP: Mounted %s as %s\r\n",// say OK
 			&shm_vols[i]->file_name[0],
 			&shm_vols[i]->local_name[0]);

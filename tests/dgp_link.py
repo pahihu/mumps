@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """DGP link prototype tests.  Usage: tests/dgp_link.py [./mumps] [baseport]
 C is system 1 and mounts S, system 2, as REM. Linux only."""
-import glob, os, re, signal, socket, subprocess, sys, tempfile, threading, time
+import os, re, signal, socket, subprocess, sys, tempfile, threading, time
+from proc_util import env_procs, file_user, segments
 
 M = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else './mumps')
 BASE = int(sys.argv[2]) if len(sys.argv) > 2 else 9400
@@ -38,28 +39,11 @@ def check(name, ok, got=''):
         failed.append(name)
 
 def procs(e):
-    """(pid, argv) of the processes of an environment."""
-    res = []
-    for f in glob.glob('/proc/[0-9]*'):
-        try:
-            argv = open(f + '/cmdline', 'rb').read().split(b'\0')
-            if os.readlink(f + '/cwd') == os.path.realpath(D) and argv[-2] == e.encode():
-                res.append((int(f[6:]), argv))
-        except (OSError, IndexError):
-            pass
-    return res
-
-def segments():
-    return len(open('/proc/sysvipc/shm').read().splitlines()) - 1
+    return env_procs(D, e, M)
 
 def linkpid():
     """The process with dgplink.log as stderr."""
-    for f in glob.glob('/proc/[0-9]*'):
-        try:
-            if os.readlink(f + '/fd/2') == os.path.realpath(D) + '/dgplink.log':
-                return int(f[6:])
-        except OSError:
-            pass
+    return file_user(D + '/dgplink.log')
 
 class Proxy:
     """TCP relay which can lose what the client sends, or the connection."""
@@ -116,8 +100,10 @@ try:
     time.sleep(8)
     mount()
 
-    r = m('C', 'W ^$SYSTEM("DGP_RECV_TIMEOUT")," ",^$SYSTEM("DGP_LINK")')
-    check('receive timeout defaults to 60, link off', r == '60 0', r)
+    r = m('C', 'W ^$SYSTEM("DGP_RECV_TIMEOUT")," ",^$SYSTEM("DGP_LINK")," ",'
+               '^$SYSTEM("DGP_LINK_BATCH")," ",^$SYSTEM("DGP_LINK_WINDOW")')
+    check('the mount starts the link: 1 daemon, batch 24, window 2',
+          r == '60 1 24 2' and linkpid(), r)
     r = m('C', 'S ^$SYSTEM("DGP_LINK")=4 W ^$SYSTEM("DGP_LINK")')
     check('link starts', r == '4' and linkpid(), r)
 
@@ -189,13 +175,19 @@ try:
     time.sleep(1)
     check('  link process has ended', linkpid() is None)
 
+    r = m('C', f'W {REM}a')
+    check('a stopped link stays stopped', r == 'x' and linkpid() is None, r)
+
     m('C', 'S ^$SYSTEM("DGP_LINK")=4')
-    os.kill(linkpid(), signal.SIGKILL)
+    dead = linkpid()
+    os.kill(dead, signal.SIGKILL)
     time.sleep(1)
     r = m('C', f'W {REM}a')
-    check('dead link: jobs go direct', r == 'x', r)
-    r = m('C', 'S ^$SYSTEM("DGP_LINK")=4 W ^$SYSTEM("DGP_LINK")')
-    check('  and it can be started again', r == '4', r)
+    check('dead link: the request is answered', r == 'x', r)
+    time.sleep(1)
+    r = m('C', f'W {REM}a," ",^$SYSTEM("DGP_LINK")')
+    check('  and a new link runs, with the same 4 daemons',
+          r == 'x 4' and linkpid() not in (None, dead), r)
 
     m('C', 'S ^$SYSTEM("DGP_RECV_TIMEOUT")=3')
     daemons = [p for p, _ in procs('S')]

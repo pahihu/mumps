@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Remote LOCK ordering and error tests.  Usage: tests/dgp_lock.py [./mumps] [baseport]
 P is system 1, S is system 3, and each mounts the other. Linux only."""
-import glob, os, re, signal, subprocess, sys, tempfile, time
+import os, re, signal, subprocess, sys, tempfile, time
+from proc_util import env_procs
 
 M = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else './mumps')
 BASE = int(sys.argv[2]) if len(sys.argv) > 2 else 9100
@@ -46,12 +47,10 @@ def job(env, *lines):
 
 def signal_env(e, sig):
     """Signal all processes of an environment."""
-    for f in glob.glob('/proc/[0-9]*'):
+    for pid, _ in env_procs(D, e, M):
         try:
-            argv = open(f + '/cmdline', 'rb').read().split(b'\0')
-            if os.readlink(f + '/cwd') == os.path.realpath(D) and argv[-2] == e.encode():
-                os.kill(int(f[6:]), sig)
-        except (OSError, IndexError):
+            os.kill(pid, sig)
+        except OSError:
             pass
 
 def q(s):                                   # quote for an M string literal

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """OPTIONAL (journal based) replica tests.  Usage: tests/repl_optional.py [./mumps] [baseport]
-Starts throwaway environments on 127.0.0.1 in a temp dir. Linux only (/proc)."""
-import glob, os, re, signal, subprocess, sys, tempfile, time
+Starts throwaway environments on 127.0.0.1 in a temp dir."""
+import os, re, signal, subprocess, sys, tempfile, time
+from proc_util import env_procs, remove_unattached_ipc
 
 M = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else './mumps')
 BASE = int(sys.argv[2]) if len(sys.argv) > 2 else 9600
@@ -39,12 +40,10 @@ def status(name, src, n, want, to=20):
     eventually(name, src, f'W $G(^$S("REPLICA",{n},"STATUS"))', want, to)
 
 def signal_env(e, sig):
-    for f in glob.glob('/proc/[0-9]*'):
+    for pid, _ in env_procs(D, e, M):
         try:
-            argv = open(f + '/cmdline', 'rb').read().split(b'\0')
-            if os.readlink(f + '/cwd') == D and argv[-2] == e.encode():
-                os.kill(int(f[6:]), sig)
-        except (OSError, IndexError):
+            os.kill(pid, sig)
+        except OSError:
             pass
 
 def journal(e, name):
@@ -64,10 +63,7 @@ def crash(e):
     """kill -9 an environment and remove its (only its) shared memory"""
     signal_env(e, signal.SIGKILL)
     time.sleep(1)
-    for line in subprocess.run(['ipcs', '-m'], capture_output=True, text=True).stdout.splitlines():
-        f = line.split()
-        if len(f) >= 6 and f[0].startswith('0x') and f[5] == '0':
-            subprocess.run(['ipcrm', '-M', f[0], '-S', f[0]], capture_output=True)
+    remove_unattached_ipc()
 
 def replica(src, n, dst, kind='OPTIONAL', cascaded=0, trantab=()):
     r = f'"REPLICA",{n}'

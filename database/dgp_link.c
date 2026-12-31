@@ -1,7 +1,12 @@
 // File: mumps/database/dgp_link.c
 //
-// PROTOTYPE: one DGP link process per system for synchronous remote requests.
-// Enabled with S ^$SYSTEM("DGP_LINK")=n, disabled with 0.
+// One DGP link process per system carries the synchronous remote requests of
+// its jobs. It is started when the first remote volume is mounted, using
+// DGP_LINK_DEF server daemons; S ^$SYSTEM("DGP_LINK")=n changes that number
+// and 0 stops it. A job which finds the link dead starts another, using the
+// same number of daemons, at most once in LK_RETRY seconds. Mounting, daemons,
+// the RESTART phase and a link which is not running use the job's own
+// connection (DGP_Dialog2() in dgp.c).
 //
 // A job puts its request into its own slot of a shared memory segment and
 // sleeps. The link process sends it on a raw NN_REQ socket (one per server
@@ -76,6 +81,7 @@ extern systab_struct *systab;
 #define SEQBITS         19                              // of the request id
 #define LK_CONNS        64                              // max server URLs
 #define LK_EXPIRE       2                               // [s] forget one
+#define LK_RETRY        5                               // [s] between restarts
 #define ENTRY           (2 * sizeof(u_int))             // batch entry header
 
 typedef struct {
@@ -550,6 +556,15 @@ int DGP_LinkDialog(int vol, DGPRequest *req, DGPReply *rep, short *status)
   if (systab->dgpRESTART || systab->dgpSTART[MV1_PID])  // direct path handles
     return 0;
   l = Attach();
+  if (l && !l->stop && l->pid && !Alive(l->pid))        // died: start another
+  { static time_t tried = 0;                            // (a stop clears the ID,
+    time_t now = time(NULL);                            //  an exit zeroes pid)
+
+    if (now - tried >= LK_RETRY)
+    { tried = now;
+      if (DGP_LinkStart(l->workers) >= 0) l = Attach();
+    }
+  }
   if ((NULL == l) || l->stop || !l->pid || (MV1_PID >= l->nslots)) return 0;
   w = l->workers;
   if (w < 1) return 0;
@@ -659,8 +674,10 @@ void LinkStart(void)                                    // in the child
   LinkMain();
 }
 
-// Start, retune (n > 0) or stop (n == 0) the link
-short DGP_LinkSet(int n)
+// Start, retune (n > 0) or stop (n == 0) the link. With keep, a link which
+// runs is left as it is (start-up after a mount).
+static
+short LinkSet(int n, int keep)
 { size_t size;
   linkseg *l;
   int id, fit, i;
@@ -670,7 +687,8 @@ short DGP_LinkSet(int n)
   while (SemOp(SEM_SYS, -systab->maxjob));
   l = Attach();
   if (l && !l->stop && Alive(l->pid))
-  { if (n) l->workers = n;
+  { if (keep) ;
+    else if (n) l->workers = n;
     else
     { l->stop = 1;                                      // it removes itself
       __atomic_add_fetch(&l->doorbell, 1, __ATOMIC_ACQ_REL);
@@ -721,6 +739,15 @@ fail:
   return -(errno+ERRMLAST+ERRZLAST);
 }
 
+short DGP_LinkSet(int n)
+{ return LinkSet(n, 0);
+}
+
+// Start the link with n server daemons unless it runs
+short DGP_LinkStart(int n)
+{ return LinkSet(n, 1);
+}
+
 #else                                                   // no DGP
 
 int DGP_LinkDialog(int vol, DGPRequest *req, DGPReply *rep, short *status)
@@ -728,5 +755,6 @@ int DGP_LinkDialog(int vol, DGPRequest *req, DGPReply *rep, short *status)
 }
 int DGP_LinkWorkers(void) { return 0; }
 short DGP_LinkSet(int n) { return n ? -ERRM28 : 0; }
+short DGP_LinkStart(int n) { return 0; }
 
 #endif

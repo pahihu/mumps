@@ -139,7 +139,8 @@ DGP or replication fix, and see it fail on the unfixed binary.
 - The network daemon must not sleep on behalf of one request. A remote `LOCK`
   that cannot be granted is parked (`CheckLockWaits()`) and answered later,
   which is why the server uses a raw `NN_REP` socket.
-- DGP link prototype (`database/dgp_link.c`, `^$SYSTEM("DGP_LINK")`):
+- DGP link (`database/dgp_link.c`, `^$SYSTEM("DGP_LINK")`), started by the
+  first remote mount with 1 daemon, batch 24, window 2:
   `tests/dgp_link.py`, `tests/dgp_link_repl.py`; benchmark with
   `tests/dgp_link_bench_server.py` and `tests/dgp_link_bench_client.py`. Writes and `LOCK`s go to
   one daemon: more writers only contend for the database.

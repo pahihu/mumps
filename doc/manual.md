@@ -306,11 +306,18 @@ may hold a `LOCK` for up to its LOCK timeout before it answers, a remote
 `LOCK` waits up to 60 seconds longer.
 
 
-#### DGP link (prototype)
+#### DGP link
 
-`S ^$SYSTEM("DGP_LINK")=n` starts a process which carries the remote
-requests of all jobs, using `n` network daemons of the server (ports base
-to base+n-1, so the server needs at least `n` of them); `0` stops it.
+A client environment starts a process, the link, when it mounts its first
+remote volume. It carries the remote requests of all jobs, using the
+network daemons of the server: by default one (the port of the volume).
+`S ^$SYSTEM("DGP_LINK")=n` makes it use `n` daemons (ports base to
+base+n-1, so the server needs at least `n` of them); `0` stops it, and the
+jobs then use connections of their own, as they also do during a restart of
+the server and when mounting. A link which died is replaced by the next
+request of a job, with the same number of daemons (tried every 5 seconds at
+most, and meanwhile the jobs connect alone). A link stopped with `0` stays
+stopped until `DGP_LINK` is set again.
 `SET`, `KILL`, `$ZINCREMENT` and `LOCK` go to the daemon at the port of
 the volume, and with `n` over 1 the reads go to the others. Pipelined
 updates (`dgp_pipeline`) still use the connections of the jobs. A request
@@ -1000,7 +1007,7 @@ Additional `^$SYSTEM` variables or changed behavior.
 | COMPMSG            | Last routine compilation message. | no |
 | COMPIDXLOC         | Compile indexed locals.           | set with priv |
 | DGP_ID             | Network ID of the MUMPS environment  | no |
-| DGP_LINK | Server daemons used by the DGP link (prototype), 0 off | set with priv |
+| DGP_LINK | Server daemons used by the DGP link, default 1 (started at the first remote mount), 0 stops it | set with priv |
 | DGP_LINK_BATCH | Requests in one message of the DGP link, default 24 | set with priv |
 | DGP_LINK_WINDOW | Messages under way per connection of the DGP link, default 2 | set with priv |
 | DGP_LOCK_TIMEOUT   | LOCK timeout for network locks (0-60sec) | set with priv |
