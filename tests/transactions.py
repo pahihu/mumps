@@ -98,7 +98,15 @@ def main():
             error("TCOMMIT without TSTART", 'TC', 'Z98')
             error("TROLLBACK without TSTART", 'TRO', 'Z98')
             error("TRESTART without TSTART", 'TRE', 'Z98')
-            error("TROLLBACK n", 'TS  TRO 1', 'Z102')
+            error("TROLLBACK to the current level", 'TS  TRO 1', 'Z102')
+            error("TROLLBACK below zero", 'TS  TRO -2', 'Z102')
+            error("TROLLBACK n without TSTART", 'TRO 1', 'Z98')
+            check("TROLLBACK n", 'K ^g S x=1 TS  S x=2,^g=1 TS  S x=3,^g=2 TS  S x=4,^g=3 '
+                  'TRO 1 W $TL,x,^g TC  W ^g', "1211")
+            check("TROLLBACK -1 and commit", 'K ^g TS  S ^g(1)=1 TS  K ^g S ^g(2)=2 '
+                  'TRO -1 TC  W $D(^g(1)),$D(^g(2))', "10")
+            check("NEW is not undone, the hidden value is",
+                  'S x=1 TS  S x=2 N x S x=3 TRO  W x', "3")
             check("postconditionals", 'TS:0  W $TL TS:1  W $TL TC:0  W $TL TC:1  W $TL',
                   "0110")
 
