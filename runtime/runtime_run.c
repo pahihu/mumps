@@ -2999,12 +2999,17 @@ short run(long savasp, long savssp)		// run compiled code
       case CMTROLLBA:				// TROLLBACK n
 	LB_Clear();
 	partab.jobtab->commands++;
+	i = 0;					// all of them
 	if (opc == CMTROLLBA)
-	{ i = cstringtoi((cstring *) astk[--asp]); // levels
-	  if (i != 0) ERROR(-(ERRZ102+ERRMLAST)) // only all of them
-	}
+	  i = cstringtoi((cstring *) astk[--asp]); // level
 	if (!tp_level) ERROR(-(ERRZ98+ERRMLAST))
-	TP_Rollback();
+	if (i < 0)				// levels to drop
+	{ i += tp_level;
+	  if (i < 0) ERROR(-(ERRZ102+ERRMLAST))
+	}
+	else if (i >= tp_level) ERROR(-(ERRZ102+ERRMLAST))
+	s = TP_RollbackTo(i);
+	if (s < 0) ERROR(s)
 	break;
 
       case CMTRESTART:				// TRESTART

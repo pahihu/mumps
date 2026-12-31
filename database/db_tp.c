@@ -74,6 +74,14 @@ static size_t cbytes = 0;                       // memory of the above
 
 typedef struct { u_short len; u_char buf[MAX_STR_LEN + 2]; } tpcs;
 
+// While there are savepoints, what a SET or KILL changes in the two arrays is
+// logged: the entry which was there, or only its key if there was none
+typedef struct { tpw *w; u_char tomb, present; } tpu;
+static tpu *ul = NULL;
+static int nul = 0, cul = 0;
+static int nsave = 0;                           // savepoints exist
+static size_t ubytes = 0;                       // memory held by the log
+
 //-----------------------------------------------------------------------------
 // Reads
 
@@ -197,13 +205,50 @@ static size_t wsize(const tpw *w)
 { return sizeof(tpw) + w->slen + w->vlen + 1 + sizeof(tpw *);
 }
 
+static short ul_room(int need)                  // before changing anything
+{ if (!nsave || nul + need <= cul) return 0;
+  { int nc = cul ? cul : 256;
+    tpu *p;
+    while (nc < nul + need) nc *= 2;
+    p = realloc(ul, nc * sizeof(tpu));
+    if (!p) return -(ERRZ56 + ERRMLAST);
+    ul = p;
+    cul = nc;
+  }
+  return 0;
+}
+
+static void ul_add(tpw *w, int tomb, int present) // takes over w
+{ ul[nul].w = w;
+  ul[nul].tomb = tomb;
+  ul[nul++].present = present;
+  ubytes += wsize(w);
+}
+
+static void drop(tpw *w, int tomb)              // w left an array
+{ cbytes -= wsize(w);
+  if (nsave) ul_add(w, tomb, 1);
+  else free(w);
+}
+
+// remember that there is no entry for the key of w
+static short ul_absent(const tpw *w, int tomb)
+{ tpw *k;
+
+  if (!nsave) return 0;
+  k = malloc(sizeof(tpw) + w->slen + 1);
+  if (!k) return -(ERRZ56 + ERRMLAST);
+  memcpy(k, w, sizeof(tpw) + w->slen);
+  k->vlen = 0;
+  k->data[k->slen] = '\0';
+  ul_add(k, tomb, 0);
+  return 0;
+}
+
 static void remove_range(tpw **arr, int *n, int from, int to)
 { int i;
 
-  for (i = from; i < to; i++)
-  { cbytes -= wsize(arr[i]);
-    free(arr[i]);
-  }
+  for (i = from; i < to; i++) drop(arr[i], arr == tb);
   memmove(&arr[from], &arr[to], (*n - to) * sizeof(tpw *));
   *n -= to - from;
 }
@@ -253,19 +298,21 @@ short TPG_Set(cstring *data)                    // SET at db_var
   s = too_big(v, data->len);
   if (s < 0) return s;
   if (shm_vols[volnum - 1]->flags & VOL_RDONLY) return -(ERRZ93 + ERRMLAST);
-  if (cbytes > TP_MAXCHANGE) return -(ERRZ100 + ERRMLAST);
+  if (cbytes + ubytes > TP_MAXCHANGE) return -(ERRZ100 + ERRMLAST);
+  s = ul_room(1);
+  if (s < 0) return s;
   i = lower_bound(cs, ncs, v->volset, v->uci, &v->name, v->key, v->slen);
   if (i < ncs && !tpw_cmp(cs[i], v->volset, v->uci, &v->name, v->key, v->slen))
     old = cs[i];
   w = mk(v, data->buf, data->len);
   if (!w) return -(ERRZ56 + ERRMLAST);
   if (old)
-  { cbytes -= wsize(old);
-    free(old);
+  { drop(old, 0);
     cs[i] = w;
   }
   else
   { s = grow(&cs, &ccs, ncs);
+    if (s >= 0) s = ul_absent(w, 0);
     if (s < 0) { free(w); return s; }
     memmove(&cs[i + 1], &cs[i], (ncs - i) * sizeof(tpw *));
     cs[i] = w;
@@ -289,6 +336,8 @@ short TPG_Kill(int what)                        // KILL at db_var
   k = i < ncs && !tpw_cmp(cs[i], v->volset, v->uci, &v->name, v->key, v->slen);
   for (j = i + k; j < ncs && same_global(cs[j], v->volset, v->uci, &v->name) &&
                   is_prefix(cs[j], v->key, v->slen); j++);
+  s = ul_room(j - i + 1);
+  if (s < 0) return s;
   if (what & KILL_SUBS) remove_range(cs, &ncs, i + k, j);
   if (k && (what & KILL_VAL)) remove_range(cs, &ncs, i, i + 1);
 
@@ -298,13 +347,23 @@ short TPG_Kill(int what)                        // KILL at db_var
       !memcmp(tb[i - 1]->data, v->key, tb[i - 1]->slen))
     return 0;                                   // a KILL above does it
   if (i < ntb && !tpw_cmp(tb[i], v->volset, v->uci, &v->name, v->key, v->slen))
-    tb[i]->what |= what;                        // same node: add to it
+  { if ((tb[i]->what | what) != tb[i]->what)    // same node: add to it
+    { if (nsave)
+      { w = mk(v, NULL, 0);                     // keep what it was
+        if (!w) return -(ERRZ56 + ERRMLAST);
+        w->what = tb[i]->what;
+        ul_add(w, 1, 1);
+      }
+      tb[i]->what |= what;
+    }
+  }
   else
-  { if (cbytes > TP_MAXCHANGE) return -(ERRZ100 + ERRMLAST);
+  { if (cbytes + ubytes > TP_MAXCHANGE) return -(ERRZ100 + ERRMLAST);
     w = mk(v, NULL, 0);
     if (!w) return -(ERRZ56 + ERRMLAST);
     w->what = what;
     s = grow(&tb, &ctb, ntb);
+    if (s >= 0) s = ul_absent(w, 1);
     if (s < 0) { free(w); return s; }
     memmove(&tb[i + 1], &tb[i], (ntb - i) * sizeof(tpw *));
     tb[i] = w;
@@ -315,14 +374,68 @@ short TPG_Kill(int what)                        // KILL at db_var
   { j = i + 1;
     while (j < ntb && same_global(tb[j], v->volset, v->uci, &v->name) &&
            is_prefix(tb[j], v->key, v->slen)) j++;
+    s = ul_room(j - i - 1);
+    if (s < 0) return s;
     remove_range(tb, &ntb, i + 1, j);
   }
   return 0;
 }
 
+//-----------------------------------------------------------------------------
+// Savepoints
+
+int TPG_Save(void)
+{ nsave = 1;
+  return nul;
+}
+
+// Back to the arrays as they were at the mark. They cannot need more room than
+// they already had.
+void TPG_Undo(int mark)
+{ while (nul > mark)
+  { tpu *u = &ul[--nul];
+    tpw **arr = u->tomb ? tb : cs, *w = u->w;
+    int *n = u->tomb ? &ntb : &ncs;
+    int i = lower_bound(arr, *n, w->vol, w->uci, &w->name, w->data, w->slen);
+    int found = i < *n && !tpw_cmp(arr[i], w->vol, w->uci, &w->name, w->data,
+                                   w->slen);
+
+    ubytes -= wsize(w);
+    if (found)
+    { cbytes -= wsize(arr[i]);
+      free(arr[i]);
+    }
+    if (u->present)
+    { if (!found)
+      { memmove(&arr[i + 1], &arr[i], (*n - i) * sizeof(tpw *));
+        (*n)++;
+      }
+      arr[i] = w;
+      cbytes += wsize(w);
+    }
+    else
+    { if (found)
+      { memmove(&arr[i], &arr[i + 1], (*n - i - 1) * sizeof(tpw *));
+        (*n)--;
+      }
+      free(w);
+    }
+  }
+}
+
+void TPG_Release(void)
+{ while (nul) free(ul[--nul].w);
+  free(ul);
+  ul = NULL;
+  cul = 0;
+  nsave = 0;
+  ubytes = 0;
+}
+
 void TPG_Reset(void)
 { int i;
 
+  TPG_Release();
   for (i = 0; i < ncs; i++) free(cs[i]);
   for (i = 0; i < ntb; i++) free(tb[i]);
   ncs = ntb = 0;

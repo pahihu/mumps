@@ -471,47 +471,54 @@ static cstring *dep_value(ST_depend *node)
 // goes away with their frame). A name is logged for each slot sharing the
 // data (aliases), as the slot of a formal parameter is gone at a restart.
 
-static int tp_names(int fwd, ST_data *d, short *out)
+#define TP_MAXNAMES 16                          // bindings sharing data
+
+static int tp_names(int fwd, ST_data *d, short *out, u_int *bind)
 { int n = 0, t;
 
   if (d->attach <= 1)
-  { if (TP_NewCount(fwd) == 0 && symtab[fwd].varnam.var_cu[0] != '$')
-      out[n++] = fwd;
+  { if (!TP_Newer(fwd) && symtab[fwd].varnam.var_cu[0] != '$')
+    { out[n] = fwd;
+      bind[n++] = TP_Binding(fwd);
+    }
     return n;
   }
-  for (t = 0; t < ST_MAX && n < 8; t++)
-  { if (symtab[t].data == d && TP_NewCount(t) == 0 &&
+  for (t = 0; t < ST_MAX && n < TP_MAXNAMES; t++)
+  { if (symtab[t].data == d && !TP_Newer(t) &&
         symtab[t].varnam.var_cu[0] != '$' && symtab[t].varnam.var_cu[0])
-      out[n++] = t;
+    { out[n] = t;
+      bind[n++] = TP_Binding(t);
+    }
   }
-  return n;
+  return n + TP_HiddenShare(d, out + n, bind + n, TP_MAXNAMES - n);
 }
 
 static short tp_log_value(int fwd, ST_data *d, const u_char *key, int klen,
                           int whole_tree)       // log value, or all below
-{ short names[8];
+{ short names[TP_MAXNAMES];
+  u_int bind[TP_MAXNAMES];
   int n, i;
   short s;
 
-  n = tp_names(fwd, d, names);
+  n = tp_names(fwd, d, names, bind);
   for (i = 0; i < n; i++)
   { var_u *name = &symtab[names[i]].varnam;
     if (!whole_tree)
     { if (klen)
       { ST_depend *node = dep_exact(d, (u_char *) key, klen);
-        s = TP_LocLog(name, key, klen, TP_LOC_VALUE, node != NULL,
+        s = TP_LocLog(name, bind[i], key, klen, TP_LOC_VALUE, node != NULL,
                       node ? dep_value(node)->buf : NULL,
                       node ? dep_value(node)->len : 0);
       }
       else
-        s = TP_LocLog(name, key, 0, TP_LOC_VALUE, d->dbc != VAR_UNDEFINED,
+        s = TP_LocLog(name, bind[i], key, 0, TP_LOC_VALUE, d->dbc != VAR_UNDEFINED,
                       d->data, d->dbc);
       if (s < 0) return s;
     }
     else                                        // every node below the key
     { ST_depend *node = dep_bound(d->dep_root, (u_char *) key, klen, 0, NULL);
       while (dep_prefix(node, key, klen))
-      { s = TP_LocLog(name, node->bytes, node->keylen, TP_LOC_VALUE, 1,
+      { s = TP_LocLog(name, bind[i], node->bytes, node->keylen, TP_LOC_VALUE, 1,
                       dep_value(node)->buf, dep_value(node)->len);
         if (s < 0) return s;
         node = dep_next(node);
@@ -527,8 +534,9 @@ static short tp_before_set(int fwd, mvar *var)
 
   if (symtab[fwd].varnam.var_cu[0] == '$') return 0;
   if (!d)                                       // the variable is created
-  { if (TP_NewCount(fwd)) return 0;
-    return TP_LocLog(&symtab[fwd].varnam, NULL, 0, TP_LOC_CREATE, 0, NULL, 0);
+  { if (TP_Newer(fwd)) return 0;
+    return TP_LocLog(&symtab[fwd].varnam, TP_Binding(fwd), NULL, 0,
+                     TP_LOC_CREATE, 0, NULL, 0);
   }
   if (d->born >= tp_epoch) return 0;            // created after TSTART
   return tp_log_value(fwd, d, var->key, var->slen, 0);
@@ -554,12 +562,14 @@ static short tp_before_kill(int fwd, ST_data *d, mvar *var, int what)
   }
   if (KILL_SUBS & what)                         // everything below the key
   { ST_depend *node = dep_bound(d->dep_root, var->key, var->slen, 0, NULL);
-    short names[8];
-    int n = tp_names(fwd, d, names), i;
+    short names[TP_MAXNAMES];
+    u_int bind[TP_MAXNAMES];
+    int n = tp_names(fwd, d, names, bind), i;
     while (dep_prefix(node, var->key, var->slen))
     { if (node->keylen > var->slen)
         for (i = 0; i < n; i++)
-        { s = TP_LocLog(&symtab[names[i]].varnam, node->bytes, node->keylen,
+        { s = TP_LocLog(&symtab[names[i]].varnam, bind[i],
+                        node->bytes, node->keylen,
                         TP_LOC_VALUE, 1, dep_value(node)->buf,
                         dep_value(node)->len);
           if (s < 0) return s;
@@ -573,13 +583,14 @@ static short tp_before_kill(int fwd, ST_data *d, mvar *var, int what)
 void ST_TpCreated(int fwd)                      // data block made for a slot
 { if (symtab[fwd].data) symtab[fwd].data->born = tp_epoch;
   if (tp_level && !tp_nolog && symtab[fwd].varnam.var_cu[0] != '$' &&
-      !TP_NewCount(fwd))
-    (void) TP_LocLog(&symtab[fwd].varnam, NULL, 0, TP_LOC_CREATE, 0, NULL, 0);
+      !TP_Newer(fwd))
+    (void) TP_LocLog(&symtab[fwd].varnam, TP_Binding(fwd), NULL, 0,
+                     TP_LOC_CREATE, 0, NULL, 0);
 }
 
-// Undo one log entry, by name (the frames of the aliases may be gone).
-void ST_TpApply(int kind, const var_u *name, const u_char *key, int klen,
-                int hasold, const u_char *val, int vlen)
+// Undo one log entry on whatever is current for the name
+static void tp_apply(int kind, const var_u *name, const u_char *key, int klen,
+                     int hasold, const u_char *val, int vlen)
 { mvar v;
   cstring *cs;
   int fwd;
@@ -607,6 +618,33 @@ void ST_TpApply(int kind, const var_u *name, const u_char *key, int klen,
   fwd = ST_Create((chr_x *) &name->var_xu);
   if (fwd >= 0) (void) ST_SetEx(fwd, &v, cs);
   mv1free(cs);
+}
+
+// Undo one log entry, by name (the frames of the aliases may be gone). It
+// belongs to the binding of the name which was current when it was logged: a
+// NEW may hide that one now, or it may be gone.
+void ST_TpApply(int kind, const var_u *name, u_int bind, const u_char *key,
+                int klen, int hasold, const u_char *val, int vlen)
+{ int fwd = ST_Locate((chr_x *) &name->var_xu);
+  ST_data *cur;
+  ST_locdata *saved;
+  void *loc = NULL;
+
+  switch (fwd < 0 ? (bind ? -1 : 0) : TP_Hidden(fwd, bind, &loc))
+  { case 0:                                     // it is the current one
+      tp_apply(kind, name, key, klen, hasold, val, vlen);
+      break;
+    case 1:                                     // hidden by a NEW
+      saved = (ST_locdata *) loc;               // bring it back for a moment
+      cur = symtab[fwd].data;
+      symtab[fwd].data = saved->data;
+      saved->data = cur;                        // (FixData() sees it there)
+      tp_apply(kind, name, key, klen, hasold, val, vlen);
+      cur = saved->data;
+      saved->data = symtab[fwd].data;
+      symtab[fwd].data = cur;
+      break;
+  }                                             // else: it is gone
 }
 
 //****************************************************************************

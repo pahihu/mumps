@@ -24,21 +24,25 @@ extern int tp_nolog;                            // local undo log suspended
 short TP_Start(long asp, long ssp, long savasp, long savssp, int infor,
                u_char *pc);                     // TSTART
 short TP_Commit(void);                          // 0 ok, 1 restart, <0 error
+short TP_RollbackTo(int level);                 // TROLLBACK n, 0 < n < $TL
 short TP_Restart(int conflict, long *asp, long *ssp, long *savasp,
                  long *savssp, int *infor, u_char **pc);
 void TP_Rollback(void);                         // TROLLBACK, undo and end
 void TP_Abort(void);                            // job exit: release everything
 void TP_Forget(void);                           // fork child: it is not ours
 int TP_AtStartFrame(void);                      // cur_do is the TSTART frame
-short TP_LocLog(const var_u *name, const u_char *key, int klen, int kind,
-                int hasold, const u_char *val, int vlen);
+short TP_LocLog(const var_u *name, u_int bind, const u_char *key, int klen,
+                int kind, int hasold, const u_char *val, int vlen);
 void TP_NoteNew(void *newtab);                  // NEW done in a transaction
 void TP_NoteRestore(void *newtab);              // and undone
-int TP_NewCount(int stindex);                   // NEWs of a slot since TSTART
+int TP_Hidden(int stindex, u_int bind, void **loc);     // ST_locdata
+u_int TP_Binding(int stindex);                  // last NEW of a slot, or 0
+int TP_Newer(int stindex);                      // NEWed after the savepoint
+int TP_HiddenShare(const void *data, short *slot, u_int *bind, int max);
 
 // symbol/symbol_util.c
-void ST_TpApply(int kind, const var_u *name, const u_char *key, int klen,
-                int hasold, const u_char *val, int vlen);
+void ST_TpApply(int kind, const var_u *name, u_int bind, const u_char *key,
+                int klen, int hasold, const u_char *val, int vlen);
 void ST_TpCreated(int fwd);                     // new data block for a slot
 
 // database/db_tp.c
@@ -46,6 +50,9 @@ void TPG_Begin(void);                           // start recording reads
 void TPG_Reset(void);                           // drop reads and changes
 void TPG_Forget(void);                          // fork child: drop all of it
 short TPG_Commit(void);                         // 0 ok, 1 conflict, <0 error
+int TPG_Save(void);                             // savepoint, returns a mark
+void TPG_Undo(int mark);                        // changes made since then
+void TPG_Release(void);                         // no savepoints are left
 short TPG_Serial(int on);                       // lock out other writers
 void TPG_ReadBlock(int vol, u_int block, u_int64 ver);
 short TPG_Intercept(void);                      // 1 yes, 0 no, -1 remote volume
