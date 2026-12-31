@@ -268,3 +268,15 @@ It also checks that the TX id jumps ahead at every mount, so that numbers
 issued before a crash are never issued again. It removes the shared memory
 and semaphores its environments created while it ran; do not run other
 environments at the same time.
+
+## Transactions
+
+`tests/transactions.py` runs `TSTART`/`TCOMMIT`/`TROLLBACK`/`TRESTART` against a
+disposable database: overlay reads (`$DATA`, `$ORDER`, `$QUERY`), local variable
+undo, restarts through DO, `$$`, XECUTE and FOR, errors, concurrent counters,
+the lock-out after 3 failed commits and validation restarting a reader.
+
+    MUMPS_BIN=./mumps python3 tests/transactions.py
+
+Like the other environment tests it needs seconds of idle time after another
+environment was stopped, and it removes the shared memory it created.
