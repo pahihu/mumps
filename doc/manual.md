@@ -627,6 +627,29 @@ Positive delays that cannot be represented in milliseconds generate an error.
 the descendants. `KSUBSCRIPTS` kills only the descendants of a
 global node, but leaves the node intact.
 
+### Transactions
+
+`TS[TART]`, `TC[OMMIT]`, `TRO[LLBACK]`, `TRE[START]`, `$TL[EVEL]`, `$TR[ESTART]`
+
+Optimistic transactions. Between the outermost `TSTART` and `TCOMMIT`
+global changes are private to the job and visible only to it. `TCOMMIT`
+checks, under a commit gate which holds off other writers, that no block read
+by the transaction has changed; then the changes are replayed through the
+normal `SET`/`KILL` path (journal and replication included). On conflict
+the transaction restarts at `TSTART` (`$TRESTART` counts the restarts).
+After 3 failed commits the next attempt holds the gate from the start; after
+1000 restarts the error Z99 is raised. Local variables set or killed after
+`TSTART` are restored automatically on restart and rollback; a variable list
+on `TSTART` is accepted and ignored. Nested levels only count `$TLEVEL`;
+`TROLLBACK` always rolls back everything, an argument other than 0 gives Z102.
+Only whole-node `KILL` of globals is allowed (others give Z101), as is
+`QUIT` or `GOTO` to another routine out of the `TSTART` frame. Transactions are
+limited by the buffer cache and 64 MB of changes (Z100). The shared memory
+layout changed (`systab->tpgate`): restart the environment after upgrading.
+See `doc/MUMPS.md`.
+
+---
+
 ---
 
 ## Extended functions

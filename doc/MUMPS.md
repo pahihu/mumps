@@ -55,7 +55,10 @@ Remote access uses DGP instead, see [Remote volume sets](#remote-volume-sets).
 
 ### Transaction Processing
 
-Transaction processing has not been implemented and hence any elements relating specifically to that feature (such as the commands TCOMMIT, TRESTART, TROLLBACK and TSTART) have not been implemented.
+Transaction processing is implemented with optimistic concurrency control:
+`TSTART`, `TCOMMIT`, `TROLLBACK`, `TRESTART`, `$TLEVEL` and `$TRESTART`.
+See [`TS[TART]`](#tstart). Nested transaction levels are counted but do not
+roll back separately, and there is no restore list for local variables.
 
 ### Mnemonic Name Space
 
@@ -1248,6 +1251,81 @@ or character position(s) of variable.
 ```mumps
 SET $ET="D ^%ERROR" ;Setup the errortrap
 S $P(LIST,",",5)=DATE ;Update date in list piece 5
+```
+
+### `TC[OMMIT]`
+
+**Conditional:** Valid
+
+**Use:** Ends the current transaction level. `TCOMMIT` of the outermost level
+validates the transaction and makes its global changes visible to all jobs.
+If another job changed something the transaction has read, nothing is applied
+and the transaction restarts at `TSTART`. Inner levels only decrement
+`$TLEVEL`. Without a transaction the error Z98 is raised.
+
+**Standard:** Extension (ANSI transaction processing, simplified).
+
+### `TRE[START]`
+
+**Conditional:** Valid
+
+**Use:** Discards all changes of the transaction and continues at the
+outermost `TSTART`, with `$TRESTART` incremented. Local variables changed
+since `TSTART` are restored, as are `$TEST` and the DO/XECUTE/`$$`/FOR stack
+of the `TSTART` frame. Without a transaction the error Z98 is raised.
+
+### `TRO[LLBACK] [expr]`
+
+**Conditional:** Valid
+
+**Use:** Discards all changes of the transaction and ends it (`$TLEVEL` is 0).
+Execution continues after `TROLLBACK`. Only full rollback is supported: an
+argument other than 0 gives the error Z102. Without a transaction the error
+Z98 is raised.
+
+### `TS[TART] [argument]`
+
+**Conditional:** Valid
+
+**Use:** Starts a transaction (or increases `$TLEVEL`). Only the outermost
+`TSTART` starts the transaction. An argument list (for example a list of
+variables to restore) is parsed and ignored: every local variable which is
+set, killed or modified otherwise after the outermost `TSTART` is restored
+automatically when the transaction restarts or rolls back.
+
+Global changes of a transaction are kept in a private change set of the
+job; other jobs do not see them. Reads see the job's own changes. Each
+database block read is remembered with its block version. `TCOMMIT` takes a
+commit gate which holds off other writers, checks that all blocks still have
+the version which was read, and replays the changes through the ordinary
+`SET`/`KILL` path (journaling and replication are unchanged). On conflict the
+transaction restarts. After 3 failed commits the next attempt holds the gate
+from its start, so it cannot fail again. After 1000 restarts the error Z99
+is raised.
+
+**Limitations:**
+
+- Only `KILL` of a whole global node (with descendants) is allowed. `ZKILL`,
+  `KVALUE` and `KSUBSCRIPTS` of globals give the error Z101, as do translated
+  globals (TRANTAB) and remote (DGP) volumes.
+- `NEW` and by-reference bindings made after `TSTART` are not undone by
+  `TROLLBACK`; a restart cuts the `NEW`s of the `TSTART` frame.
+- `QUIT` from the `TSTART` frame and `GOTO` to another routine give Z101 and
+  roll the transaction back. `HALT` discards it.
+- The transaction is limited by the buffer cache (the blocks read must be
+  validated in the cache; else Z100) and 64 MB of changes.
+- A job that is not able to finish the replay (for example a database error
+  in the middle of `TCOMMIT`) has applied part of its changes.
+- Local database buffers are not used inside a transaction.
+- `JOB` does not inherit a transaction.
+- Code in the transaction may run more than once: avoid I/O.
+
+**Example:**
+
+```mumps
+TSTART
+SET ^A=$GET(^A)+1,^B=$GET(^B)-1
+TCOMMIT
 ```
 
 ### `U[SE]`
@@ -2790,6 +2868,19 @@ $X -> 0
 ```mumps
 $Y -> 0
 ```
+
+### `$TL[EVEL]`
+
+**Return:** The transaction level: 0 outside a transaction.
+
+**Standard:** Extension
+
+### `$TR[ESTART]`
+
+**Return:** How many times the current transaction has restarted. It is 0
+outside a transaction and after `TCOMMIT`.
+
+**Standard:** Extension
 
 ### `$ZH[OROLOG]`
 
