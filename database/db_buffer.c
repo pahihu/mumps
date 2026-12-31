@@ -50,6 +50,9 @@
 #include "proto.h"					// standard prototypes
 #include "error.h"					// error strings
 #include "rwlock.h"                                     // for barrier
+#ifdef MV1_TXCHECK
+#include <stddef.h>
+#endif
 
 //typedef struct GBD                              	// global buf desciptor
 //{ int block;                                    	// block number
@@ -169,6 +172,75 @@ void Link_GBD(gbd *newptr)                              // lnk gbd in hash chain
 // Input(s): p - GBD buffer to reserve.
 // Return:   None.
 //
+#ifdef MV1_TXCHECK
+// Development check: every block whose content changes under the WRITE lock
+// must get a new block version (TXSET). A section remembers each block it
+// fetches (or creates), and DB_WillUnlock() compares them again. Violations
+// are written to stderr ("TXCHECK: ..."), tests/database-txstamp.py looks.
+#define TXC_MAX 4096
+static struct { gbd *p; u_int block; u_int64 hash; u_int64 ver; } txc[TXC_MAX];
+static int txc_n = 0;
+
+static u_int64 TXC_Hash(gbd *p)
+{ const u_char *b = (const u_char *) SHM_GET(p->mem_ref);
+  int size = SHM_GET(shm_vols[volnum-1]->vollab_ref)->block_size;
+  int vo = (int) offsetof(DB_Block, blkver_lo);
+  u_int64 h = 1469598103934665603ULL;
+  int i;
+
+  for (i = 0; i < size; i++)
+  { if ((i >= vo) && (i < vo + 8)) continue;           // the version itself
+    h = (h ^ b[i]) * 1099511628211ULL;
+  }
+  return h;
+}
+
+static u_int64 TXC_Ver(gbd *p)
+{ DB_Block *b = SHM_GET(p->mem_ref);
+
+  return ((u_int64) b->blkver_hi << 32) | b->blkver_lo;
+}
+
+void TXC_Note(gbd *p)
+{ int i;
+
+  if (!writing || (WRITE != curr_lock)) return;
+  for (i = 0; i < txc_n; i++)
+    if (txc[i].p == p) return;
+  if (TXC_MAX == txc_n) return;
+  txc[txc_n].p = p;
+  txc[txc_n].block = p->block;
+  txc[txc_n].hash = TXC_Hash(p);
+  txc[txc_n].ver = TXC_Ver(p);
+  txc_n++;
+}
+
+void TXC_Reset(void)
+{ txc_n = 0;
+}
+
+static void TXC_Check(void)
+{ int i;
+
+  for (i = 0; i < txc_n; i++)
+  { gbd *p = txc[i].p;
+
+    if ((p->block == txc[i].block) && (TXC_Hash(p) != txc[i].hash) &&
+        (TXC_Ver(p) == txc[i].ver))
+    { fprintf(stderr, "TXCHECK: block %u changed without a new block version "
+                      "(version %llu)\r\n", txc[i].block,
+                      (unsigned long long) txc[i].ver);
+      fflush(stderr);                                   // report, carry on
+    }
+  }
+  txc_n = 0;
+}
+#define TXC_NOTE(p)     TXC_Note(p)
+#else
+#define TXC_NOTE(p)
+#define TXC_Check()
+#endif
+
 #define MAX_RESERVED_GBDS       (2*MAXTREEDEPTH)
 static int numReservedGBDs = 0;                         // no. of reserved GBDs
 static gbd *reservedGBDs[MAX_RESERVED_GBDS];            // reserved GBDs
@@ -201,6 +273,7 @@ void DB_WillUnlock(void)
   gbd *ptr;                                             // a GBD ptr
 
   ASSERT(writing);                                      // check writing
+  TXC_Check();                                          // MV1_TXCHECK only
 
   for (i = 0; i < numReservedGBDs; i++)                 // check each rsvd GBD
   { ptr = reservedGBDs[i];
@@ -530,6 +603,7 @@ exit:
   { Reserve_GBD(blk[level]);                            // reserve it
   }
   GBD_TOUCH(blk[level]);                              // set access time
+  TXC_NOTE(blk[level]);
   if (!refd_inited)
   { REFD_MARK(blk[level]);
     if (db_cache_scan) DB_CacheRingTouch(blk[level]);
@@ -612,6 +686,7 @@ short New_block()					// get new block
         Link_GBD(blk[level]);
         CacheRingRemember(ring, blk[level]);
 	bzero(SHM_GET(blk[level]->mem_ref), SHM_GET(shm_vols[volnum-1]->vollab_ref)->block_size);
+        TXC_NOTE(blk[level]);
         MEM_BARRIER;
 	SHM_SET(shm_vols[volnum-1]->first_free_ref, c);		// save this
         shm_vols[volnum-1]->stats.blkalloc++;        // update stats

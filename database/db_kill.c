@@ -146,9 +146,9 @@ FullGlobalKill:
     else
       ((u_int *) record)[1] &= ~GL_TOP_DEFINED;         // clear top node
 
+    TXSET(blk[level]);						// block changed: new version
     if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)			// if reserved
     { SHM_SET(blk[level]->dirty_ref, blk[level]);			// set it
-      TXSET(blk[level]);
       Queit();						// and que for write
     }
     if (KILL_ALL == what)
@@ -162,9 +162,9 @@ FullGlobalKill:
       chunk = (cstring *) &iidx[idx[LOW_INDEX]];	// point at the chunk
       record = (cstring *) &chunk->buf[chunk->buf[1] + 2]; // point at record
       record->len = 0;			                // mark empty
+      TXSET(blk[level]);						// block changed: new version
       if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)
       { SHM_SET(blk[level]->dirty_ref, blk[level]);
-	TXSET(blk[level]);
         Queit();
       }
       level = save_level;
@@ -245,9 +245,9 @@ FullGlobalKill:
         goto FullGlobalKill;                          
       }
     }
+    TXSET(blk[level]);						// block changed: new version
     if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)			// if reserved
     { SHM_SET(blk[level]->dirty_ref, blk[level]);			// set it
-      TXSET(blk[level]);
       Queit();						// and que for write
     }
 
@@ -413,6 +413,7 @@ FullGlobalKill:
         DBG(mv1log(0,"Kill_data: ptr was empty\n"));
       SHM_GET(blk[level]->mem_ref)->right_ptr = SHM_GET(ptr->mem_ref)->right_ptr;	// copy right ptr
       SHM_GET(ptr->mem_ref)->type = 65;				// say type = data!!
+      TXSET(ptr);					// block changed: new version
       ptr->last_accessed = MTIME(0) + 86400;	        // clear last access
       REFD_MARK(ptr);
       Garbit(ptr->block);				// dump the block
@@ -446,7 +447,7 @@ FullGlobalKill:
   level = MAXTREEDEPTH - 1;				// a usefull level
   blk[level] = NULL;					// clear this
   for (i = top; i <= rlevel; i++)			// scan left list
-  { 
+  { TXSET(blk[i]);					// block changed: new version
     if (SHM_GET(blk[i]->dirty_ref) == (gbd *) 1)			// reserved?
     { if (blk[level] == NULL)				// if list not started
       { SHM_SET(blk[i]->dirty_ref, blk[i]);				// point at self
@@ -461,7 +462,7 @@ FullGlobalKill:
   }							// end scan
   for (i = top + 1; i <= rlevel; i++)			// scan right list
   { if (rblk[i] != NULL)				// if anything there
-    { 
+    { TXSET(rblk[i]);					// block changed: new version
       if (SHM_GET(rblk[i]->dirty_ref) == (gbd *) 1)			// reserved?
       { if (blk[level] == NULL)				// if list not started
         { SHM_SET(rblk[i]->dirty_ref, rblk[i]);			// point at self

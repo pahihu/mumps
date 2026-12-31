@@ -130,10 +130,10 @@ short DB_ViewPut(int volume, struct GBD *ptr)		// que block for write
     bzero(SHM_GET(ptr->mem_ref), SHM_GET(shm_vols[volnum-1]->vollab_ref)->block_size); // clear it
   }
   level = 0;						// for Queit
+  blk[level] = ptr;					// ditto
+  TXSET(blk[level]);					// block changed: new version
   if (SHM_GET(ptr->dirty_ref) == NULL)				// check dirty ptr
   { SHM_SET(ptr->dirty_ref, ptr);					// set if reqd
-    blk[level] = ptr;					// ditto
-    TXSET(blk[level]);
     Queit();						// do this
   }
   if (curr_lock)

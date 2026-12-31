@@ -368,6 +368,12 @@ short Check_BlockNo(int vol,u_int blkno,int checks,     // check blkno
 int  DirtyQ_Len();                                      // length of dirtyQ
 void ClearLastBlk(void);                                // clear last_blk_xxx[]
 
+// Every mount moves the TX id of the label ahead by this. Block versions are
+// issued from it (TX_Set()), and some may have been written to blocks after the
+// last label write. Far more than the block changes between two label writes.
+#define TX_MOUNT_SKIP   (1ULL << 40)
+
+short WriteLabel(int fd, const void *label, int bytes);	// label+map to disk
 void TX_Set(gbd *ptr);
 void TX_Next(void);
 #define TXSET(x)	TX_Set(x)

@@ -57,6 +57,9 @@
 // #define MV1_PROFILE     1
 
 #include <stdint.h>
+#ifdef __APPLE__
+#include <sys/types.h>                          // u_char, u_int, ... for all includers
+#endif
 #ifdef MV1_SHSEM
 # ifdef MV1_CKIT
 #  include "usync_ck.h"

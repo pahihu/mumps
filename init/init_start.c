@@ -473,6 +473,12 @@ int INIT_Start( char *file,                     // database
     return(errno);                              // exit with error
   }
 
+  // Block versions come from the TX id of the label (TX_Set()). After a crash,
+  // and also if one hit a label which was not rewritten since the mount, blocks
+  // on disk may carry versions above it: never issue one of them twice.
+  SHM_GET(shm_vols[0]->vollab_ref)->txid += TX_MOUNT_SKIP;
+  shm_vols[0]->map_dirty_flag |= VOLLAB_DIRTY;	// map needs writing
+
   if (SHM_GET(shm_vols[0]->vollab_ref)->clean == 0)	// if not a clean dismount
   { fprintf(stderr, "WARNING: Volume was not dismounted properly!\n");
     shm_vols[0]->upto = 1;			// mark for cleaning
@@ -481,6 +487,15 @@ int INIT_Start( char *file,                     // database
   else
   { SHM_GET(shm_vols[0]->vollab_ref)->clean = 0;		// mark as mounted, was 1
     shm_vols[0]->map_dirty_flag |= VOLLAB_DIRTY; // and map needs writing
+  }
+  // On disk before the first block version is issued, so that a crash cannot
+  // make the next mount start from the old TX id again. Also says "mounted".
+  if (WriteLabel(dbfd, SHM_GET(shm_vols[0]->vollab_ref), hbuf[2]) < 0)
+  { fprintf(stderr, "Write of label/map block failed\n - %s\n", strerror(errno));
+    i = shmdt(systab);                     // detach the shared mem
+    i = shmctl(shar_mem_id, (IPC_RMID), &sbuf);	// remove the share
+    i = semctl(sem_id, 0, (IPC_RMID), NULL);	// and the semaphores
+    return(errno);                              // exit with error
   }
   jobs = jobs/DAEMONS;                          // number of daemons
   if (jobs < MIN_DAEMONS) jobs = MIN_DAEMONS;   // minimum of MIN_DAEMONS

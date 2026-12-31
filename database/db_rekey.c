@@ -133,9 +133,9 @@ short Set_key(u_int ptr_blk, int this_level)		// set a block#
     level = 1;
     SHM_SET(blk[level]->dirty_ref, blk[level]);			// hook to self
     TXSET(blk[level]);
+    TXSET(blk[0]);						// block changed: new version
     if (SHM_GET(blk[0]->dirty_ref) == (gbd *) 1)			// if not queued
     { SHM_SET(blk[0]->dirty_ref, blk[level]);			// hook it
-      TXSET(blk[0]);
       level = 0;					// and clear level
     }
     Queit();						// que to write
@@ -162,9 +162,9 @@ short Set_key(u_int ptr_blk, int this_level)		// set a block#
   s = Insert(&db_var.slen, ptr);			// attempt to insert
   if (s == 0)						// if that worked
   { 
+    TXSET(blk[level]);						// block changed: new version
     if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)
     { SHM_SET(blk[level]->dirty_ref, blk[level]);			// hook to self
-      TXSET(blk[level]);
       Queit();						// and que
     }
     level--;						// backup a level
@@ -368,6 +368,7 @@ fix_keys:
   { if (cblk[i] == NULL)				// if empty
     { continue;						// ignore it
     }
+    TXSET(cblk[i]);					// block changed: new version
     if (SHM_GET(cblk[i]->dirty_ref) == (gbd *) 1)			// not queued
     { if (blk[level] == NULL)				// list empty
       { SHM_SET(cblk[i]->dirty_ref, cblk[i]);			// point at self
@@ -593,10 +594,12 @@ void Un_key()
 	  { mv1_panic("Un_key(): Get_block() failed for left block");
 	  }
 	  SHM_GET(blk[level]->mem_ref)->right_ptr = SHM_GET(blk[xxx_level]->mem_ref)->right_ptr;
+	  TXSET(blk[level]);					// block changed: new version
 	  if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)		// if we changed it
 	  { SHM_SET(blk[level]->dirty_ref, (gbd *) 2);		// mark for write
 	  }
           SHM_GET(blk[xxx_level]->mem_ref)->type = 65;               // 210109AP TESTING
+          TXSET(blk[xxx_level]);			// block changed: new version
           blk[xxx_level]->last_accessed = MTIME(0) + 86400;
           REFD_MARK(blk[xxx_level]);
 	  Garbit(blk[xxx_level]->block);		// dump mt blk
@@ -605,6 +608,7 @@ void Un_key()
 	}						// end empty block proc
 
       }
+      TXSET(blk[level]);				// block changed: new version
       if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)		// if we changed it
       { SHM_SET(blk[level]->dirty_ref, (gbd *) 2);			// mark for write
       }

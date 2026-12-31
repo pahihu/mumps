@@ -1551,9 +1551,9 @@ int DB_SetFlags(mvar *var, int flags)                  	// Set flags
   { i = i | flags;					// set flags
   }
   ((int *)record)[1] = i;				// set back to GD
+  TXSET(blk[level]);						// block changed: new version
   if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)			// if reserved
   { SHM_SET(blk[level]->dirty_ref, blk[level]);			// terminate list
-    TXSET(blk[level]);
     Queit();						// que for write
   }
   SemOp( SEM_GLOBAL, -curr_lock);			// release global lock

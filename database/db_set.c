@@ -123,9 +123,9 @@ short TrySimpleSet(short s, cstring *data)
     { if (s < 0)
       { return s;				        // exit on error
       }
+      TXSET(blk[level]);						// block changed: new version
       if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)	        // if reserved
       { SHM_SET(blk[level]->dirty_ref, blk[level]);			// point at self
-	TXSET(blk[level]);
         Queit();			        	// que for write
       }
       return data->len;		                        // and return length
@@ -139,9 +139,9 @@ short TrySimpleSet(short s, cstring *data)
       }
       record->len = data->len;				// copy length
       bcopy(data->buf, record->buf, data->len);		// and the data
+      TXSET(blk[level]);						// block changed: new version
       if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)		// if reserved
       { SHM_SET(blk[level]->dirty_ref, blk[level]);			// point at self
-	TXSET(blk[level]);
         Queit();					// que for write
       }
       return data->len;					// and return length
@@ -339,9 +339,9 @@ short Set_data(cstring *data, int has_wrlock)		// set a record
       return s;						// return the error
     }
 
+    TXSET(blk[level]);						// block changed: new version
     if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)			// if reserved
     { SHM_SET(blk[level]->dirty_ref, blk[level]);			// terminate list
-      TXSET(blk[level]);
       SHM_SET(blk[level + 1]->dirty_ref, blk[level]);		// point new here
       TXSET(blk[level + 1]);
     }
@@ -386,9 +386,9 @@ short Set_data(cstring *data, int has_wrlock)		// set a record
       }
       Allign_record();					// allign to 4 byte
       ((u_int *) record)[1] |= GL_TOP_DEFINED;		// mark defined
+      TXSET(blk[level]);						// block changed: new version
       if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)		// if reserved
       { SHM_SET(blk[level]->dirty_ref, blk[level]);			// point at self
-	TXSET(blk[level]);
 	Queit();					// que for write
       }
       partab.jobtab->last_block_flags[volnum - 1] |=
@@ -413,9 +413,9 @@ short Set_data(cstring *data, int has_wrlock)		// set a record
     { if (s < 0)
       { return s;				        // exit on error
       }
+      TXSET(blk[level]);						// block changed: new version
       if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)		// if reserved
       { SHM_SET(blk[level]->dirty_ref, blk[level]);			// point at self
-	TXSET(blk[level]);
 	Queit();					// que for write
       }
 
@@ -438,9 +438,9 @@ short Set_data(cstring *data, int has_wrlock)		// set a record
       }
       record->len = data->len;				// copy length
       bcopy(data->buf, record->buf, data->len);		// and the data
+      TXSET(blk[level]);						// block changed: new version
       if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)		// if reserved
       { SHM_SET(blk[level]->dirty_ref, blk[level]);			// point at self
-	TXSET(blk[level]);
         Queit();					// que for write
       }
 
@@ -472,9 +472,9 @@ short Set_data(cstring *data, int has_wrlock)		// set a record
     record->len = NODE_UNDEFINED;			// zot current data
     Tidy_block();					// tidy it
     s = Insert(&db_var.slen, data);			// try it
+    TXSET(blk[level]);						// block changed: new version
     if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)			// if reserved
     { SHM_SET(blk[level]->dirty_ref, blk[level]);			// point at self
-      TXSET(blk[level]);
       Queit();						// que for write
     }
     if (s >= 0)						// if that worked
@@ -730,6 +730,7 @@ fix_keys:
   { if (cblk[i] == NULL)				// if empty
     { continue;						// ignore it
     }
+    TXSET(cblk[i]);					// block changed: new version
     if (SHM_GET(cblk[i]->dirty_ref) == (gbd *) 1)			// not queued
     { if (blk[level] == NULL)				// list empty
       { SHM_SET(cblk[i]->dirty_ref, cblk[i]);			// point at self

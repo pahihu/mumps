@@ -53,6 +53,10 @@
 - `make test-extensions`: language extensions and compiled routines.
 - `make test-database`: database I/O, locking, ring, scans, local buffers,
   backup, and concurrent-job regressions.
+- Every change of a block content must give the block a new block version
+  (`TXSET()`, also if the block is queued for writing already): a block
+  without it is invisible to transaction validation. Check changes of block
+  handling with a `-DMV1_TXCHECK` build and `tests/database-txstamp.py`.
 - `make benchmark-symbol` and `./tests/symbol-benchmark hot`: use identical
   workloads and build flags for before/after comparisons.
 - Prefer regression cases which fail before a fix and pass after it; run

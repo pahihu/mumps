@@ -273,6 +273,12 @@ short DB_Mount( char *file,                     // database
     return -(errno+ERRMLAST+ERRZLAST);          // exit with error
   }
 
+  // Block versions come from the TX id of the label (TX_Set()). After a crash,
+  // and also if one hit a label which was not rewritten since the mount, blocks
+  // on disk may carry versions above it: never issue one of them twice.
+  vollab->txid += TX_MOUNT_SKIP;
+  shm_vols[vol]->map_dirty_flag |= VOLLAB_DIRTY;	// map needs writing
+
   if (vollab->clean == 0)			// if not a clean dismount
   { fprintf(stderr, "WARNING: Volume was not dismounted properly!\n");
     shm_vols[vol]->upto = 1;			// mark for cleaning
@@ -280,6 +286,13 @@ short DB_Mount( char *file,                     // database
   else
   { vollab->clean = 0;				// mark as mounted, was 1
     shm_vols[vol]->map_dirty_flag |= VOLLAB_DIRTY; // and map needs writing
+  }
+  // On disk before the first block version is issued, so that a crash cannot
+  // make the next mount start from the old TX id again. Also says "mounted".
+  if (WriteLabel(dbfd, vollab, hbuf[2]) < 0)
+  { fprintf(stderr, "Write of label/map block failed\n - %s\n", strerror(errno));
+    close(dbfd);
+    return -(errno+ERRMLAST+ERRZLAST);          // exit with error
   }
   shm_vols[vol]->num_of_daemons = 0;	        // initalise this
   shm_vols[vol]->num_of_net_daemons = 0;	// initialise this

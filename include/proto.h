@@ -156,6 +156,10 @@ short DB_Restore(const char *bkp_path, int bkp_vol, // restore
 int SyncFD(int fd);                              // sync file descriptor
 int OpenFile(const char *path,int mode);         // open specified file
 void DB_WillUnlock(void);                        // DB unlock
+#ifdef MV1_TXCHECK
+void TXC_Note(struct GBD *p);                    // block version check
+void TXC_Reset(void);
+#endif
 void Reserve_GBD(struct GBD* p);                 // reserve a GBD
 
 // Local buffer prototypes

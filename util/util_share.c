@@ -313,6 +313,9 @@ short SemOpEx(int sem_num, int numb,
   if (sem_num == SEM_GLOBAL && numb == WRITE &&
       gbd_local_state == LB_DISABLED)
     LB_Clear();
+#ifdef MV1_TXCHECK
+  if (sem_num == SEM_GLOBAL && numb == WRITE) TXC_Reset();
+#endif
 
   for (i = 0; i < 5; i++)                       // try this many times
   { if (0 == i)                                 // first iteration ?

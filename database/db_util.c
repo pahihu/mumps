@@ -727,13 +727,14 @@ short Compress1()
       }
       Allign_record();                                  // if not alligned
       *( (u_int *) record) = blk[2]->block;             // new top level blk
+      TXSET(blk[level]);				// block changed: new version
       if (RESERVED(blk[level]))                         // if it needs queing
       { SHM_SET(blk[level]->dirty_ref, blk[level]);                 // terminate list
-	TXSET(blk[level]);
         Queit();                                       	// and queue it
       }
       // Now, we totally release the block at level 1 for this global
       SHM_GET(blk[1]->mem_ref)->type = 65;                           // pretend it's data
+      TXSET(blk[1]);					// block changed: new version
       blk[1]->last_accessed = MTIME(0) + 86400;         // clear last access
       REFD_MARK(blk[1]);
       Garbit(blk[1]->block);                            // que for freeing
@@ -762,6 +763,7 @@ short Compress1()
   level++;                                              // point at left blk
   Tidy_block();                                         // ensure it's tidy
   Copy_data(blk[level - 1], -1);                        // combine them
+  TXSET(blk[level]);					// block changed: new version
   if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)                   // if not queued
   { SHM_SET(blk[level]->dirty_ref, (gbd *) 2);                      // mark for queuing
   }
@@ -769,6 +771,8 @@ short Compress1()
   Tidy_block();                                         // ensure it's tidy
   if (SHM_GET(blk[level]->mem_ref)->last_idx < LOW_INDEX)            // if it's empty
   { SHM_GET(blk[level]->mem_ref)->type = 65;                         // pretend it's data
+    TXSET(blk[level]);					// block changed: new version
+    TXSET(blk[level + 1]);				//   and its left neighbour: right_ptr
     blk[level]->last_accessed = MTIME(0) + 86400;       // clear last access
     REFD_MARK(blk[level]);
     SHM_GET(blk[level + 1]->mem_ref)->right_ptr = SHM_GET(blk[level]->mem_ref)->right_ptr; // copy RL
@@ -782,7 +786,8 @@ short Compress1()
 
   }
   else
-  { if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)                 // if not queued
+  { TXSET(blk[level]);					// block changed: new version
+    if (SHM_GET(blk[level]->dirty_ref) == (gbd *) 1)                 // if not queued
     { SHM_SET(blk[level]->dirty_ref, (gbd *) 2);                    // mark to que
       s = Add_rekey(blk[level]->block, level);          // que to re-key later
     }
@@ -1904,18 +1909,26 @@ done:
   return s;
 }
 
+// Give a block which is being changed a new block version. Every call takes a
+// number of its own, so no two changes of a block, whoever makes them, carry
+// the same one; a transaction can then tell by comparing versions that a block
+// it has read was changed since. Call it whenever block content changes, also
+// if the block is queued for writing already. WRITE lock needed.
 void TX_Set(gbd *ptr)
 { u_int64 txid;
+  label_block *lab;
 
   ASSERT((0 < volnum) && (volnum < MAX_VOL + 1));
   ASSERT(NULL != SHM_GET(shm_vols[volnum - 1]->vollab_ref));
   ASSERT(0 == shm_vols[volnum - 1]->local_name[0]);
   ASSERT(WRITE == curr_lock);
 
-  MEM_BARRIER;
-  txid = SHM_GET(shm_vols[volnum - 1]->vollab_ref)->txid;
+  lab = (label_block *) SHM_GET(shm_vols[volnum - 1]->vollab_ref);
+  txid = ++lab->txid;
+  shm_vols[volnum - 1]->map_dirty_flag |= VOLLAB_DIRTY;
   SHM_GET(ptr->mem_ref)->blkver_lo = (0x0FFFFFFFFUL & txid);
   SHM_GET(ptr->mem_ref)->blkver_hi = (0x0FFFFFFFFUL & (txid >> 32));
+  MEM_BARRIER;
 }
 
 
@@ -1942,6 +1955,18 @@ int SyncFD(int fd)
 #endif
 
   return rc;
+}
+
+
+// Write the label and map block, which a mount has just changed (TX id, clean
+// flag), and make sure it is on disk before anything else happens. Returns 0,
+// or a negative MUMPS error.
+short WriteLabel(int fd, const void *label, int bytes)
+{ if ((lseek(fd, 0, SEEK_SET) != 0) ||
+      (DB_WriteFull(fd, label, bytes) < 0) ||
+      (SyncFD(fd) < 0))
+    return -(errno+ERRMLAST+ERRZLAST);
+  return 0;
 }
 
 

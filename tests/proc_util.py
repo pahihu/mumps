@@ -1,6 +1,6 @@
 """Process and shared memory helpers of the DGP tests, for Linux (/proc) and
 macOS/BSD (ps, lsof, ipcs)."""
-import os, subprocess
+import getpass, os, subprocess, time
 
 def _lsof(*args):
     return subprocess.run(['lsof', '-w'] + list(args), capture_output=True,
@@ -75,3 +75,35 @@ def remove_unattached_ipc():
             subprocess.run(['ipcrm', '-m', f[1]], capture_output=True)
             if f[2] != '0x00000000':
                 subprocess.run(['ipcrm', '-S', f[2]], capture_output=True)
+
+
+def ipc_ids():
+    """The shared memory segments and semaphore sets of this user, as a set of
+    (kind, id); kind is 'm' or 's'."""
+    res, user = set(), getpass.getuser()
+    for kind in 'ms':
+        out = subprocess.run(['ipcs', '-' + kind], capture_output=True, text=True).stdout
+        for line in out.splitlines():
+            f = line.split()
+            if len(f) >= 5 and f[0] == kind and f[4] == user and f[1].isdigit():
+                res.add((kind, f[1]))                   # T ID KEY MODE OWNER (macOS)
+            elif len(f) >= 3 and f[0].startswith('0x') and f[2] == user and f[1].isdigit():
+                res.add((kind, f[1]))                   # KEY ID OWNER (Linux)
+    return res
+
+def stop_env(procs_of, wait=30):
+    """Wait for the processes of an environment to end after its shutdown, then
+    kill what is left. procs_of() returns [(pid, argv)]."""
+    end = time.time() + wait
+    while procs_of() and time.time() < end:
+        time.sleep(0.5)
+    for pid, _ in procs_of():
+        try:
+            os.kill(pid, 9)
+        except OSError:
+            pass
+
+def remove_ipc_since(before):
+    """Remove the IPC objects which were not there in the snapshot before."""
+    for kind, ident in sorted(ipc_ids() - before):
+        subprocess.run(['ipcrm', '-' + kind, ident], capture_output=True)

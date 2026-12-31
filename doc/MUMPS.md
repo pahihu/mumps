@@ -3066,6 +3066,7 @@ S ^$S("VOL",1,"UCI",2)="FRED" ; Create environment
 | TSIZE | sizeof(time_t) | no |
 | VOL,n,BACKUP_REVISION_NUMBER | Backup revision number | set with priv |
 | VOL,n,BACKUP_RUNNING | Volume backup is running | read-only |
+| VOL,n,TXID | Last block version issued: every change of a block takes the next number, the block header keeps it | read-only |
 | VOL,n,BLOCK | Block size for volume set n | no |
 | VOL,n,BLOCKS_CHANGED | Number of blocks changed | set with priv |
 | VOL,n,FILE | file for volset n | set with priv  (to mount volset) |

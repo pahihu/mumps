@@ -251,3 +251,20 @@ strict and trusted mode for identical sparse inputs, run `make benchmark-bitvect
 then `./tests/bitvector-benchmark aim-sparse` and
 `./tests/bitvector-benchmark aim-sparse trusted` (only canonical workloads
 belong in trusted mode).
+
+## Block versions
+
+Every change of a block gives it a new block version (`TX_Set()`, the `TXSET`
+calls), numbered by the TX id of the volume (`^$SYSTEM("VOL",n,"TXID")`).
+`tests/database-txstamp.py` checks that no change misses it. It needs a binary
+built with `-DMV1_TXCHECK`, which remembers the blocks of each write section
+and reports changed ones without a new version; clean first:
+
+    make clean
+    make -j mumps EXTRA='-O -fsigned-char -Wall -Iinclude -Imv1api -D_FILE_OFFSET_BITS=64 -DMV1_TXCHECK'
+    MUMPS_BIN=./mumps python3 tests/database-txstamp.py
+
+It also checks that the TX id jumps ahead at every mount, so that numbers
+issued before a crash are never issued again. It removes the shared memory
+and semaphores its environments created while it ran; do not run other
+environments at the same time.
