@@ -115,6 +115,17 @@ int INIT_Start( char *file,                     // database
   int netjobs;					// #jobs inc. network daemons
   int numcpu;                                   // number of CPUs
 
+  // The daemons forked below close the DGP sockets first. partab is zeroed,
+  // and 0 is a socket; nanomsg aborts on macOS if it was never initialised.
+  for (i = 0; i < MAX_VOL; i++)
+  { partab.dgp_sock[i] = -1;
+  }
+#ifdef MV1_DGP
+  for (i = 0; i < MAX_REPLICAS; i++)
+  { partab.dgp_repl[i] = DGP_REPL_DISCONNECTED;
+  }
+#endif
+
   if (!sysid)					// system ID not specified ?
   { struct timeval tv;
     gettimeofday(&tv, NULL);
