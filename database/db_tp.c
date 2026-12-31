@@ -18,11 +18,13 @@
 // somebody else (see SemOpEx()). A transaction which failed to commit three
 // times holds the gate from its next start, so it cannot fail again.
 //
-// Change-set: SETs are in a sorted array, a KILL removes the SETs below it
-// and is itself kept as a "tombstone" (a key prefix), also sorted. A SET after
+// Change-set: SETs are in a sorted array, a KILL removes the SETs it covers
+// and is itself kept as a "tombstone" (key and kind), also sorted. A SET after
 // a KILL stays, as the KILL removed only the earlier ones.
-// Not supported inside a transaction: KILL of the value or of the
-// subscripts only, remote volumes, translated globals.
+// The kind says what is killed: the node (KILL_VAL), what is below it
+// (KILL_SUBS) or both (KILL_ALL). There is at most one tombstone per key, and
+// there are none below one which has KILL_SUBS.
+// Not supported inside a transaction: remote volumes, routine translations.
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -58,7 +60,7 @@ static size_t rs_cap = 0, rs_n = 0;
 
 typedef struct TPW
 { var_u name;
-  u_char vol, uci, slen, pad;
+  u_char vol, uci, slen, what;                   // what: tombstones only
   int vlen;
   u_char data[];                                // key, then value and 0
 } tpw;
@@ -180,7 +182,7 @@ static tpw *mk(const mvar *v, const u_char *val, int vlen)
   w->vol = v->volset;
   w->uci = v->uci;
   w->slen = v->slen;
-  w->pad = 0;
+  w->what = 0;
   w->vlen = vlen;
   memcpy(w->data, v->key, v->slen);
   if (val)
@@ -205,15 +207,16 @@ static void remove_range(tpw **arr, int *n, int from, int to)
   *n -= to - from;
 }
 
-// the tombstone covering the key, or NULL
+// the tombstone which killed this node, or NULL
 static tpw *covered(const mvar *v)
 { int i = lower_bound(tb, ntb, v->volset, v->uci, &v->name, v->key, v->slen);
 
-  if (i < ntb && same_global(tb[i], v->volset, v->uci, &v->name) &&
-      tb[i]->slen == v->slen && !memcmp(tb[i]->data, v->key, v->slen))
-    return tb[i];
+  if (i < ntb && !tpw_cmp(tb[i], v->volset, v->uci, &v->name, v->key, v->slen))
+  { if (tb[i]->what & KILL_VAL) return tb[i];
+  }                                             // else look above it
+  // if a KILL above covers the key, it is the one just before it
   if (i > 0 && same_global(tb[i - 1], v->volset, v->uci, &v->name) &&
-      tb[i - 1]->slen <= v->slen &&
+      (tb[i - 1]->what & KILL_SUBS) && tb[i - 1]->slen < v->slen &&
       !memcmp(tb[i - 1]->data, v->key, tb[i - 1]->slen))
     return tb[i - 1];
   return NULL;
@@ -274,29 +277,45 @@ short TPG_Set(cstring *data)                    // SET at db_var
 short TPG_Kill(int what)                        // KILL at db_var
 { mvar *v = &db_var;
   tpw *w;
-  int i, j;
+  int i, j, k;
   short s;
 
-  if (what != KILL_ALL) return -(ERRZ101 + ERRMLAST);
+  what &= KILL_ALL;
   if (shm_vols[volnum - 1]->flags & VOL_RDONLY) return -(ERRZ93 + ERRMLAST);
+
+  // the SETs it covers are gone: the node is first, then what is below it
   i = lower_bound(cs, ncs, v->volset, v->uci, &v->name, v->key, v->slen);
-  for (j = i; j < ncs && same_global(cs[j], v->volset, v->uci, &v->name) &&
-              is_prefix(cs[j], v->key, v->slen); j++);
-  remove_range(cs, &ncs, i, j);                 // the SETs below it are gone
-  if (covered(v)) return 0;                     // a KILL above it does it
+  k = i < ncs && !tpw_cmp(cs[i], v->volset, v->uci, &v->name, v->key, v->slen);
+  for (j = i + k; j < ncs && same_global(cs[j], v->volset, v->uci, &v->name) &&
+                  is_prefix(cs[j], v->key, v->slen); j++);
+  if (what & KILL_SUBS) remove_range(cs, &ncs, i + k, j);
+  if (k && (what & KILL_VAL)) remove_range(cs, &ncs, i, i + 1);
+
   i = lower_bound(tb, ntb, v->volset, v->uci, &v->name, v->key, v->slen);
-  for (j = i; j < ntb && same_global(tb[j], v->volset, v->uci, &v->name) &&
-              is_prefix(tb[j], v->key, v->slen); j++);
-  remove_range(tb, &ntb, i, j);                 // and so are the smaller KILLs
-  if (cbytes > TP_MAXCHANGE) return -(ERRZ100 + ERRMLAST);
-  w = mk(v, NULL, 0);
-  if (!w) return -(ERRZ56 + ERRMLAST);
-  s = grow(&tb, &ctb, ntb);
-  if (s < 0) { free(w); return s; }
-  memmove(&tb[i + 1], &tb[i], (ntb - i) * sizeof(tpw *));
-  tb[i] = w;
-  ntb++;
-  cbytes += wsize(w);
+  if (i > 0 && same_global(tb[i - 1], v->volset, v->uci, &v->name) &&
+      (tb[i - 1]->what & KILL_SUBS) && tb[i - 1]->slen < v->slen &&
+      !memcmp(tb[i - 1]->data, v->key, tb[i - 1]->slen))
+    return 0;                                   // a KILL above does it
+  if (i < ntb && !tpw_cmp(tb[i], v->volset, v->uci, &v->name, v->key, v->slen))
+    tb[i]->what |= what;                        // same node: add to it
+  else
+  { if (cbytes > TP_MAXCHANGE) return -(ERRZ100 + ERRMLAST);
+    w = mk(v, NULL, 0);
+    if (!w) return -(ERRZ56 + ERRMLAST);
+    w->what = what;
+    s = grow(&tb, &ctb, ntb);
+    if (s < 0) { free(w); return s; }
+    memmove(&tb[i + 1], &tb[i], (ntb - i) * sizeof(tpw *));
+    tb[i] = w;
+    ntb++;
+    cbytes += wsize(w);
+  }
+  if (tb[i]->what & KILL_SUBS)                  // and so are the KILLs below
+  { j = i + 1;
+    while (j < ntb && same_global(tb[j], v->volset, v->uci, &v->name) &&
+           is_prefix(tb[j], v->key, v->slen)) j++;
+    remove_range(tb, &ntb, i + 1, j);
+  }
   return 0;
 }
 
@@ -380,6 +399,7 @@ static short merged_next(mvar *from, int dir, mvar *out, cstring *dat)
     t = covered(&dbk);
     if (!t) { have_db = 1; break; }
     mv_copy(&cur, &dbk);                        // killed: skip what it covers
+    if (!(t->what & KILL_SUBS)) continue;       // only this node
     if (dir > 0)
     { if (t->slen < 255 - 1)
       { u_char k[256];
@@ -392,7 +412,19 @@ static short merged_next(mvar *from, int dir, mvar *out, cstring *dat)
       }
     }
     else
-    { if (!t->slen) break;                      // all of it
+    { if (!(t->what & KILL_VAL))                // the node above is alive
+      { mv_copy(&dbk, &cur);
+        memcpy(dbk.key, t->data, t->slen);
+        dbk.slen = t->slen;
+        s = db_get(&dbk, ((cstring *) &dd)->buf);
+        if (s >= 0)
+        { ((cstring *) &dd)->len = s;
+          have_db = 1;
+          break;
+        }
+        if (s != -ERRM7) return s;
+      }
+      if (!t->slen) break;                      // all of it
       memcpy(cur.key, t->data, t->slen);
       cur.slen = t->slen;
     }
@@ -689,7 +721,7 @@ static short apply(void)
     memcpy(m.key, w->data, w->slen);
     UTIL_Key_Subs((char *) m.key, m.slen, &m.nsubs, m.subspos);
     if (i < ntb)
-      s = DB_KillEx(&m, KILL_ALL);
+      s = DB_KillEx(&m, w->what);
     else
     { c.len = w->vlen;
       memcpy(c.buf, w->data + w->slen, w->vlen + 1);
