@@ -57,6 +57,12 @@
 #include <sys/syscall.h>
 #include <linux/futex.h>
 #endif
+#ifdef __APPLE__
+// not in a public header; the _SHARED form works across processes
+extern int __ulock_wait(uint32_t op, void *addr, uint64_t value, uint32_t usec);
+extern int __ulock_wake(uint32_t op, void *addr, uint64_t wake_value);
+#define UL_COMPARE_AND_WAIT_SHARED 3
+#endif
 
 extern systab_struct *systab;
 
@@ -115,6 +121,11 @@ void Wait(volatile uint32_t *word, uint32_t val, int msec)
 #ifdef __linux__
   struct timespec ts = { msec / 1000, (msec % 1000) * 1000000L };
   syscall(SYS_futex, word, FUTEX_WAIT, val, &ts, NULL, 0);
+#elif defined(__APPLE__)
+  if ((__ulock_wait(UL_COMPARE_AND_WAIT_SHARED, (void *) word, val,
+                    msec * 1000) < 0) &&
+      (errno != ETIMEDOUT) && (errno != EINTR) && (*word == val))
+    usleep(50);                                         // no ulock: poll
 #else                                                   // poll
   if (*word == val) usleep(50);
 #endif
@@ -125,6 +136,8 @@ void Wake(volatile uint32_t *word)
 {
 #ifdef __linux__
   syscall(SYS_futex, word, FUTEX_WAKE, 1, NULL, NULL, 0);
+#elif defined(__APPLE__)
+  (void) __ulock_wake(UL_COMPARE_AND_WAIT_SHARED, (void *) word, 0);
 #endif
 }
 
