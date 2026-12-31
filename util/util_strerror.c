@@ -211,6 +211,12 @@ static struct
   {ERRZ95+ERRMLAST, 	"Too many local/argument names (max 255)"},
   {ERRZ96+ERRMLAST, 	"DGP pipelined update lost"},
   {ERRZ97+ERRMLAST,	"NET: DGP version mismatch"},
+  {ERRZ98+ERRMLAST,	"No transaction in progress"},
+  {ERRZ99+ERRMLAST,	"Transaction restart limit exceeded"},
+  {ERRZ100+ERRMLAST,	"Transaction too large"},
+  {ERRZ101+ERRMLAST,	"Not allowed inside a transaction"},
+  {ERRZ102+ERRMLAST,	"Invalid TROLLBACK argument"},
+  {ERRZ103+ERRMLAST,	"Transaction must restart"},
   {0,         NULL}
 };                                                      // merrtab[]
 

@@ -118,7 +118,12 @@
 #define OPBRKN	71				// break with arguments
 #define OPDUPASP 72				// duplicate top of astk
 #define CMSETLIR 73                             // explicit SET $LIST range
-//spare		74 -> 79
+#define CMTSTART 74				// TSTART
+#define CMTCOMMIT 75				// TCOMMIT
+#define CMTROLLB 76				// TROLLBACK (argless)
+#define CMTRESTART 77				// TRESTART
+#define CMTROLLBA 78				// TROLLBACK with level argument
+//spare		79
 
 #define VARD	80				// $D[EVICE]
 #define VAREC	81				// $EC[ODE]
@@ -138,7 +143,9 @@
 #define VART	94				// $T[EST]
 #define VARX	95				// $X
 #define VARY	96				// $Y
-//spare		97 -> 99
+#define VARTL	97				// $TL[EVEL]
+#define VARTR	98				// $TR[ESTART]
+//spare		99
 
 #define FUNA1	100				// $A[SCII] 1 arg
 #define FUNA2	101				// $A[SCII] 2 arg

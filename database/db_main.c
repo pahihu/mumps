@@ -46,7 +46,8 @@
 #include <sys/ipc.h>				        // for semaphores
 #include <sys/sem.h>				        // for semaphores
 #include "mumps.h"					// standard includes
-#include "database.h"				        // database protos
+#include "database.h"
+#include "tp.h"				        // database protos
 #include "proto.h"					// standard prototypes
 #include "error.h"					// error strings
 #include "dgp_database.h"				// DGP database
@@ -218,6 +219,16 @@ short DB_GetEx(mvar *var, 				// get global data
   s = wrlock ? old_stat : Copy2local(var,"GET");
   if (s < 0)
   { return s;						// exit on error
+  }
+  if (s > 0 && tp_level)				// translated global
+    return -(ERRZ101+ERRMLAST);				//   not in a transaction
+  if (tp_level && (i = TPG_Intercept()) != 0)		// in a transaction
+  { int handled;
+    if (i < 0) return -(ERRZ101+ERRMLAST);		// remote volume
+    s = TPG_Get(buf, &handled);				// private changes first
+    if (handled) return s;
+    wrlock = 0;						// no lock for $ZINCREMENT
+    s = 0;
   }
   if (s > 0)						// ROU process
   { s--;						// point at trantab ent
@@ -530,6 +541,8 @@ short DB_ReplBegin(short *kind)
   *kind = DB_ReplJournaled();                   // unjournaled updates must
   if (*kind <= 0)                               //   not wait for the lock
     return *kind;
+  if (tp_repl_held)                             // TCOMMIT has taken it
+    return 1;
   s = SemOp(SEM_REPL, WRITE);
   if (s < 0) return s;
   *kind = DB_ReplJournaled();                   // may have changed meanwhile
@@ -542,7 +555,7 @@ short DB_ReplBegin(short *kind)
 
 
 void DB_ReplEnd(short held)
-{ if (held > 0)
+{ if (held > 0 && !tp_repl_held)
     SemOp(SEM_REPL, -WRITE);
 }
 
@@ -566,6 +579,8 @@ short DB_SetEx(mvar *var, cstring *data, int has_wrlock)// set global data
   short kind = 0;
 
   LB_Clear();
+  if (has_wrlock && tp_level && (TPG_Intercept() > 0)) // $ZINCREMENT in a TX
+    return TPG_Set(data);
   if (!has_wrlock)                                      // no wrlock ?
   { s = Copy2local(var,"SET");			        //   get local copy
     if (s < 0)
@@ -578,8 +593,14 @@ short DB_SetEx(mvar *var, cstring *data, int has_wrlock)// set global data
     }
 
     if (s > 0)
-    { s--;                                              // point at trantab ent
+    { if (tp_level) return -(ERRZ101 + ERRMLAST);	// not in a transaction
+      s--;                                              // point at trantab ent
       return ROU_Process("SET", s, var, &data->buf[0], data->len);
+    }
+    if (tp_level)					// in a transaction
+    { s = TPG_Intercept();
+      if (s < 0) return -(ERRZ101 + ERRMLAST);		// remote volume
+      if (s > 0) return TPG_Set(data);			// private change
     }
     if (shm_vols[volnum - 1]->local_name[0])		// remote VOL ?
     { ATOMIC_INCREMENT(shm_vols[volnum-1]->stats.dbset); // update stats
@@ -639,8 +660,14 @@ short DB_DataEx(mvar *var, u_char *buf, cstring *dat)   // get $DATA()
   { return s;						// exit on error
   }
   if (s > 0)
-  { s--;                                                // point at trantab ent
+  { if (tp_level) return -(ERRZ101 + ERRMLAST);		// not in a transaction
+    s--;                                                // point at trantab ent
     return ROU_Process("DATA", s, var, buf, -1);
+  }
+  if (tp_level)						// in a transaction
+  { s = TPG_Intercept();
+    if (s < 0) return -(ERRZ101 + ERRMLAST);		// remote volume
+    if (s > 0) return TPG_Data(buf, dat);
   }
   ATOMIC_INCREMENT(shm_vols[volnum-1]->stats.dbdat); // update stats
   if (shm_vols[volnum-1]->local_name[0])		// remote VOL ?
@@ -814,9 +841,15 @@ short DB_KillEx(mvar *var, int what)                   	// remove sub-tree
   }
 
   if (s > 0)
-  { s--;                                                // point at trantab ent
+  { if (tp_level) return -(ERRZ101 + ERRMLAST);		// not in a transaction
+    s--;                                                // point at trantab ent
     sprintf((char *) &buf[0], "%d", what);
     return ROU_Process("KILL", s, var, &buf[0], strlen((char *) buf));
+  }
+  if (tp_level)						// in a transaction
+  { s = TPG_Intercept();
+    if (s < 0) return -(ERRZ101 + ERRMLAST);		// remote volume
+    if (s > 0) return TPG_Kill(what);
   }
   if (shm_vols[volnum - 1]->local_name[0])		// remote VOL ?
   { ATOMIC_INCREMENT(shm_vols[volnum-1]->stats.dbkil); // update stats
@@ -870,9 +903,15 @@ short DB_OrderEx(mvar *var, u_char *buf, int dir,       // get next subscript
   { return s;						// exit on error
   }
   if (s > 0)
-  { s--;                                                // point at trantab ent
+  { if (tp_level) return -(ERRZ101 + ERRMLAST);		// not in a transaction
+    s--;                                                // point at trantab ent
     sprintf((char *) buf, "%d", dir);
     return ROU_Process("ORDER", s, var, buf, strlen((char *) buf));
+  }
+  if (tp_level)						// in a transaction
+  { s = TPG_Intercept();
+    if (s < 0) return -(ERRZ101 + ERRMLAST);		// remote volume
+    if (s > 0) return TPG_Order(buf, dir, dat);
   }
   ATOMIC_INCREMENT(shm_vols[volnum-1]->stats.dbord); // update stats
   if (shm_vols[volnum-1]->local_name[0])		// remote VOL ?
@@ -999,9 +1038,15 @@ short DB_QueryEx(mvar *var, u_char *buf, int dir, int flags, cstring *dat)
   { return s;						// exit on error
   }
   if (s > 0)
-  { s--;                                                // point at trantab ent
+  { if (tp_level) return -(ERRZ101 + ERRMLAST);		// not in a transaction
+    s--;                                                // point at trantab ent
     sprintf((char *) buf, "%d", dir);
     return ROU_Process("QUERY", s, var, buf, strlen((char *) buf));
+  }
+  if (tp_level)						// in a transaction
+  { s = TPG_Intercept();
+    if (s < 0) return -(ERRZ101 + ERRMLAST);		// remote volume
+    if (s > 0) return TPG_Query(var, buf, dir, flags, dat);
   }
   ATOMIC_INCREMENT(shm_vols[volnum-1]->stats.dbqry); // update stats
   if (shm_vols[volnum-1]->local_name[0])		// remote VOL ?

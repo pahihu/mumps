@@ -1,0 +1,732 @@
+// File: mumps/database/db_tp.c
+//
+// Transactions: the global part (the local variables are in runtime_tp.c).
+//
+// A transaction does not change the database. Its SETs and KILLs go into a
+// private change-set, and the reads see the database through it. Meanwhile
+// the version of every block which was read is remembered (a block has a new
+// version whenever it is changed, see TXSET()). TCOMMIT checks that these
+// are still the current ones. If they are, nothing was changed behind our
+// back, and the change-set is played back through the normal DB_SetEx() and
+// DB_KillEx(), so journaling, replication and block allocation work as for
+// any other update. If not, the transaction restarts.
+//
+// The playback must not be mixed with the updates of other jobs. The normal
+// locking cannot be held over many updates (a KILL gives up the lock, the
+// buffers must be refilled), so a commit takes systab->tpgate first. A job
+// which gets the exclusive global lock waits as long as the gate is held by
+// somebody else (see SemOpEx()). A transaction which failed to commit three
+// times holds the gate from its next start, so it cannot fail again.
+//
+// Change-set: SETs are in a sorted array, a KILL removes the SETs below it
+// and is itself kept as a "tombstone" (a key prefix), also sorted. A SET after
+// a KILL stays, as the KILL removed only the earlier ones.
+// Not supported inside a transaction: KILL of the value or of the
+// subscripts only, remote volumes, translated globals.
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <unistd.h>
+#include <errno.h>
+#include <signal.h>
+#include <sys/types.h>
+#include "mumps.h"
+#include "proto.h"
+#include "error.h"
+#include "database.h"
+#include "tp.h"
+#ifdef MV1_DGP
+#include "dgp.h"
+#endif
+
+#define TP_MAXCHANGE    (64 << 20)              // bytes of changes
+#define TP_GATESLEEP    2000                    // microseconds
+
+int tp_repl_held = 0;                           // commit has SEM_REPL
+
+static int gate_mine = 0;                       // we hold systab->tpgate
+static int gate_repl = 0;                       // and SEM_REPL (tp_repl_held)
+static int tp_bypass = 0;                       // our own database calls
+static int rs_on = 0;                           // reads are recorded
+static int rs_conflict = 0;                     // a block changed under us
+
+typedef struct { u_int block; u_int vol; u_int64 ver; } rs_ent;
+static rs_ent *rs = NULL;                       // blocks read: open hashing
+static size_t rs_cap = 0, rs_n = 0;
+
+typedef struct TPW
+{ var_u name;
+  u_char vol, uci, slen, pad;
+  int vlen;
+  u_char data[];                                // key, then value and 0
+} tpw;
+
+static tpw **cs = NULL;                         // SETs, sorted
+static int ncs = 0, ccs = 0;
+static tpw **tb = NULL;                         // KILLs (tombstones), sorted
+static int ntb = 0, ctb = 0;
+static size_t cbytes = 0;                       // memory of the above
+
+typedef struct { u_short len; u_char buf[MAX_STR_LEN + 2]; } tpcs;
+
+//-----------------------------------------------------------------------------
+// Reads
+
+void TPG_Begin(void)
+{ rs_on = 1;
+  rs_conflict = 0;
+}
+
+void TPG_ReadBlock(int vol, u_int block, u_int64 ver)
+{ size_t k;
+
+  if (!rs_on || rs_conflict) return;
+  if (2 * (rs_n + 1) > rs_cap)                  // grow
+  { size_t ncap = rs_cap ? 2 * rs_cap : 1024, i;
+    rs_ent *nr;
+    if (rs_n >= TP_MAXREAD) { rs_conflict = 2; goto flag; }
+    nr = calloc(ncap, sizeof(rs_ent));
+    if (!nr) { rs_conflict = 2; goto flag; }
+    for (i = 0; i < rs_cap; i++)
+      if (rs[i].block)
+      { k = (rs[i].block * 2654435761U + rs[i].vol) & (ncap - 1);
+        while (nr[k].block) k = (k + 1) & (ncap - 1);
+        nr[k] = rs[i];
+      }
+    free(rs);
+    rs = nr;
+    rs_cap = ncap;
+  }
+  k = (block * 2654435761U + vol) & (rs_cap - 1);
+  while (rs[k].block)
+  { if (rs[k].block == block && rs[k].vol == (u_int) vol)
+    { if (rs[k].ver != ver)                     // two versions of a block:
+      { rs_conflict = 1;                        //   what we read is not
+        goto flag;                              //   consistent
+      }
+      return;
+    }
+    k = (k + 1) & (rs_cap - 1);
+  }
+  rs[k].block = block;
+  rs[k].vol = vol;
+  rs[k].ver = ver;
+  rs_n++;
+  return;
+flag:
+  partab.jobtab->attention = 1;                 // restart soon (see run())
+  partab.jobtab->async_error = (rs_conflict == 2) ? -(ERRZ100 + ERRMLAST)
+                                                  : -(ERRZ103 + ERRMLAST);
+}
+
+int TPG_Conflicted(void)
+{ return rs_conflict == 1;
+}
+
+//-----------------------------------------------------------------------------
+// The change-set
+
+static int tpw_cmp(const tpw *a, int vol, int uci, const var_u *name,
+                   const u_char *key, int slen)
+{ int d, n;
+
+  if ((d = (int) a->vol - vol)) return d;
+  if ((d = (int) a->uci - uci)) return d;
+  if ((d = memcmp(&a->name, name, sizeof(var_u)))) return d;
+  n = a->slen < slen ? a->slen : slen;
+  if ((d = memcmp(a->data, key, n))) return d;
+  return (int) a->slen - slen;
+}
+
+static int same_global(const tpw *a, int vol, int uci, const var_u *name)
+{ return a->vol == vol && a->uci == uci && !memcmp(&a->name, name,
+                                                   sizeof(var_u));
+}
+
+static int is_prefix(const tpw *a, const u_char *key, int slen)
+{ return a->slen >= slen && !memcmp(a->data, key, slen);
+}
+
+static int lower_bound(tpw **arr, int n, int vol, int uci, const var_u *name,
+                       const u_char *key, int slen)
+{ int lo = 0, hi = n;
+
+  while (lo < hi)
+  { int mid = (lo + hi) / 2;
+    if (tpw_cmp(arr[mid], vol, uci, name, key, slen) < 0) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+static short grow(tpw ***arr, int *cap, int n)
+{ if (n < *cap) return 0;
+  { int nc = *cap ? 2 * *cap : 256;
+    tpw **p = realloc(*arr, nc * sizeof(tpw *));
+    if (!p) return -(ERRZ56 + ERRMLAST);
+    *arr = p;
+    *cap = nc;
+  }
+  return 0;
+}
+
+static tpw *mk(const mvar *v, const u_char *val, int vlen)
+{ tpw *w = malloc(sizeof(tpw) + v->slen + vlen + 1);
+
+  if (!w) return NULL;
+  w->name = v->name;
+  w->vol = v->volset;
+  w->uci = v->uci;
+  w->slen = v->slen;
+  w->pad = 0;
+  w->vlen = vlen;
+  memcpy(w->data, v->key, v->slen);
+  if (val)
+  { memcpy(w->data + v->slen, val, vlen);
+    w->data[v->slen + vlen] = '\0';
+  }
+  return w;
+}
+
+static size_t wsize(const tpw *w)
+{ return sizeof(tpw) + w->slen + w->vlen + 1 + sizeof(tpw *);
+}
+
+static void remove_range(tpw **arr, int *n, int from, int to)
+{ int i;
+
+  for (i = from; i < to; i++)
+  { cbytes -= wsize(arr[i]);
+    free(arr[i]);
+  }
+  memmove(&arr[from], &arr[to], (*n - to) * sizeof(tpw *));
+  *n -= to - from;
+}
+
+// the tombstone covering the key, or NULL
+static tpw *covered(const mvar *v)
+{ int i = lower_bound(tb, ntb, v->volset, v->uci, &v->name, v->key, v->slen);
+
+  if (i < ntb && same_global(tb[i], v->volset, v->uci, &v->name) &&
+      tb[i]->slen == v->slen && !memcmp(tb[i]->data, v->key, v->slen))
+    return tb[i];
+  if (i > 0 && same_global(tb[i - 1], v->volset, v->uci, &v->name) &&
+      tb[i - 1]->slen <= v->slen &&
+      !memcmp(tb[i - 1]->data, v->key, tb[i - 1]->slen))
+    return tb[i - 1];
+  return NULL;
+}
+
+// 1: the change-set defines it (*rec), 0: it is killed, -1: ask the database
+static int cs_lookup(const mvar *v, tpw **rec)
+{ int i = lower_bound(cs, ncs, v->volset, v->uci, &v->name, v->key, v->slen);
+
+  if (i < ncs && !tpw_cmp(cs[i], v->volset, v->uci, &v->name, v->key, v->slen))
+  { *rec = cs[i];
+    return 1;
+  }
+  return covered(v) ? 0 : -1;
+}
+
+static short too_big(const mvar *v, int len)
+{ int i = 4 + v->slen + 2 + len;               // as in DB_SetEx()
+
+  i = ((i + 3) >> 2) << 2;
+  i += 4;
+  if (i > (SHM_GET(shm_vols[volnum-1]->vollab_ref)->block_size - BLK_HDR_SIZE))
+    return -ERRM75;
+  return 0;
+}
+
+short TPG_Set(cstring *data)                    // SET at db_var
+{ mvar *v = &db_var;
+  tpw *w, *old = NULL;
+  int i;
+  short s;
+
+  s = too_big(v, data->len);
+  if (s < 0) return s;
+  if (shm_vols[volnum - 1]->flags & VOL_RDONLY) return -(ERRZ93 + ERRMLAST);
+  if (cbytes > TP_MAXCHANGE) return -(ERRZ100 + ERRMLAST);
+  i = lower_bound(cs, ncs, v->volset, v->uci, &v->name, v->key, v->slen);
+  if (i < ncs && !tpw_cmp(cs[i], v->volset, v->uci, &v->name, v->key, v->slen))
+    old = cs[i];
+  w = mk(v, data->buf, data->len);
+  if (!w) return -(ERRZ56 + ERRMLAST);
+  if (old)
+  { cbytes -= wsize(old);
+    free(old);
+    cs[i] = w;
+  }
+  else
+  { s = grow(&cs, &ccs, ncs);
+    if (s < 0) { free(w); return s; }
+    memmove(&cs[i + 1], &cs[i], (ncs - i) * sizeof(tpw *));
+    cs[i] = w;
+    ncs++;
+  }
+  cbytes += wsize(w);
+  return data->len;
+}
+
+short TPG_Kill(int what)                        // KILL at db_var
+{ mvar *v = &db_var;
+  tpw *w;
+  int i, j;
+  short s;
+
+  if (what != KILL_ALL) return -(ERRZ101 + ERRMLAST);
+  if (shm_vols[volnum - 1]->flags & VOL_RDONLY) return -(ERRZ93 + ERRMLAST);
+  i = lower_bound(cs, ncs, v->volset, v->uci, &v->name, v->key, v->slen);
+  for (j = i; j < ncs && same_global(cs[j], v->volset, v->uci, &v->name) &&
+              is_prefix(cs[j], v->key, v->slen); j++);
+  remove_range(cs, &ncs, i, j);                 // the SETs below it are gone
+  if (covered(v)) return 0;                     // a KILL above it does it
+  i = lower_bound(tb, ntb, v->volset, v->uci, &v->name, v->key, v->slen);
+  for (j = i; j < ntb && same_global(tb[j], v->volset, v->uci, &v->name) &&
+              is_prefix(tb[j], v->key, v->slen); j++);
+  remove_range(tb, &ntb, i, j);                 // and so are the smaller KILLs
+  if (cbytes > TP_MAXCHANGE) return -(ERRZ100 + ERRMLAST);
+  w = mk(v, NULL, 0);
+  if (!w) return -(ERRZ56 + ERRMLAST);
+  s = grow(&tb, &ctb, ntb);
+  if (s < 0) { free(w); return s; }
+  memmove(&tb[i + 1], &tb[i], (ntb - i) * sizeof(tpw *));
+  tb[i] = w;
+  ntb++;
+  cbytes += wsize(w);
+  return 0;
+}
+
+void TPG_Reset(void)
+{ int i;
+
+  for (i = 0; i < ncs; i++) free(cs[i]);
+  for (i = 0; i < ntb; i++) free(tb[i]);
+  ncs = ntb = 0;
+  cbytes = 0;
+  free(rs);
+  rs = NULL;
+  rs_cap = rs_n = 0;
+  rs_on = 0;
+  rs_conflict = 0;
+}
+
+void TPG_Forget(void)                           // in a fork()ed child
+{ gate_mine = 0;                                // the parent has them
+  gate_repl = 0;
+  tp_repl_held = 0;
+  TPG_Reset();
+}
+
+//-----------------------------------------------------------------------------
+// Reads through the change-set. All database calls are made with tp_bypass
+// raised, so they are not intercepted again. Each one starts with a
+// Copy2local(), so db_var is not valid after them.
+
+short TPG_Intercept(void)                       // call after Copy2local()
+{ if (!tp_level || !rs_on || tp_bypass) return 0;
+  if (db_var.name.var_cu[0] == '$') return 0;   // ^$GLOBAL and the like
+  if (shm_vols[volnum - 1]->local_name[0]) return -1; // remote
+  return 1;
+}
+
+static void mv_copy(mvar *to, const mvar *from)
+{ bcopy(from, to, MVAR_SIZE + from->slen);
+}
+
+static short db_get(mvar *key, u_char *buf)     // from the database
+{ short s;
+
+  tp_bypass++;
+  s = DB_GetEx(key, buf, 0, 0);
+  tp_bypass--;
+  return s;
+}
+
+// next key in the database, found: 0 none, 1 key in *out (and data in dat)
+static short db_next(mvar *from, int dir, mvar *out, cstring *dat, int *found)
+{ mvar q;
+  u_char nb[4];
+  short s;
+
+  mv_copy(&q, from);
+  nb[0] = 1;                                    // cleared when there is none
+  nb[1] = 0;
+  tp_bypass++;
+  s = DB_QueryEx(&q, nb, dir, 0, dat);
+  tp_bypass--;
+  if (s < 0) return s;
+  *found = nb[0] != 0;
+  if (*found) mv_copy(out, &db_var);
+  return 0;
+}
+
+// next key in the merged view: 0 none, 1 key in *out, data in dat
+static short merged_next(mvar *from, int dir, mvar *out, cstring *dat)
+{ mvar cur, dbk, ovk;
+  tpcs dd;
+  int have_db = 0, have_ov = 0, found, i, c;
+  tpw *t, *ov = NULL;
+  short s;
+
+  mv_copy(&cur, from);
+  for (;;)                                      // the database side
+  { s = db_next(&cur, dir, &dbk, (cstring *) &dd, &found);
+    if (s < 0) return s;
+    if (!found) break;
+    t = covered(&dbk);
+    if (!t) { have_db = 1; break; }
+    mv_copy(&cur, &dbk);                        // killed: skip what it covers
+    if (dir > 0)
+    { if (t->slen < 255 - 1)
+      { u_char k[256];
+        memcpy(k, t->data, t->slen);
+        k[t->slen] = 255;
+        if (UTIL_Key_KeyCmp(k, dbk.key, t->slen + 1, dbk.slen) > 0)
+        { memcpy(cur.key, k, t->slen + 1);
+          cur.slen = t->slen + 1;
+        }
+      }
+    }
+    else
+    { if (!t->slen) break;                      // all of it
+      memcpy(cur.key, t->data, t->slen);
+      cur.slen = t->slen;
+    }
+  }
+  i = lower_bound(cs, ncs, from->volset, from->uci, &from->name, from->key,
+                  from->slen);
+  if (dir > 0)
+  { if (i < ncs && !tpw_cmp(cs[i], from->volset, from->uci, &from->name,
+                            from->key, from->slen))
+      i++;                                      // strictly after
+    if (i < ncs && same_global(cs[i], from->volset, from->uci, &from->name))
+      ov = cs[i];
+  }
+  else if (i > 0 && same_global(cs[i - 1], from->volset, from->uci,
+                                &from->name))
+    ov = cs[i - 1];
+  if (ov)
+  { have_ov = 1;
+    mv_copy(&ovk, from);
+    ovk.slen = ov->slen;
+    memcpy(ovk.key, ov->data, ov->slen);
+  }
+  if (!have_db && !have_ov) return 0;
+  if (have_db && have_ov)
+  { c = UTIL_Key_KeyCmp(dbk.key, ovk.key, dbk.slen, ovk.slen);
+    if (dir < 0) c = -c;
+    if (c < 0) have_ov = 0;                     // the database key is first
+    else have_db = 0;                           // ours, or the same node
+  }
+  if (have_ov)
+  { mv_copy(out, &ovk);
+    if (dat)
+    { dat->len = ov->vlen;
+      bcopy(ov->data + ov->slen, dat->buf, ov->vlen + 1);
+    }
+  }
+  else
+  { mv_copy(out, &dbk);
+    if (dat)
+    { dat->len = ((cstring *) &dd)->len;
+      bcopy(((cstring *) &dd)->buf, dat->buf, dat->len);
+    }
+  }
+  return 1;
+}
+
+short TPG_Get(u_char *buf, int *handled)        // $GET() of db_var
+{ tpw *w;
+  int r = cs_lookup(&db_var, &w);
+
+  *handled = 1;
+  if (r == 1)
+  { bcopy(w->data + w->slen, buf, w->vlen + 1);
+    return w->vlen;
+  }
+  if (r == 0) return -ERRM7;
+  *handled = 0;                                 // the database has it
+  return 0;
+}
+
+// the node itself: -1 undefined, else its length
+static short node_value(mvar *v, u_char *buf)
+{ tpw *w;
+  int r = cs_lookup(v, &w);
+
+  if (r == 1)
+  { if (buf) bcopy(w->data + w->slen, buf, w->vlen + 1);
+    return w->vlen;
+  }
+  if (r == 0) return -1;
+  { u_char tmp[MAX_STR_LEN + 2];
+    short s = db_get(v, buf ? buf : tmp);
+    if (s == -ERRM7) return -1;
+    return s;
+  }
+}
+
+short TPG_Data(u_char *buf, cstring *dat)       // $DATA() of db_var
+{ mvar v, nk;
+  tpcs val;
+  short s, r;
+  int i = 0;
+
+  mv_copy(&v, &db_var);
+  s = node_value(&v, dat ? val.buf : NULL);
+  if (s >= 0)
+  { i = 1;
+    if (dat)
+    { dat->len = s;
+      bcopy(val.buf, dat->buf, s + 1);
+    }
+  }
+  else if (s < -1) return s;
+  r = merged_next(&v, 1, &nk, NULL);
+  if (r < 0) return r;
+  if (r == 1 && nk.slen > v.slen && !memcmp(nk.key, v.key, v.slen))
+    i += 10;
+  return itocstring(buf, i);
+}
+
+short TPG_Order(u_char *buf, int dir, cstring *dat)
+{ mvar v, nk;
+  int last_key, i = 0;
+  tpcs val;
+  short s, r, len;
+
+  mv_copy(&v, &db_var);
+  last_key = UTIL_Key_Last(&v);
+  buf[0] = '\0';
+  if (dir >= 0) v.key[v.slen++] = 255;          // after all the descendants
+  r = merged_next(&v, dir >= 0 ? 1 : -1, &nk, (cstring *) &val);
+  if (r <= 0) return r;
+  if (nk.slen < last_key + 1 || memcmp(nk.key, v.key, last_key))
+    return 0;                                   // out of this level
+  s = UTIL_Key_Extract(&nk.key[last_key], buf, &i);
+  if (s < 0) return s;
+  len = s;
+  if (dat)
+  { if (nk.slen == last_key + i)                // the node itself
+    { dat->len = ((cstring *) &val)->len;
+      bcopy(((cstring *) &val)->buf, dat->buf, dat->len + 1);
+    }
+    else if (dir < 0)                           // a descendant: look up node
+    { mvar n;
+      mv_copy(&n, &nk);
+      n.slen = last_key + i;
+      s = node_value(&n, dat->buf);
+      if (s >= 0) dat->len = s;
+    }
+  }
+  return len;
+}
+
+short TPG_Query(mvar *var, u_char *buf, int dir, int flags, cstring *dat)
+{ mvar from, nk;
+  short r;
+
+  mv_copy(&from, &db_var);
+  buf[0] = '\0';
+  if (dir < 0 && !from.slen) return 0;
+  r = merged_next(&from, dir < 0 ? -1 : 1, &nk, dat);
+  if (r <= 0) return r;
+  db_var.uci = flags & GLO_NOUCI ? 0 : var->uci;
+  db_var.volset = flags & GLO_NOVOL ? 0 : var->volset;
+  db_var.name.var_xu = var->name.var_xu;
+  db_var.slen = nk.slen;
+  bcopy(nk.key, db_var.key, nk.slen);
+  if (!(flags & GLO_DOCVT)) return db_var.slen;
+  return UTIL_String_Mvar(&db_var, buf, 9999);
+}
+
+//-----------------------------------------------------------------------------
+// Commit
+
+// Is anybody to send our updates to? (see DB_ReplBegin())
+static int repl_configured(void)
+{ int i;
+
+  if (partab.daemon && (0 == partab.dgpREPL_SYSID)) return 0;
+  for (i = 0; i < MAX_REPLICAS; i++)
+  { if (0 == systab->replicas[i].connection[0]) return 0;
+    if (systab->replicas[i].enabled && !systab->replicas[i].optional)
+      return 1;
+  }
+  return 0;
+}
+
+static short repl_lock(int on)                  // SEM_REPL, as volume 1
+{ int saved = volnum;
+  short s;
+
+  volnum = 1;
+  s = SemOp(SEM_REPL, on ? WRITE : -WRITE);
+  volnum = saved;
+  return s;
+}
+
+static short gate_take(void)                    // wait for the gate
+{ u_int me = (u_int) getpid(), g;
+
+  for (;;)
+  { g = systab->tpgate;
+    if (g == me) return 0;
+    if (g == 0)
+    { if (__sync_bool_compare_and_swap(&systab->tpgate, 0, me)) return 0;
+      continue;
+    }
+    if (kill((pid_t) g, 0) == -1 && errno == ESRCH)   // its owner died
+    { __sync_bool_compare_and_swap(&systab->tpgate, g, 0);
+      continue;
+    }
+    if (partab.jobtab->trap) return -(ERRZ51 + ERRMLAST);
+    usleep(TP_GATESLEEP);
+  }
+}
+
+static void gate_drop(void)
+{ if (systab->tpgate == (u_int) getpid()) systab->tpgate = 0;
+}
+
+short TPG_Serial(int on)                        // lock out other writers
+{ short s;
+
+  if (!on)
+  { if (gate_mine)
+    { gate_drop();
+      gate_mine = 0;
+    }
+    if (gate_repl)
+    { gate_repl = 0;
+      tp_repl_held = 0;
+      repl_lock(0);
+    }
+    return 0;
+  }
+  if (gate_mine) return 0;
+  if (repl_configured())                        // SEM_REPL before the gate
+  { s = repl_lock(1);
+    if (s < 0) return s;
+    gate_repl = 1;
+    tp_repl_held = 1;
+  }
+  s = gate_take();
+  if (s < 0)
+  { TPG_Serial(0);
+    return s;
+  }
+  gate_mine = 1;
+  return 0;
+}
+
+// Are the blocks we read of a volume what they were? Holds the exclusive lock
+// of the volume while it looks. 0 same, 1 changed, <0 error
+static short validate_vol(int vol)
+{ size_t i, n = 0;
+  short s;
+  int changed = 0;
+
+  for (i = 0; i < rs_cap; i++)
+    if (rs[i].block && rs[i].vol == (u_int) vol) n++;
+  if (!n) return 0;
+  volnum = vol + 1;
+  if (n + 4 * MAXTREEDEPTH > (size_t) shm_vols[vol]->num_gbd / 2)
+    return -(ERRZ100 + ERRMLAST);               // cannot be held in the cache
+  curr_lock = 0;
+  writing = 0;
+  Get_GBDsEx(n + 2 * MAXTREEDEPTH, 0);          // returns with WRITE lock
+  for (i = 0; i < rs_cap && !changed; i++)
+  { DB_Block *b;
+    if (!rs[i].block || rs[i].vol != (u_int) vol) continue;
+    level = 0;
+    s = Get_block_raw(rs[i].block);
+    if (s < 0)
+    { SemOp(SEM_GLOBAL, -curr_lock);
+      return s;
+    }
+    b = SHM_GET(blk[0]->mem_ref);
+    if ((((u_int64) b->blkver_hi << 32) | b->blkver_lo) != rs[i].ver)
+      changed = 1;
+  }
+  level = -1;
+  SemOp(SEM_GLOBAL, -curr_lock);
+  return changed;
+}
+
+static short validate(void)
+{ int vol;
+  short s;
+
+  if (rs_conflict == 2) return -(ERRZ100 + ERRMLAST);
+  if (rs_conflict) return 1;
+  for (vol = 0; vol < MAX_VOL; vol++)
+  { if (!SHM_GET(shm_vols[vol]->vollab_ref)) continue;
+    s = validate_vol(vol);
+    if (s) return s;
+  }
+  return 0;
+}
+
+static short apply(void)
+{ int i;
+  short s = 0;
+  mvar m;
+  tpcs c;
+
+  tp_bypass++;
+  for (i = 0; i < ntb + ncs && s >= 0; i++)
+  { tpw *w = i < ntb ? tb[i] : cs[i - ntb];
+    bzero(&m, sizeof(m));
+    m.name = w->name;
+    m.volset = w->vol;
+    m.uci = w->uci;
+    m.slen = w->slen;
+    memcpy(m.key, w->data, w->slen);
+    UTIL_Key_Subs((char *) m.key, m.slen, &m.nsubs, m.subspos);
+    if (i < ntb)
+      s = DB_KillEx(&m, KILL_ALL);
+    else
+    { c.len = w->vlen;
+      memcpy(c.buf, w->data + w->slen, w->vlen + 1);
+      s = DB_SetEx(&m, (cstring *) &c, 0);
+    }
+  }
+  tp_bypass--;
+  return s < 0 ? s : 0;
+}
+
+short TPG_Commit(void)                          // 0 done, 1 changed, <0 error
+{ short s, r;
+  int serial = gate_mine;
+  int writes = ncs || ntb;
+
+  rs_on = 0;                                    // our own reads do not count
+  if (!writes)                                  // nothing to write
+  { s = validate();
+    if (s == 0) TPG_Reset();
+    return s;
+  }
+  if (!serial)
+  { if (repl_configured())
+    { s = repl_lock(1);
+      if (s < 0) return s;
+      gate_repl = 1;
+      tp_repl_held = 1;
+    }
+    s = gate_take();
+    if (s < 0) { TPG_Serial(0); return s; }
+    gate_mine = 1;
+  }
+  s = validate();
+  if (s == 0) s = apply();
+  if (!serial) TPG_Serial(0);
+  if (s == 0) TPG_Reset();
+  else if (s > 0) rs_on = 1;                    // will be restarted
+  r = s;
+  return r;
+}

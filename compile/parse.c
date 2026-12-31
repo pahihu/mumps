@@ -1827,6 +1827,90 @@ void parse()                                    // MAIN PARSE LOOP
 	parse_set();				// parse the set stuff
         break;                                  // end of SET code
 
+      case 'T':					// TSTART, TCOMMIT, TROLLBACK, TRESTART
+      { int tcmd = 0;				// the opcode
+	u_char *tp = source_ptr;		// scan the name
+	switch (toupper(*tp++))
+	{ case 'S':				// TS[TART]
+	    if (isalpha(*tp))
+	    { if (strncasecmp((char *) tp, "tart", 4) != 0) SYNTX
+	      tp += 4;
+	    }
+	    tcmd = CMTSTART;
+	    break;
+	  case 'C':				// TC[OMMIT]
+	    if (isalpha(*tp))
+	    { if (strncasecmp((char *) tp, "ommit", 5) != 0) SYNTX
+	      tp += 5;
+	    }
+	    tcmd = CMTCOMMIT;
+	    break;
+	  case 'R':				// TRO[LLBACK], TRE[START]
+	    switch (toupper(*tp++))
+	    { case 'O':
+		if (isalpha(*tp))
+		{ if (strncasecmp((char *) tp, "llback", 6) != 0) SYNTX
+		  tp += 6;
+		}
+		tcmd = CMTROLLB;
+		break;
+	      case 'E':
+		if (isalpha(*tp))
+		{ if (strncasecmp((char *) tp, "start", 5) != 0) SYNTX
+		  tp += 5;
+		}
+		tcmd = CMTRESTART;
+		break;
+	      default:
+		SYNTX
+	    }
+	    break;
+	  default:
+	    SYNTX
+	}
+	source_ptr = tp;			// point past the name
+	c = ' ';				// assume a space
+	if (*source_ptr != '\0') c = *source_ptr++; // get next char (if any)
+	if (c == ':')				// postcondition ?
+	{ eval();				// evaluate the tve
+	  *comp_ptr++ = JMP0;			// store the opcode
+	  jmp_eoc = comp_ptr;			// save the location
+	  comp_ptr = comp_ptr + sizeof(short);	// leave space for offset
+	  c = ' ';				// assume a space
+	  if (*source_ptr != '\0') c = *source_ptr++; // get next char (if any)
+	}
+	if (c != ' ') SYNTX			// must be a space
+	c = ' ';
+	if (*source_ptr != '\0') c = *source_ptr++; // get next char (if any)
+	if (c == ' ')				// argless
+	{ *comp_ptr++ = tcmd;			// just store the opcode
+	  break;
+	}
+	source_ptr--;				// back up source
+	if (tcmd == CMTROLLB)			// TROLLBACK intexpr
+	{ eval();				// get the value
+	  *comp_ptr++ = CMTROLLBA;
+	}
+	else if (tcmd == CMTSTART)		// TSTART: restore list, ignored
+	{ int depth = 0;			// parenthesis depth
+	  int inq = 0;				// inside a string
+	  while (*source_ptr != '\0')
+	  { if (inq)
+	    { if (*source_ptr == '"') inq = 0;
+	    }
+	    else if (*source_ptr == '"') inq = 1;
+	    else if (*source_ptr == '(') depth++;
+	    else if (*source_ptr == ')') depth--;
+	    else if (*source_ptr == ' ' && depth == 0) break;
+	    source_ptr++;
+	  }
+	  if (depth != 0 || inq) SYNTX
+	  *comp_ptr++ = tcmd;
+	}
+	else SYNTX				// no argument allowed
+        break;                                  // end of T commands
+      }
+
       case 'U':					// USE
         if (isalpha(*source_ptr) !=0)           // if the next is alpha
         { if (strncasecmp((char *)source_ptr, "se", 2) != 0) SYNTX

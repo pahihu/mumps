@@ -346,9 +346,23 @@ ExtrinsicArgs:
 	default:				// junk
 	  UNVAR
       }						// end of $S... switch
-    case 'T':					// $T[EST]
+    case 'T':					// $T[EST], $TL[EVEL], $TR[ESTART]
       if (len > 1)				// check for extended name
-        if (strncasecmp(name, "test", 4) != 0) UNVAR
+        switch (toupper((int)name[1]))
+        { case 'E':				// $TEST
+	    if (len != 4 || strncasecmp(name, "test", 4) != 0) UNVAR
+	    break;
+	  case 'L':				// $TL[EVEL]
+	    if (strncasecmp(name, "tlevel", len) != 0 || len > 6) UNVAR
+	    *comp_ptr++ = VARTL;		// add the opcode
+	    return;				// and exit
+	  case 'R':				// $TR[ESTART]
+	    if (strncasecmp(name, "trestart", len) != 0 || len > 8) UNVAR
+	    *comp_ptr++ = VARTR;		// add the opcode
+	    return;				// and exit
+	  default:
+	    UNVAR
+	}
       *comp_ptr++ = VART;			// add the opcode
       return;					// and exit
     case 'X':					// $X

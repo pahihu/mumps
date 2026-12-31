@@ -40,6 +40,7 @@
 #include <time.h>                               // for localtime()
 #include <sys/types.h>                          // for u_char def
 #include <errno.h>                              // error stuf
+#include <signal.h>                             // for kill()
 #include <sched.h>                              // for sched_yield()
 #include <sys/ipc.h>                            // shared memory
 #include <sys/shm.h>                            // shared memory
@@ -325,6 +326,22 @@ short SemOpEx(int sem_num, int numb,
         DB_WillUnlock();                        //     call back
     }
     s = (numb < 0) ? SemLock(sem_num, numb) : SemUnlock(sem_num, numb);
+    if ((s == 0) && (SEM_GLOBAL == sem_num) && (WRITE == numb) &&
+        partab.jobtab && systab->tpgate &&      // somebody commits a
+        (systab->tpgate != (u_int) mypid))      //   transaction: wait for it
+    { u_int g = systab->tpgate;                 //   (db_tp.c); a dead
+      SemUnlock(sem_num, -numb);                //   owner is dropped
+      if (partab.jobtab->trap)
+      { curr_sem[sem_num][volnum] -= numb;
+        return -(ERRZ51+ERRMLAST);
+      }
+      if ((kill((pid_t) g, 0) == -1) && (errno == ESRCH))
+        __sync_bool_compare_and_swap(&systab->tpgate, g, 0);
+      else
+        usleep(2000);
+      i = -1;                                   // and try again
+      continue;
+    }
     if (s == 0)					// if that worked
     { if (SEM_GLOBAL == sem_num)                // adjust curr_lock
         curr_lock += numb;

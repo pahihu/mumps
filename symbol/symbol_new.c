@@ -42,6 +42,7 @@
 #include "error.h"                              // errors
 #include "init.h"				// init prototypes
 #include "proto.h"				// standard prototypes
+#include "tp.h"				// transactions
 #include <unistd.h>
 
 
@@ -75,6 +76,7 @@ short ST_New(int count, var_u *list)
   }
   partab.jobtab->dostk[partab.jobtab->cur_do].newtab =
     (u_char *) newtab;				// link it to the do stack
+  TP_NoteNew(newtab);				// transactions
   return 0;					// finished OK
 }						// end function ST_New
 
@@ -175,6 +177,7 @@ short ST_NewAll(int count, var_u *list)
   }                                             // end for all in symtab
   partab.jobtab->dostk[partab.jobtab->cur_do].newtab =
     (u_char *) newtab;				// link it off partab
+  TP_NoteNew(newtab);				// transactions
   return 0;					// finished OK
 }                                               // end ST_NewAll
 
@@ -195,6 +198,7 @@ void ST_Restore(ST_newtab *newtab)
 Loop:
   ptr = newtab;						// go to first newtab
   if (ptr == NULL) return;				// nothing to do
+  TP_NoteRestore(ptr);					// transactions
   if (ptr->stindex != NULL)				// check for newall
   { for (t = 0; t < ST_HASH; t++)			// for all hash entries
     { if (st_hash[t] != -1)				// only those defined

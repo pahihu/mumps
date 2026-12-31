@@ -70,8 +70,10 @@ typedef struct ST_DEPEND // red-black node, ordered by encoded subscript key
 } ST_depend;                                    // end ST_depend structure
 
 typedef struct __attribute__ ((__packed__)) ST_DATA // symbol data block
+// NB. dbc and data must stay together, as a cstring is made of them
 { ST_depend *dep_root;                          // root of dependent tree
   ST_depend *dep_last;                          // last exact subscript hit (shared by aliases)
+  u_int born;                                   // tp_epoch when created
   short attach;                                 // variable attach count
   short dbc;                                    // data byte count
   u_char data[MAX_STR_LEN+1];                   // data bytes

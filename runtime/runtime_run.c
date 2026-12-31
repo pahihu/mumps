@@ -50,6 +50,7 @@
 #include "opcodes.h"				// the op codes
 #include "compile.h"				// for XECUTE
 #include "symbol.h"				// for fast symbol stuf
+#include "tp.h"				// transactions
 #include "database.h"				// for gbd def
 
 // This module is the main run-time dispatch. It starts interpreting
@@ -135,6 +136,11 @@ short run(long savasp, long savssp)		// run compiled code
     mv1_panic("String Stack overflow in runtime!!"); // die
     if (partab.jobtab->attention)		// any attention thingys
     { s = attention();				// do it
+      if (tp_level && (TPG_Conflicted() ||	// read inconsistent data
+                       (s == -(ERRZ103+ERRMLAST))))
+      { j = 1;					// transaction restart
+	goto tp_restart;
+      }
       if (s == BREAK_NOW)			// funnee debug stuf
       { if (Debug(asp, ssp, -1) == OPHALT)
         { return OPHALT;			// go away if reqd
@@ -2743,6 +2749,9 @@ short run(long savasp, long savssp)		// run compiled code
 	if (X_NE(rou, partab.jobtab->dostk[partab.jobtab->cur_do].rounam.var_xu)
 	  && (partab.jobtab->dostk[partab.jobtab->cur_do].level))
 	  ERROR(-ERRM14)			// can't GOTO from ....
+	if (TP_AtStartFrame() &&		// a restart needs this routine
+	    X_NE(rou, partab.jobtab->dostk[partab.jobtab->cur_do].rounam.var_xu))
+	  ERROR(-(ERRZ101+ERRMLAST))
 	for (i = partab.jobtab->cur_do; i > 0; i--)
 	  //if ((rou == partab.jobtab->dostk[i].rounam.var_qu) &&
 	  if (X_EQ(rou, partab.jobtab->dostk[i].rounam.var_xu) &&
@@ -2932,6 +2941,11 @@ short run(long savasp, long savssp)		// run compiled code
 	if ((curframe->type != TYPE_EXTRINSIC) && // was it NOT a $$?
 	    (opc != CMQUIT))			// and a QUIT with arg
 	  ERROR(-ERRM16)			// complain
+	if (TP_AtStartFrame())			// leaving the TSTART frame?
+	{ TP_Rollback();			// the transaction is gone
+	  if (!partab.jobtab->error_frame)	// and not by an error
+	    ERROR(-(ERRZ101+ERRMLAST))
+	}
 	if (curframe->newtab != NULL)		// any news there?
 	  ST_Restore((ST_newtab *) curframe->newtab); // restore them
 
@@ -2963,6 +2977,57 @@ short run(long savasp, long savssp)		// run compiled code
 	if ((partab.jobtab->error_frame > partab.jobtab->cur_do) &&
 	    (partab.jobtab->cur_do < partab.jobtab->etrap_at))
 	  ERROR(0)				// drop into error again
+	break;
+
+      case CMTSTART:				// TSTART
+	LB_Clear();				// clear local buffers
+	partab.jobtab->commands++;		// count a command
+	s = TP_Start(asp, ssp, savasp, savssp, infor, mumpspc);
+	if (s < 0) ERROR(s)
+	break;
+
+      case CMTCOMMIT:				// TCOMMIT
+	LB_Clear();
+	partab.jobtab->commands++;
+	s = TP_Commit();
+	if (s < 0) ERROR(s)
+	if (s == 0) break;			// committed
+	j = 1;					// validation failed: restart
+	goto tp_restart;
+
+      case CMTROLLB:				// TROLLBACK
+      case CMTROLLBA:				// TROLLBACK n
+	LB_Clear();
+	partab.jobtab->commands++;
+	if (opc == CMTROLLBA)
+	{ i = cstringtoi((cstring *) astk[--asp]); // levels
+	  if (i != 0) ERROR(-(ERRZ102+ERRMLAST)) // only all of them
+	}
+	if (!tp_level) ERROR(-(ERRZ98+ERRMLAST))
+	TP_Rollback();
+	break;
+
+      case CMTRESTART:				// TRESTART
+	LB_Clear();
+	partab.jobtab->commands++;
+	if (!tp_level) ERROR(-(ERRZ98+ERRMLAST))
+	j = 0;					// asked for
+tp_restart:
+	s = TP_Restart(j, &asp, &ssp, &savasp, &savssp, &infor, &mumpspc);
+	if (s < 0) ERROR(s)
+	break;
+
+      case VARTL:				// $TL[EVEL]
+	cptr = (cstring *) &sstk[ssp];		// where we will put it
+	cptr->len = itocstring(cptr->buf, tp_level);
+	ssp = ssp + sizeof(short) + cptr->len + 1; // point past it
+	astk[asp++] = (u_char *) cptr;		// stack it
+	break;
+      case VARTR:				// $TR[ESTART]
+	cptr = (cstring *) &sstk[ssp];		// where we will put it
+	cptr->len = itocstring(cptr->buf, tp_restarts);
+	ssp = ssp + sizeof(short) + cptr->len + 1; // point past it
+	astk[asp++] = (u_char *) cptr;		// stack it
 	break;
 
       case CMLCKU:				// un LOCK all
@@ -3135,6 +3200,7 @@ short run(long savasp, long savssp)		// run compiled code
 	  bzero(symtab[s].data, DTMINSIZ);	// clear it
 	  symtab[s].data->attach = 1;		// this one attached
 	  symtab[s].data->dbc = VAR_UNDEFINED;	// say undefined
+	  ST_TpCreated(s);			// transactions
 	}
 	astk[asp++] = (u_char *) symtab[s].data; // save the address
 	astk[asp++] = NULL;			// store a null

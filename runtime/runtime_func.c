@@ -45,7 +45,8 @@
 #include <stdarg.h>                             // for va macros
 #include <sys/time.h>				// for gettimeofday()
 #include "mumps.h"                              // standard includes
-#include "proto.h"                              // standard prototypes
+#include "proto.h"
+#include "tp.h"                              // standard prototypes
 #include "error.h"                              // standard errors
 #include "database.h"				// for gbd def
 #include "dgp_database.h"			// for remote VOL
@@ -2477,8 +2478,8 @@ short Dzincrement2P(cstring *ret, mvar *var, cstring *expr, int reserve)
       if (b < 0) return b;
     }
     trans = s;
-    if (0 == s)
-    { held = DB_ReplBegin(&repl);
+    if (0 == s && !tp_level)			// a transaction only changes
+    { held = DB_ReplBegin(&repl);			//   at TCOMMIT
       if (held < 0) return held;
     }
 again:

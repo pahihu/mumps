@@ -44,6 +44,7 @@
 #include "init.h"				// init prototypes
 #include "proto.h"				// standard prototypes
 #include "compile.h"				// for routine buffer stuff
+#include "tp.h"				// transactions
 
 short st_hash[ST_HASH+1];                       // allocate hashing table
 symtab_struct symtab[ST_MAX+1];                 // and symbol table
@@ -462,6 +463,152 @@ static cstring *dep_value(ST_depend *node)
   return (cstring *)&node->bytes[(node->keylen + 1) & ~1];
 }
 
+
+//****************************************************************************
+// Transactions: the undo log of locals (runtime/runtime_tp.c). The first
+// change of a value after TSTART logs the old one. Data created after TSTART
+// is dropped as a whole and not logged, nor are NEWed variables (their data
+// goes away with their frame). A name is logged for each slot sharing the
+// data (aliases), as the slot of a formal parameter is gone at a restart.
+
+static int tp_names(int fwd, ST_data *d, short *out)
+{ int n = 0, t;
+
+  if (d->attach <= 1)
+  { if (TP_NewCount(fwd) == 0 && symtab[fwd].varnam.var_cu[0] != '$')
+      out[n++] = fwd;
+    return n;
+  }
+  for (t = 0; t < ST_MAX && n < 8; t++)
+  { if (symtab[t].data == d && TP_NewCount(t) == 0 &&
+        symtab[t].varnam.var_cu[0] != '$' && symtab[t].varnam.var_cu[0])
+      out[n++] = t;
+  }
+  return n;
+}
+
+static short tp_log_value(int fwd, ST_data *d, const u_char *key, int klen,
+                          int whole_tree)       // log value, or all below
+{ short names[8];
+  int n, i;
+  short s;
+
+  n = tp_names(fwd, d, names);
+  for (i = 0; i < n; i++)
+  { var_u *name = &symtab[names[i]].varnam;
+    if (!whole_tree)
+    { if (klen)
+      { ST_depend *node = dep_exact(d, (u_char *) key, klen);
+        s = TP_LocLog(name, key, klen, TP_LOC_VALUE, node != NULL,
+                      node ? dep_value(node)->buf : NULL,
+                      node ? dep_value(node)->len : 0);
+      }
+      else
+        s = TP_LocLog(name, key, 0, TP_LOC_VALUE, d->dbc != VAR_UNDEFINED,
+                      d->data, d->dbc);
+      if (s < 0) return s;
+    }
+    else                                        // every node below the key
+    { ST_depend *node = dep_bound(d->dep_root, (u_char *) key, klen, 0, NULL);
+      while (dep_prefix(node, key, klen))
+      { s = TP_LocLog(name, node->bytes, node->keylen, TP_LOC_VALUE, 1,
+                      dep_value(node)->buf, dep_value(node)->len);
+        if (s < 0) return s;
+        node = dep_next(node);
+      }
+    }
+  }
+  return 0;
+}
+
+// the slot is about to get (more) data by SET
+static short tp_before_set(int fwd, mvar *var)
+{ ST_data *d = symtab[fwd].data;
+
+  if (symtab[fwd].varnam.var_cu[0] == '$') return 0;
+  if (!d)                                       // the variable is created
+  { if (TP_NewCount(fwd)) return 0;
+    return TP_LocLog(&symtab[fwd].varnam, NULL, 0, TP_LOC_CREATE, 0, NULL, 0);
+  }
+  if (d->born >= tp_epoch) return 0;            // created after TSTART
+  return tp_log_value(fwd, d, var->key, var->slen, 0);
+}
+
+static short tp_before_kill(int fwd, ST_data *d, mvar *var, int what)
+{ short s;
+
+  if (symtab[fwd].varnam.var_cu[0] == '$') return 0;
+  if (d->born >= tp_epoch) return 0;
+  if (var->slen == 0)
+  { if (KILL_VAL & what)
+    { s = tp_log_value(fwd, d, var->key, 0, 0);
+      if (s < 0) return s;
+    }
+    if (KILL_SUBS & what)
+      return tp_log_value(fwd, d, var->key, 0, 1);
+    return 0;
+  }
+  if (KILL_VAL & what)
+  { s = tp_log_value(fwd, d, var->key, var->slen, 0);
+    if (s < 0) return s;
+  }
+  if (KILL_SUBS & what)                         // everything below the key
+  { ST_depend *node = dep_bound(d->dep_root, var->key, var->slen, 0, NULL);
+    short names[8];
+    int n = tp_names(fwd, d, names), i;
+    while (dep_prefix(node, var->key, var->slen))
+    { if (node->keylen > var->slen)
+        for (i = 0; i < n; i++)
+        { s = TP_LocLog(&symtab[names[i]].varnam, node->bytes, node->keylen,
+                        TP_LOC_VALUE, 1, dep_value(node)->buf,
+                        dep_value(node)->len);
+          if (s < 0) return s;
+        }
+      node = dep_next(node);
+    }
+  }
+  return 0;
+}
+
+void ST_TpCreated(int fwd)                      // data block made for a slot
+{ if (symtab[fwd].data) symtab[fwd].data->born = tp_epoch;
+  if (tp_level && !tp_nolog && symtab[fwd].varnam.var_cu[0] != '$' &&
+      !TP_NewCount(fwd))
+    (void) TP_LocLog(&symtab[fwd].varnam, NULL, 0, TP_LOC_CREATE, 0, NULL, 0);
+}
+
+// Undo one log entry, by name (the frames of the aliases may be gone).
+void ST_TpApply(int kind, const var_u *name, const u_char *key, int klen,
+                int hasold, const u_char *val, int vlen)
+{ mvar v;
+  cstring *cs;
+  int fwd;
+
+  bzero(&v, sizeof(v));
+  v.name = *name;
+  v.volset = 0;
+  v.uci = UCI_IS_LOCALVAR;
+  v.slen = klen;
+  if (klen) memcpy(v.key, key, klen);
+  if (kind == TP_LOC_CREATE)
+  { v.slen = 0;
+    (void) ST_KillEx(&v, KILL_ALL);
+    return;
+  }
+  if (!hasold)
+  { (void) ST_KillEx(&v, KILL_VAL);
+    return;
+  }
+  cs = mv1malloc(sizeof(short) + vlen + 2);
+  if (!cs) return;
+  cs->len = vlen;
+  memcpy(cs->buf, val, vlen);
+  cs->buf[vlen] = '\0';
+  fwd = ST_Create((chr_x *) &name->var_xu);
+  if (fwd >= 0) (void) ST_SetEx(fwd, &v, cs);
+  mv1free(cs);
+}
+
 //****************************************************************************
 //**  Function: ST_Kill - KILL a variable                        ***
 //**  returns nothing                                            ***
@@ -483,6 +630,10 @@ short ST_KillEx(mvar *var, int what)            // var name in a quad
   }
   if (ptr < 0) return 0;			// just return if no such
   data = symtab[ptr].data;                      // get pointer to the data
+  if (data != ST_DATA_NULL && tp_level && !tp_nolog)
+  { short ts = tp_before_kill(ptr, data, var, what); // transaction: undo log
+    if (ts < 0) return ts;
+  }
   if (data != ST_DATA_NULL)			// data block exists
   { if (var->slen == 0)                         // killing a data block
     { if (KILL_SUBS & what)                     //   kill subscripts ?
@@ -589,6 +740,10 @@ short ST_SetEx(int fwd,mvar *var,cstring *data) // set var to be data
   int size = DTBLKSIZE + data->len;
 
   if (fwd < 0) return fwd;
+  if (tp_level && !tp_nolog)			// transaction: undo log
+  { short ts = tp_before_set(fwd, var);
+    if (ts < 0) return ts;
+  }
   if (var->slen)
   {
     node = mv1malloc(DPBLKSIZE + n + data->len);
@@ -613,6 +768,7 @@ short ST_SetEx(int fwd,mvar *var,cstring *data) // set var to be data
     dt->dep_last = NULL;
     dt->attach = 1;
     dt->dbc = VAR_UNDEFINED;
+    dt->born = tp_epoch;
     symtab[fwd].data = dt;
   }
   else if (!var->slen && dt->dbc < data->len)
@@ -626,6 +782,7 @@ short ST_SetEx(int fwd,mvar *var,cstring *data) // set var to be data
       dt->dep_root = old->dep_root;
       dt->dep_last = old->dep_last;
       dt->attach = old->attach;
+      dt->born = old->born;
       dt->dbc = data->len;
       memcpy(dt->data, data->buf, data->len + 1);
       FixData(old, dt, dt->attach);

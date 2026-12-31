@@ -46,6 +46,7 @@ COMOBJS	= 	compile/dollar.o \
 		database/db_kill.o \
 		database/db_locate.o \
 		database/db_locbuf.o \
+		database/db_tp.o \
 		database/db_main.o \
 		database/db_mount.o \
 		database/db_rekey.o \
@@ -68,6 +69,7 @@ COMOBJS	= 	compile/dollar.o \
 		runtime/runtime_math.o \
 		runtime/runtime_pattern.o \
 		runtime/runtime_run.o \
+		runtime/runtime_tp.o \
 		runtime/runtime_ssvn.o \
 		runtime/runtime_util.o \
 		runtime/runtime_vars.o \

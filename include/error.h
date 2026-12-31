@@ -209,6 +209,12 @@
 #define ERRZ95		95	// Too many local/argument names (max 255)
 #define ERRZ96		96	// NET: Pipelined update lost
 #define ERRZ97		97	// NET: DGP version mismatch
+#define ERRZ98		98	// TCOMMIT/TROLLBACK/TRESTART outside a transaction
+#define ERRZ99		99	// Transaction restart limit exceeded
+#define ERRZ100		100	// Transaction too large
+#define ERRZ101		101	// Not allowed inside a transaction
+#define ERRZ102		102	// Invalid TROLLBACK argument
+#define ERRZ103		103	// Transaction must restart (internal)
 #define ERRZLAST	200	// Must equal last implementation error
 
 // Database dummy errors

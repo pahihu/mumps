@@ -7,6 +7,7 @@
 #include "database.h"
 #include "error.h"
 #include "proto.h"
+#include "tp.h"
 
 
 // One snapshot consists exclusively of blocks copied during one real read
@@ -133,6 +134,10 @@ int LB_Valid(void)
 static void LB_Begin(void)
 { u_int config = LB_Config();
   gbd_local_state = LB_DISABLED;
+  if (tp_level)					// a transaction reads live blocks
+  { LB_Clear();
+    return;
+  }
   if (!partab.gbd_local || !(config & LB_TIMEOUT_MASK))
   { LB_Clear();
     return;

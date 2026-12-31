@@ -41,7 +41,8 @@
 #include <sys/types.h>                          // for u_char def
 #include <ctype.h>				// for isdigit
 #include "mumps.h"                              // standard includes
-#include "proto.h"                              // standard prototypes
+#include "proto.h"
+#include "tp.h"                              // standard prototypes
 #include "error.h"				// standard errors
 #include "compile.h"                            // for rdb def
 #include "symbol.h"                             // for NEW stuff
@@ -289,6 +290,8 @@ short CleanJob(int job)				// tidy up a job
   }
   else j = MV1_PID;      			// or get current int job#
   if (!job)
+    TP_Abort();					// drop a transaction
+  if (!job)
   { short s = DGP_Barrier();                    // updates before release
 
     if (s < 0)                                  // too late to trap it
@@ -340,6 +343,8 @@ short CleanJob(int job)				// tidy up a job
     partab.jobtab = NULL;			// clear jobtab
     LB_CleanUp();				// clean up local buffers
   }
+  if (job && shm_jobs[j].pid)			// a dead job's commit gate
+    __sync_bool_compare_and_swap(&systab->tpgate, (u_int) shm_jobs[j].pid, 0);
   bzero(&shm_jobs[j], sizeof(jobtab_t));	// zot all
   if (job) SemOp( SEM_SYS, systab->maxjob);     // release SYS
   return 0;					// and exit

@@ -46,7 +46,8 @@
 #include <sys/ipc.h>					// for semaphores
 #include <sys/sem.h>					// for semaphores
 #include "mumps.h"					// standard includes
-#include "database.h"					// database protos
+#include "database.h"
+#include "tp.h"					// database protos
 #include "proto.h"					// standard prototypes
 #include "error.h"					// error strings
 #include "rwlock.h"                                     // for barrier
@@ -611,6 +612,11 @@ exit:
   if (upgraded) SemOp(SEM_GLOBAL, WR_TO_R);
 exitP:
   MEM_BARRIER;
+  if (tp_level)						// transaction: remember
+  { DB_Block *tb = SHM_GET(blk[level]->mem_ref);	//   the version we saw
+    TPG_ReadBlock(volnum-1, blk[level]->block,
+                  ((u_int64) tb->blkver_hi << 32) | tb->blkver_lo);
+  }
   Index = LOW_INDEX;					// first one
   idx = (u_short *) SHM_GET(blk[level]->mem_ref);			// point at the block
   iidx = (int *) SHM_GET(blk[level]->mem_ref);			// point at the block
