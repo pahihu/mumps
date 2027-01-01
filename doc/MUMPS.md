@@ -456,7 +456,7 @@ a batch are sent together, when its last request is done.
 a connection (1 to 16, default 2).
 Its log is `dgplink.log`.
 
-Both ends check the DGP protocol version (3). A system with another version,
+Both ends check the DGP protocol version (4). A system with another version,
 such as one built from the stable branch, is refused: mounting it or
 replicating to it gives `Z97` (NET: DGP version mismatch). A stable-branch
 client or primary gets `Z82` or `Z88`, as it has no `Z97` message. Upgrade
@@ -1320,9 +1320,9 @@ is raised.
 
 **Limitations:**
 
-- Remote (DGP) volumes and globals translated to a routine give the error
-  Z101. `KILL`, `KVALUE`, `KSUBSCRIPTS` and globals translated to another
-  global (TRANTAB) are allowed.
+- Globals translated to a routine give the error Z101. `KILL`, `KVALUE`,
+  `KSUBSCRIPTS` and globals translated to another global (TRANTAB) are
+  allowed, and so are remote volumes (see below).
 - `NEW` and by-reference bindings made after `TSTART` are not undone by
   `TROLLBACK` (the values of the variables which they hide are restored); a restart cuts
   the `NEW`s of the `TSTART` frame.
@@ -1336,6 +1336,44 @@ is raised.
 - Local database buffers are not used inside a transaction.
 - `JOB` does not inherit a transaction.
 - Code in the transaction may run more than once: avoid I/O.
+
+**Remote (DGP) volumes:**
+
+A transaction can read and write remote volumes. Its changes are sent at
+`TCOMMIT`. The systems taking part, the local one included, are committed one
+after the other in the order of their system IDs (SYSID). Volumes of the same
+system are committed together.
+
+> **Restriction: a commit over several systems is not atomic.** If a system
+> fails to commit after an earlier one in the line has committed, the error
+> Z104 (transaction partially committed) is raised and a line on stderr names
+> the failing system and those which committed. **The committed systems are
+> not restored**, and the transaction is not restarted. The systems after the
+> failing one are not committed. The program has to repair the data itself.
+
+This is not only caused by broken systems. Another job which changes data
+read on a later system, while earlier ones are being committed, causes Z104
+too. If jobs contend for data spread over several systems, serialise them
+with a `LOCK`.
+
+- Each system is atomic. If more than one takes part, all are validated first,
+  so a conflict found then restarts the transaction and nothing is committed.
+- **Systems are not isolated from each other.** No system is held while
+  another is committed, so two transactions which each read on one system what
+  the other one writes on another can both commit.
+- Z105 (commit outcome unknown): the first system to be written did not
+  answer, or failed while writing. It may have applied all, part or nothing of
+  the changes. The message is not sent again. A later system in that state
+  gives Z104.
+- A remote read is validated by doing it again and comparing the results. A
+  value which was changed and changed back is no conflict. Reads of a
+  transaction which has not yet committed may be inconsistent.
+- The reads and changes for one remote system must fit in one message of
+  768 KB (else Z100, nothing is committed): roughly ten thousand nodes.
+- A transaction using a remote volume never locks out other writers after
+  failed commits, so under heavy contention it can reach Z99.
+- `$ZINCREMENT` of a remote global inside a transaction is part of it.
+- All systems must have the same DGP version (4).
 
 **Example:**
 

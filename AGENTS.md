@@ -171,6 +171,11 @@ DGP or replication fix, and see it fail on the unfixed binary.
 - `LCK_Remove()` passes a system-wide release on only for its own system;
   otherwise systems which mount each other loop. `tests/dgp_lock.py ./mumps`.
 - Stable's default build has no `MV1_DGP`: check both builds after a change.
+- Remote transactions (`db_tp.c`, `dgp_tp.c`): reads are `DGP_TXRD`, validated
+  by value; `DGP_TXCM` per system, never re-sent, and the server takes the gate
+  without waiting. Never hold a gate while waiting for another system. Not
+  atomic across systems (Z104), by design. `tests/transactions-dgp.py ./mumps`.
+- `tests/symbol-tree` is built by the tests: do not commit it.
 - `Get_data()` returns the data length (>= 0) on success, not 0.
 - `mumps` prints DGP messages on stderr.
 
