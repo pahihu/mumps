@@ -1113,6 +1113,14 @@ static short remote_read(const mvar *m, int op, mvar *out, u_char *val,
   label_block *lab = SHM_GET(shm_vols[vol]->vollab_ref);
   short s, len = 0;
 
+  if (op != TP_PREV)                    // the remote block cache
+  { s = RB_TxRead(vol, (mvar *) m, op == TP_NEXT, out, val, found);
+    if (s != RB_PASS)
+    { if (s < 0) return s;
+      len = s;
+      goto Record;
+    }
+  }
   *p++ = op;
   *p++ = m->uci;
   put(&p, &lab->volnam, sizeof(var_u));
@@ -1134,6 +1142,7 @@ static short remote_read(const mvar *m, int op, mvar *out, u_char *val,
     len = DGP_GetValue(&rep, val);
     val[len] = '\0';
   }
+Record:
   s = rr_add(m, op, hash_result(*found, op == TP_GET ? NULL : out, val, len));
   return s < 0 ? s : len;
 }
@@ -1222,6 +1231,25 @@ static short build_msg(tp_sys *g)
   return 0;
 }
 
+// The shared remote cache: after a conflict forget what we have read from the
+// system, after a commit (possible or certain) what we have changed there
+static void forget(const tp_sys *g, int changed)
+{ int i;
+
+  if (changed)
+  { for (i = 0; i < nrr; i++)
+      if (of_sys(g, rr[i]->vol))
+        RB_Drop(rr[i]->vol, rr[i]->uci, &rr[i]->name, rr[i]->key,
+                rr[i]->slen, 0);
+    return;
+  }
+  for (i = 0; i < ntb + ncs; i++)
+  { tpw *w = i < ntb ? tb[i] : cs[i - ntb];
+    if (of_sys(g, w->vol - 1))
+      RB_Drop(w->vol - 1, w->uci, &w->name, w->data, w->slen, i < ntb);
+  }
+}
+
 // Commit (or only validate) on one system. 0 done, 1 changed, <0 error. Z105:
 // it is not known whether (all of) the changes were made.
 static short commit_remote(tp_sys *g, int validate_only)
@@ -1233,7 +1261,6 @@ static short commit_remote(tp_sys *g, int validate_only)
   ((DGPHeader *) g->msg)->msgflag = validate_only ? DGP_F_VALIDATE : 0;
   for (;;)
   { s = DGP_TxDialog(g->vol, g->msg, g->len, &rep);
-    RB_Written(g->vol, NULL, 1);                // what we changed there
     if (s < 0) return s;
     if (s > 0)
       return validate_only || !g->writes ? -(ERRZ87 + ERRMLAST)
@@ -1251,8 +1278,15 @@ static short commit_remote(tp_sys *g, int validate_only)
 }
 
 static short commit_one(tp_sys *g, int validate_only)
-{ if (g->local) return commit_local(!validate_only && g->writes);
-  return commit_remote(g, validate_only);
+{ short s;
+
+  if (g->local) return commit_local(!validate_only && g->writes);
+  s = commit_remote(g, validate_only);
+  if (s == DGP_TX_CHANGED)
+    forget(g, 1);
+  else if (!validate_only && (s == 0 || s == -(ERRZ105 + ERRMLAST)))
+    forget(g, 0);
+  return s;
 }
 
 static short commit_systems(void)

@@ -1,7 +1,9 @@
 // File: mumps/database/db_rbuf.c
 //
 // Shared cache of leaf blocks of remote (DGP) volumes, used outside of
-// transactions by $GET, $DATA and forward $ORDER.
+// transactions by $GET, $DATA and forward $ORDER. Inside a transaction it
+// serves $GET and the forward search; TCOMMIT has the server read again, so a
+// stale hit restarts the transaction (see db_tp.c).
 //
 // An entry is a copy of a leaf block with the range of keys [low, high) which
 // it answers for, so that "not there" can be answered too. The server keeps no
@@ -200,6 +202,16 @@ void RB_Floor(void)
 }
 
 void RB_Written(int vol, const mvar *var, int kill)
+{ if (var)
+    RB_Drop(vol, var->uci, &var->name, var->key, var->slen, kill);
+  else
+    RB_Drop(vol, 0, NULL, NULL, 0, 1);
+}
+
+// kill: all of the global (name NULL: of the volume), else the entry which
+// answers for the key
+void RB_Drop(int vol, int uci, const var_u *name, const u_char *sub, int slen,
+             int kill)
 { rb_head *h = RB_Head();
   u_char key[256];
   u_int p;
@@ -207,20 +219,20 @@ void RB_Written(int vol, const mvar *var, int kill)
   if (!h || !h->timeout) return;
   rb_pending = 1;
   RB_Lock(h);
-  if (var && !kill)                     // the entry which answers for the key
-  { key[0] = var->slen;
-    memcpy(&key[1], var->key, var->slen);
-    p = RB_Search(h, vol, var->uci, &var->name, key);
+  if (name && !kill)
+  { key[0] = slen;
+    memcpy(&key[1], sub, slen);
+    p = RB_Search(h, vol, uci, name, key);
     if (p)
     { rb_slot *e = RB_SLOT(h, RB_INDEX(h)[p - 1]);
-      if (!GlobalOrder(e, vol, var->uci, &var->name) && Covers(e, key))
+      if (!GlobalOrder(e, vol, uci, name) && Covers(e, key))
         RB_Remove(h, p - 1);
     }
   }
-  else                                  // all of the global, or of the volume
+  else
   { for (p = h->count; p--; )
     { rb_slot *e = RB_SLOT(h, RB_INDEX(h)[p]);
-      if (var ? !GlobalOrder(e, vol, var->uci, &var->name) : e->vol == vol)
+      if (name ? !GlobalOrder(e, vol, uci, name) : e->vol == vol)
         RB_Remove(h, p);
     }
   }
@@ -317,7 +329,7 @@ static short RB_Leaf(int vol, mvar *var, const u_char *key)
   u_int p, n;
   short s;
 
-  if (!h || !h->timeout || tp_level ||
+  if (!h || !h->timeout ||
       !memcmp(&var->name.var_cu[0], "$GLOBAL\0", 8))
     return RB_PASS;
   if (rb_pending)                       // own updates first
@@ -347,8 +359,12 @@ static short RB_Leaf(int vol, mvar *var, const u_char *key)
   h->misses++;
   RB_Unlock(h);
 
-  // the searched key goes raw: it need not be a subscript list
-  DGP_MkRequest(&req, DGP_BLKV, 0, var, key[0], &key[1]);
+  { mvar g;                             // the searched key goes raw: it need
+    memcpy(&g, var, MVAR_SIZE);         //   not be a subscript list
+    g.slen = 0;
+    g.nsubs = 0;
+    DGP_MkRequest(&req, DGP_BLKV, 0, &g, key[0], &key[1]);
+  }
   s = DGP_Dialog(vol, &req, &rep);
   if (s < 0) return s;
   if (rep.data.len < (short) sizeof(r)) return RB_PASS;
@@ -422,7 +438,7 @@ static int Defined(int slen, short found)       // is the located node there?
   return slen || record->len || (rb_info.gflags & GL_TOP_DEFINED);
 }
 
-short RB_Get(int vol, mvar *var, u_char *buf)
+static short Leaf_Get(int vol, mvar *var, u_char *buf)
 { u_char key[256];
   short s;
 
@@ -438,12 +454,67 @@ short RB_Get(int vol, mvar *var, u_char *buf)
   return s;
 }
 
+short RB_Get(int vol, mvar *var, u_char *buf)
+{ return tp_level ? RB_PASS : Leaf_Get(vol, var, buf);
+}
+
+// $GET and forward $QUERY of the transaction: as remote_read() in db_tp.c
+short RB_TxRead(int vol, mvar *var, int next, mvar *out, u_char *val,
+                int *found)
+{ u_char key[256], at[256];
+  short s, len;
+
+  if (!next)
+  { s = Leaf_Get(vol, var, val);
+    if (s == RB_PASS) return s;
+    *found = s >= 0;
+    if (s == -ERRM7) s = 0;
+    if (s >= 0) val[s] = '\0';
+    return s;
+  }
+  key[0] = var->slen;
+  memcpy(&key[1], var->key, var->slen);
+  s = RB_Leaf(vol, var, key);
+  if (s) return s;
+  s = RB_Locate(key);
+  if (!s) Index++;                              // strictly after
+  blk[0] = NULL;
+  if (Index > ((DB_Block *) rb_block)->last_idx)
+  { if (rb_info.rflags & RB_END)
+    { *found = 0;
+      val[0] = '\0';
+      return 0;
+    }
+    memcpy(at, rb_info.high, rb_info.high[0] + 1); // first key of the next leaf
+    s = RB_Leaf(vol, var, at);
+    if (s) return s;
+    s = RB_Locate(at);
+    blk[0] = NULL;
+    if (s) return RB_PASS;                      // it has moved
+  }
+  { u_char *k = BlockKey((DB_Block *) rb_block, Index);
+    cstring *c = (cstring *) &((int *) rb_block)[((u_short *) rb_block)[Index]];
+    cstring *rec = (cstring *) &c->buf[c->buf[1] + 2];
+    memcpy(out, var, MVAR_SIZE);
+    out->slen = k[0];
+    memcpy(out->key, &k[1], k[0]);
+    out->key[out->slen] = '\0';
+    UTIL_Key_Subs((char *) out->key, out->slen, &out->nsubs, out->subspos);
+    len = rec->len;
+    memcpy(val, rec->buf, len);
+    val[len] = '\0';
+  }
+  *found = 1;
+  return len;
+}
+
 short RB_Data(int vol, mvar *var, u_char *buf, cstring *dat)
 { u_char key[256];
   const u_char *next = NULL;
   int d, i = 0;
   short s;
 
+  if (tp_level) return RB_PASS;
   key[0] = var->slen;
   memcpy(&key[1], var->key, var->slen);
   s = RB_Leaf(vol, var, key);
@@ -471,7 +542,7 @@ short RB_Order(int vol, mvar *var, u_char *buf, int dir, cstring *dat)
   int last, i = 0, inblock;
   short s;
 
-  if (dir < 0 || var->slen >= 255) return RB_PASS;
+  if (tp_level || dir < 0 || var->slen >= 255) return RB_PASS;
   last = UTIL_Key_Last(var);
   key[0] = var->slen + 1;                       // step over the descendants
   memcpy(&key[1], var->key, var->slen);
@@ -505,6 +576,8 @@ short RB_Order(int vol, mvar *var, u_char *buf, int dir, cstring *dat)
 
 short RB_Get(int vol, mvar *var, u_char *buf) { return RB_PASS; }
 short RB_Data(int vol, mvar *var, u_char *buf, cstring *dat) { return RB_PASS; }
+short RB_TxRead(int vol, mvar *var, int next, mvar *out, u_char *val,
+                int *found) { return RB_PASS; }
 short RB_Order(int vol, mvar *var, u_char *buf, int dir, cstring *dat)
 { return RB_PASS; }
 

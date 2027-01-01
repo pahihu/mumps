@@ -1495,8 +1495,9 @@ X "W X=1":X=1,"W X not 1":X-1
 ## Remote block cache
 
 Systems can keep leaf blocks of remote volumes in a cache shared by all their
-jobs. `$GET`, `$DATA` and forward `$ORDER` are answered from it, outside of
-transactions only.
+jobs. `$GET`, `$DATA` and forward `$ORDER` are answered from it. Inside a
+transaction it also serves forward `$QUERY`; `TCOMMIT` reads everything again
+on the server, so a transaction which has seen stale data restarts.
 
 - Size: `MV1_REMOTE_CACHE_MB` in the environment at start up (default 8, 0 for
   none).

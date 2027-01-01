@@ -3019,6 +3019,7 @@ short run(long savasp, long savssp)		// run compiled code
 	if (!tp_level) ERROR(-(ERRZ98+ERRMLAST))
 	j = 0;					// asked for
 tp_restart:
+	RB_Floor();				// read the remote blocks again
 	s = TP_Restart(j, &asp, &ssp, &savasp, &savssp, &infor, &mumpspc);
 	if (s < 0) ERROR(s)
 	break;

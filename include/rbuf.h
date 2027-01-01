@@ -13,6 +13,10 @@ u_int  RB_Timeout(void);
 void   RB_Stats(u_int64 *hits, u_int64 *misses);
 void   RB_Floor(void);                  // this job: ignore older entries
 void   RB_Written(int vol, const mvar *var, int kill); // var NULL: the volume
+void   RB_Drop(int vol, int uci, const var_u *name, const u_char *sub,
+               int slen, int kill);      // forget what others may serve
+short  RB_TxRead(int vol, mvar *var, int next, mvar *out, u_char *val,
+                 int *found);            // RB_PASS or length of val
 short  RB_Get(int vol, mvar *var, u_char *buf);
 short  RB_Data(int vol, mvar *var, u_char *buf, cstring *dat);
 short  RB_Order(int vol, mvar *var, u_char *buf, int dir, cstring *dat);

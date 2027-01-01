@@ -103,6 +103,30 @@ try:
               m('C', f'S {R}z=1 W {R}z S I=$ZINCREMENT({R}z) W ",",{R}z'), '1,2')
     check('own change in a transaction',
           m('C', f'W {R}a(2) TS  S {R}a(2)="tp" TC  W ",",{R}a(2)'), 'two,tp')
+    # inside a transaction
+    walk = ('S N="" F  S N=$O({g}(N),1,V) Q:N=""  W N,"=",V,"/",$D({g}(N)),";"')
+    want = m('S', walk.format(g='^a'))
+    got = m('C', 'TS', walk.format(g=R + 'a'), 'TC')
+    check('  between TSTART and TCOMMIT', got, want)
+    h0 = int(m('C', 'W ^$SYSTEM("remote_buffer_stats")').split(',')[0])
+    m('C', 'TS', walk.format(g=R + 'a'), 'TC')
+    h1 = int(m('C', 'W ^$SYSTEM("remote_buffer_stats")').split(',')[0])
+    check('  served from the cache', h1 - h0 > 1000, True)
+    m('S', 'S ^t=1,^t(1)="one",^t(3)="three"')
+    check('own changes merged with cached reads',
+          m('C', 'TS', f'S {R}t(2)="two" K {R}t(3)',
+            f'S N="" F  S N=$O({R}t(N)) Q:N=""  W N,"=",{R}t(N),";"', f'W $D({R}t)', 'TC').replace('\n', ''),
+          '1=one;2=two;11')
+    m('S', 'S ^a(1)="old"')
+    r = subprocess.Popen([M, '-x', f'H 0 TS () W "try",! S v={R}a(1) R x W {R}a(1),! TC  W v,!',
+                          f'{D}/C'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.DEVNULL, text=True)
+    first = r.stdout.readline().strip()
+    time.sleep(1)                       # the job has read, and waits in READ
+    m('S', 'S ^a(1)="new"')
+    got = r.communicate('go\ngo\n', timeout=30)[0].split()
+    check('a stale hit restarts the transaction', [first, *got], ['try', 'old', 'try', 'new', 'new'])
+
     m('C', 'S ^$SYSTEM("remote_buffer_timeout")=200')
     m('C', f'S X={R}a(1)')
     m('S', 'S ^a(1)="later"')
