@@ -34,7 +34,8 @@ int tp_restarts = 0;                            // $TRESTART
 u_int tp_epoch = 1;                             // stamps new local data
 int tp_nolog = 0;                               // undoing: do not log
 
-static int tp_fails = 0;                        // failed commits
+static int tp_fails = 0;                        // conflicts
+static int tp_asked = 0;                        // TRESTART commands
 static int tp_serial = 0;                       // other writers locked out
 static int tp_logbad = 0;                       // undo log lost an entry
 
@@ -434,6 +435,7 @@ short TP_Start(long asp, long ssp, long savasp, long savssp, int infor,
   tp_level = 1;
   tp_restarts = 0;
   tp_fails = 0;
+  tp_asked = 0;
   tp_epoch++;
   lg_free();
   tp_forget_new();
@@ -452,6 +454,7 @@ static void tp_finish(void)                     // end of the transaction
   tp_level = 0;
   tp_restarts = 0;
   tp_fails = 0;
+  tp_asked = 0;
 }
 
 void TP_Rollback(void)
@@ -492,6 +495,7 @@ void TP_Abort(void)                             // job exit
   tp_level = 0;
   tp_restarts = 0;
   tp_fails = 0;
+  tp_asked = 0;
 }
 
 void TP_Forget(void)                            // a JOB child: not ours
@@ -502,6 +506,7 @@ void TP_Forget(void)                            // a JOB child: not ours
   tp_level = 0;
   tp_restarts = 0;
   tp_fails = 0;
+  tp_asked = 0;
 }
 
 short TP_Commit(void)
@@ -527,8 +532,7 @@ short TP_Commit(void)
     return 0;
   }
   if (s > 0)                                    // somebody changed our data
-  { tp_fails++;
-    return 1;
+  { return 1;                                   // TP_Restart() counts it
   }
   TP_Rollback();
   return s;
@@ -540,7 +544,11 @@ short TP_Restart(int conflict, long *asp, long *ssp, long *savasp,
   short s;
 
   if (!tp_level) return -(ERRZ98 + ERRMLAST);
-  if (tp_restarts >= TP_MAXRESTARTS || tp_logbad)
+  // a conflict: TP_MAXFAILS attempts, then one in serial mode. TRESTART is the
+  // program's own decision and counted apart
+  if (tp_logbad ||
+      (conflict ? ++tp_fails > TP_MAXFAILS
+                : ++tp_asked > systab->tpMAXRESTARTS))
   { TP_Rollback();
     return tp_logbad ? -(ERRZ100 + ERRMLAST) : -(ERRZ99 + ERRMLAST);
   }

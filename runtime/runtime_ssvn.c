@@ -52,6 +52,7 @@
 #include <fcntl.h>                              // for open()
 #include "mumps.h"                              // standard includes
 #include "proto.h"
+#include "tp.h"
 #include "rbuf.h"                              // standard prototypes
 #include "error.h"				// standard errors
 #include "database.h"
@@ -432,6 +433,10 @@ short SS_Get(mvar *var, u_char *buf)            // get ssvn data
       if ((nsubs == 1) &&
 	  (strncasecmp( (char *) subs[0]->buf, "dgp_recv_timeout\0", 17) == 0))
       { return itocstring(buf, systab->dgpRCVTO);// return the value
+      }
+      if ((nsubs == 1) &&
+          (strncasecmp( (char *) subs[0]->buf, "tp_maxrestarts\0", 15) == 0))
+      { return itocstring(buf, systab->tpMAXRESTARTS);
       }
       if ((nsubs == 1) &&
 	  (strncasecmp( (char *) subs[0]->buf, "dgp_link_window\0", 16) == 0))
@@ -997,6 +1002,14 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
 	if (j < -1) return -ERRM28;
         systab->dgpRCVTO = j;
 	return 0;				// and exit
+      }
+
+      if ((nsubs == 1) &&
+          (strncasecmp( (char *) subs[0]->buf, "tp_maxrestarts\0", 15) == 0))
+      { j = cstringtoi(data);
+        if ((j < 0) || (j > TP_MAXRESTARTS)) return -ERRM28;
+        systab->tpMAXRESTARTS = j;
+        return 0;
       }
       if ((nsubs == 1) &&
 	  (strncasecmp( (char *) subs[0]->buf, "dgp_link_window\0", 16) == 0))

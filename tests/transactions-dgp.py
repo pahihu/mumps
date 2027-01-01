@@ -236,12 +236,19 @@ def main():
         check("  no increment lost", n, ["75", "150", "150"])
 
         # one system written per transaction, in both directions at once
-        loop = "F i=1:1:25 TS  S {0}=$G({0})+1 TC"
+        # Without a LOCK they conflict, and a job may run out of attempts (Z99):
+        # whatever was committed must be there
+        x("A", "K ^done"), x("B", "K ^done")
+        loop = "F i=1:1:25 TS  S {0}=$G({0})+1 TC  S %=$ZINCREMENT(^done)"
         jobs = [bg("A", loop.format(B + "k")) for _ in range(3)]
         jobs += [bg("B", loop.format('^["MGR","RA"]k')) for _ in range(3)]
         errs = "".join((j.communicate(timeout=200)[0] or "").strip() for j in jobs)
-        check("commits in opposite directions: no errors", errs, "")
-        check("  no increment lost", [x("A", "W ^k"), x("B", "W ^k")], ["75", "75"])
+        check("commits in opposite directions: no error but Z99",
+              errs.replace("$ECODE=,Z99,Transaction restart limit exceeded", ""), "")
+        check("  no committed increment lost",
+              [x("B", "W ^k"), x("A", "W ^k")],
+              [x("A", "W $G(^done)"), x("B", "W $G(^done)")])
+        print(f"     ({errs.count('Z99')} of 6 jobs ended with Z99)", flush=True)
 
         # B commits first; C's data changes while B is slow
         x("A", f"S {B}x=1,{C}x=1")

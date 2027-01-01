@@ -680,6 +680,7 @@ typedef struct __ALIGNED__ SYSTAB              // system tables
   int dgpPORT;					// DGP port base
   int dgpSNDTO;                                 // DGP send timeout
   int dgpRCVTO;                                 // DGP receive timeout
+  int tpMAXRESTARTS;                            // TRESTARTs allowed, 0: none
   u_short dgpID;				// DGP system ID
   u_char dgpLOCKTO;				// DGP LOCK timeout (0-60)
   u_char dgpULOK;				// DGP local ULOK in progress

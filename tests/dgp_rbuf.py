@@ -127,6 +127,24 @@ try:
     got = r.communicate('go\ngo\n', timeout=30)[0].split()
     check('a stale hit restarts the transaction', [first, *got], ['try', 'old', 'try', 'new', 'new'])
 
+    # a conflict on every attempt: three, one more in serial mode, then Z99
+    for limit in (1000, 0):             # TRESTART limit does not matter here
+        m('C', f'S ^$SYSTEM("TP_MAXRESTARTS")={limit}')
+        r = subprocess.Popen([M, '-x', f'H 0 TS () S v={R}a(1) W $TR,! R x TC  W "committed",!',
+                              f'{D}/C'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True)
+        tries = []
+        for i in range(4):
+            tries.append(r.stdout.readline().strip())
+            time.sleep(0.5)             # it waits in READ
+            m('S', f'S ^a(1)="{limit}-{i}"')
+            r.stdin.write('go\n')
+            r.stdin.flush()
+        rest = r.communicate(timeout=30)[0]
+        check(f'remote conflicts end in Z99 (TP_MAXRESTARTS={limit})',
+              (tries, 'Z99' in rest, 'committed' in rest), (['0', '1', '2', '3'], True, False))
+    m('C', 'S ^$SYSTEM("TP_MAXRESTARTS")=1000')
+
     m('C', 'S ^$SYSTEM("remote_buffer_timeout")=200')
     m('C', f'S X={R}a(1)')
     m('S', 'S ^a(1)="later"')

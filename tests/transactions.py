@@ -98,6 +98,18 @@ def main():
             error("TCOMMIT without TSTART", 'TC', 'Z98')
             error("TROLLBACK without TSTART", 'TRO', 'Z98')
             error("TRESTART without TSTART", 'TRE', 'Z98')
+            # TRESTART limit
+            S = '^$SYSTEM("TP_MAXRESTARTS")'
+            check("default restart limit", f'W {S}', "1000")
+            error("restart limit too high", f'S {S}=1001', 'M28')
+            error("restart limit negative", f'S {S}=-1', 'M28')
+            check("limit 0: no TRESTART, TCOMMIT works", f'S {S}=0 TS  S ^g=7 TC  W ^g', "7")
+            error("limit 0: TRESTART", 'TS  TRE', 'Z99')
+            check("exactly as many TRESTARTs as the limit",
+                  f'S {S}=5 TS () X "I $TR<5 TRE" W $TR TC  W $TL', "50")
+            error("one TRESTART too many", 'TS () TRE', 'Z99')
+            check("nothing is left of it", 'W $TL,",",$TR', "0,0")
+            x(f'S {S}=1000')
             error("TROLLBACK to the current level", 'TS  TRO 1', 'Z102')
             error("TROLLBACK below zero", 'TS  TRO -2', 'Z102')
             error("TROLLBACK n without TSTART", 'TRO 1', 'Z98')

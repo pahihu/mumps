@@ -8,8 +8,9 @@
 #ifndef _MUMPS_TP_H_
 #define _MUMPS_TP_H_
 
-#define TP_MAXFAILS     3                       // optimistic commit attempts
-#define TP_MAXRESTARTS  1000                    // restarts before giving up
+#define TP_MAXFAILS     3                       // conflicts before serial mode
+// TRESTARTs of a transaction: default and highest ^$SYSTEM("TP_MAXRESTARTS")
+#define TP_MAXRESTARTS  1000
 #define TP_MAXREAD      (1 << 20)               // blocks read by a transaction
 
 #define TP_LOC_VALUE    0                       // old value (or undefined)

@@ -1314,9 +1314,16 @@ database block read is remembered with its block version. `TCOMMIT` takes a
 commit gate which holds off other writers, checks that all blocks still have
 the version which was read, and replays the changes through the ordinary
 `SET`/`KILL` path (journaling and replication are unchanged). On conflict the
-transaction restarts. After 3 failed commits the next attempt holds the gate
-from its start, so it cannot fail again. After 1000 restarts the error Z99
-is raised.
+transaction restarts. A conflict is a failed commit or a read of inconsistent
+data. After 3 conflicts the next attempt holds the gate from its start, so
+with local data it cannot fail; one more conflict raises the error Z99. The
+gate is given up when the transaction uses a remote volume, so there the
+fourth attempt can fail like the others: handle Z99 in the program.
+
+`TRESTART` does not count as a conflict. A transaction may execute it as often
+as `^$SYSTEM("TP_MAXRESTARTS")` says (0 to 1000, default 1000, 0: not
+allowed), the next one raises Z99. The setting holds for all jobs and lasts
+until the environment stops. `$TRESTART` counts restarts of both kinds.
 
 **Limitations:**
 

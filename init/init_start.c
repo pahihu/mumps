@@ -51,6 +51,7 @@
 #include <sys/time.h>			// for gettimeofday()
 #include "mumps.h"                      // standard includes
 #include "proto.h"
+#include "tp.h"
 #include "rbuf.h"                      // standard includes
 #include "database.h"                   // database includes
 #include "dgp.h"
@@ -364,6 +365,7 @@ int INIT_Start( char *file,                     // database
   strcpy((char*) systab->dgpURL, srvurl);	// server URL
   systab->dgpPORT = srvport;			// server base port
   systab->dgpSNDTO = srvsndto;                  // server send timeout
+  systab->tpMAXRESTARTS = TP_MAXRESTARTS;
   systab->dgpRCVTO = DGP_DEF_RECVTO;            // client recv timeout
   systab->dgpLINKID = -1;                       // no DGP link process
   systab->dgpBATCH = DGP_BATCH_MAX;             // requests in a message
