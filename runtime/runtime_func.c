@@ -2472,6 +2472,7 @@ short Dzincrement2P(cstring *ret, mvar *var, cstring *expr, int reserve)
     if (shm_vols[volnum-1]->local_name[0] && !tp_level) // remote VOL ?
     { if (s > 0)
         return -(ERRM38);
+      LB_Clear();                               // as for a remote SET
       return DGP_ZIncrement(volnum-1, ret, &db_var, expr);
     }
     { short b = DGP_Barrier();                  // remote updates first

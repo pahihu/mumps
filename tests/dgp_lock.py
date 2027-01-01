@@ -165,6 +165,18 @@ try:
     check('  result', out(w), '0')
     holder.kill(); holder.wait()
 
+    # a remote SET or $ZINCREMENT drops the local buffer cache (LOCK would too,
+    # and HANG, so the reader waits in a READ)
+    m('P', 'S ^$SYSTEM("local_buffer_timeout")=30000')
+    for name, op in (('SET', f'S {REM}n=1'), ('$ZINCREMENT', f'S I=$ZINCREMENT({REM}n)')):
+        m('P', 'S ^z="old"')
+        r = subprocess.Popen([M, '-x', f'W ^z,! R x {op} W ^z,!', f'{D}/P'], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        first = r.stdout.readline().strip()
+        m('P', 'S ^z="new"')
+        check(f'remote {name} invalidates the local buffers',
+              first + ',' + r.communicate('go\n', timeout=30)[0].strip(), 'old,new')
+
     # an error from the remote system must not pass for success
     m('P', 'S ^$SYSTEM("DGP_RECV_TIMEOUT")=2')
     w = job('P', f'S X=$D({REM}a) H 4', f'L +(^g,{REM}h):5', 'S T=$D(^$LOCK)',
