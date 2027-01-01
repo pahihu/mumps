@@ -102,11 +102,7 @@ elif dgp and build('dgp', f'{EXTRA} -DMV1_DGP=1 -I{NANOMSG}/include',
                    *(['darwin.rpath'] if sys.platform == 'darwin' else [])):
     for i, t in enumerate(dgp):
         port = str(20000 + 500 * i)
-        if t == 'repl_optional':                # its halves fail in one run
-            for part in '12':
-                run(f'{t}-{part}', [sys.executable, f'tests/{t}.py', './mumps', port],
-                    {'PART': part})
-        elif t != 'dgp_version':
+        if t != 'dgp_version':
             script(t, './mumps', port)
         elif STABLE:
             script(t, './mumps', STABLE, port)

@@ -217,6 +217,11 @@ try:
             replica('R', 1, 'C', second)
             replica('P', 1, 'R', first, fc)
             time.sleep(2)
+            # a link which part 1 has left in RESYNC stays so, also after a
+            # restart and with a new definition, until it is started again
+            if m('P', 'W $G(^$S("REPLICA",1,"STATUS"))') == 'RESYNC':
+                m('P', 'S ^$S("REPLICA",1,"START")="END"')
+                status(f'{label}: old RESYNC is over', 'P', 1, 'CURRENT')
             m('P', f'S ^K{label}=1')
             m('R', f'S ^L{label}=1')
             eventually(f'{label}: R has it', 'R', f'W $G(^K{label})', '1')
