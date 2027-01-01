@@ -134,6 +134,14 @@ clean:
 	rm -f ${LIBOBJS} libmv1api.a api_test.o api_test
 	rm -f tests/database-io tests/database-lock tests/database-ring tests/symbol-tree tests/symbol-benchmark tests/shared-memory-address
 
+# Everything in one go; rebuilds from clean, see tests/test-all.py.
+# make test-all [NANOMSG=prefix] [STABLE=/path/to/stable/mumps] [ONLY="..."]
+NANOMSG ?= /usr/local
+.PHONY: test-all
+test-all:
+	+MAKE='$(MAKE)' BASE_EXTRA='$(EXTRA)' BASE_LIBS='$(LIBS)' NANOMSG='$(NANOMSG)' \
+	STABLE='$(STABLE)' ONLY='$(ONLY)' python3 tests/test-all.py
+
 # Database regression uses disposable databases (including concurrent jobs).
 .PHONY: test-database
 test-database: ${PROG} libmv1api.a test-shared-memory

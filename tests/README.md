@@ -1,6 +1,13 @@
 # Database regression tests
 
-From the repository root on Linux:
+`make test-all` runs every test, including the DGP ones, and prints a summary.
+It rebuilds from clean for each kind of binary and continues after a failure.
+Set `NANOMSG=prefix` if nanomsg is not under `/usr/local` (empty: skip the DGP
+tests), `STABLE=/path/mumps` to also run `dgp_version.py`, and
+`ONLY="word ..."` to run a part. Run it on a machine with no other use of
+ports 20000-25000.
+
+For the database tests alone, from the repository root on Linux:
 
     make test-database
 
