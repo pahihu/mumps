@@ -223,7 +223,10 @@ def main():
                                     (3, "RA", PORT["A"], "DBA")):
             x("B", f'S ^$SYSTEM("VOL",{vol},"LOCAL_NAME")="{name}"')
             x("B", f'S ^$SYSTEM("VOL",{vol},"FILE")="tcp://127.0.0.1:{port}/{db}"')
-        loop = ("F i=1:1:25 L +" + C + "lk:60 TS  "
+        # A remote LOCK waits only as long as the server holds the request
+        # (DGP_LOCK_TIMEOUT, default 0): set it, and check $TEST
+        x("C", 'S ^$SYSTEM("DGP_LOCK_TIMEOUT")=20')
+        loop = ("F i=1:1:25 L +" + C + "lk:60 W:'$T \"NOLOCK\" Q:'$T  TS  "
                 "S {0}=$G({0})+1,{1}=$G({1})+1,{2}=$G({2})+1 TC  L -" + C + "lk")
         jobs = [bg("A", loop.format("^n", B + "n", C + "n")) for _ in range(3)]
         jobs += [bg("B", loop.format("^n", C + "n", "^m")) for _ in range(3)]
