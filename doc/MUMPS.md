@@ -1502,12 +1502,15 @@ X "W X=1":X=1,"W X not 1":X-1
 ## Remote block cache
 
 Systems can keep leaf blocks of remote volumes in a cache shared by all their
-jobs. `$GET`, `$DATA` and forward `$ORDER` are answered from it. Inside a
-transaction it also serves forward `$QUERY`; `TCOMMIT` reads everything again
-on the server, so a transaction which has seen stale data restarts.
+jobs. `$GET`, `$DATA`, `$ORDER` and `$QUERY` are answered from it, inside
+transactions too; `TCOMMIT` reads everything again on the server, so a
+transaction which has seen stale data restarts.
 
-- Size: `MV1_REMOTE_CACHE_MB` in the environment at start up (default 8, 0 for
-  none).
+- Size: `mumps -j jobs -c mb ...` when the environment starts (DGP builds,
+  default 8, at most 1024, 0 for none).
+- `S ^$SYSTEM("remote_buffer_max_block")=kb` is the largest database block
+  which is cached (4 to 31, default 8; a reply cannot carry more). Setting it
+  empties the cache. Volumes with larger blocks are read as usual.
 - `S ^$SYSTEM("remote_buffer_timeout")=ms` enables it (at most 30000, default 0:
   disabled).
 - `W ^$SYSTEM("remote_buffer_stats")` gives `hits,misses`.

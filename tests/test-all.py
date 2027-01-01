@@ -24,10 +24,26 @@ TIMEOUT = 900                                   # seconds for one test
 results = []
 
 
+def engines():
+    """Number of mumps processes, ours or not."""
+    out = subprocess.run(['ps', '-A', '-o', 'comm='], capture_output=True, text=True).stdout
+    return sum(os.path.basename(c.strip()) == 'mumps' for c in out.split('\n'))
+
+
+def settle(before, seconds=60):
+    """A test may return while its environments are still shutting down, and
+    the next one could count their shared memory."""
+    for _ in range(seconds):
+        if engines() <= before:
+            return
+        time.sleep(1)
+
+
 def run(name, cmd, env=None):
     log = f'{LOGS}/{name}.log'
     print(f'{name:28} ', end='', flush=True)
     start = time.time()
+    before = engines()
     with open(log, 'w') as f:
         p = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                              env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1', **(env or {})),
@@ -40,6 +56,7 @@ def run(name, cmd, env=None):
             ok = False
     results.append((name, 'ok' if ok else 'FAIL'))
     print(f'{results[-1][1]:5} {time.time() - start:6.1f}s')
+    settle(before)
     if not ok:
         with open(log, errors='replace') as f:
             print(''.join('    | ' + l for l in f.readlines()[-15:]), end='')

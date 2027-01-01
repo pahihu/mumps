@@ -1113,8 +1113,9 @@ static short remote_read(const mvar *m, int op, mvar *out, u_char *val,
   label_block *lab = SHM_GET(shm_vols[vol]->vollab_ref);
   short s, len = 0;
 
-  if (op != TP_PREV)                    // the remote block cache
-  { s = RB_TxRead(vol, (mvar *) m, op == TP_NEXT, out, val, found);
+  {                                     // the remote block cache
+    s = RB_TxRead(vol, (mvar *) m, op == TP_GET ? 0 : op == TP_NEXT ? 1 : -1,
+                  out, val, found);
     if (s != RB_PASS)
     { if (s < 0) return s;
       len = s;

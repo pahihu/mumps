@@ -56,7 +56,8 @@ int INIT_Start( char *file,                     // database
 		int srvid,			// server ID
 		char *srvurl,			// server URL
 		int srvport,			// server port
-                int srvsndto);                  // server send timeout
+                int srvsndto,                   // server send timeout
+                int rcmb);                      // remote cache MB, -1 default
 void ST_Init();					// empty symbol table
 
 #endif                                          // !_MUMPS_INIT_H_

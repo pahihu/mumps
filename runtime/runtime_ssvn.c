@@ -560,6 +560,10 @@ short SS_Get(mvar *var, u_char *buf)            // get ssvn data
       { return itocstring(buf, RB_Timeout());
       }
       if ((nsubs == 1) &&
+          (strncasecmp( (char *) subs[0]->buf, "remote_buffer_max_block\0", 24) == 0))
+      { return itocstring(buf, RB_MaxBlock());
+      }
+      if ((nsubs == 1) &&
           (strncasecmp( (char *) subs[0]->buf, "remote_buffer_stats\0", 20) == 0))
       { u_int64 hits, misses;
         RB_Stats(&hits, &misses);
@@ -1118,6 +1122,14 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
       { j = cstringtoi(data);
         if ((j < 0) || (j > 30000) || !systab->rbuf_off) return -ERRM28;
         RB_SetTimeout(j);
+        return 0;
+      }
+      if ((nsubs == 1) &&
+          (strncasecmp( (char *) subs[0]->buf, "remote_buffer_max_block\0", 24) == 0))
+      { j = cstringtoi(data);
+        if ((j < RB_MIN_BLKKB) || (j > RB_MAX_BLKKB) || !systab->rbuf_off)
+          return -ERRM28;
+        RB_SetMaxBlock(j);
         return 0;
       }
 

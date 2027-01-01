@@ -90,7 +90,8 @@ int INIT_Start( char *file,                     // database
 		int sysid,			// system ID
 		char *srvurl,			// server URL
 		int srvport,			// server port
-                int srvsndto)                   // server send timeout
+                int srvsndto,                   // server send timeout
+                int rcmb)                       // remote cache MB, -1 default
 { int dbfd;                                     // database file descriptor
   int hbuf[SIZEOF_LABEL_BLOCK/sizeof(int)];     // header buffer
   int i;                                        // usefull int
@@ -291,7 +292,19 @@ int INIT_Start( char *file,                     // database
               + (rmb * MBYTE);                  // mb of routine buffers
   volset_size = (((volset_size - 1) / pagesize) + 1) * pagesize; // round up
   share_size = sjlt_size + volset_size;         // shared memory size
-  rbsize = RB_Size();                               // remote block cache
+#ifdef MV1_DGP
+  if (rcmb < 0) rcmb = RB_DEF_MB;                   // remote block cache
+  if (rcmb > RB_MAX_MB)
+  { fprintf(stderr, "Invalid remote cache size %d MB (0..%d)\n", rcmb, RB_MAX_MB);
+    return EINVAL;
+  }
+  rbsize = (size_t) rcmb * 1024 * 1024;
+#else
+  if (rcmb > 0)
+  { fprintf(stderr, "-c needs a binary with DGP\n");
+    return EINVAL;
+  }
+#endif
   rbsize = (rbsize + pagesize - 1) / pagesize * pagesize;
   rboff = share_size;
   share_size = share_size + rbsize;

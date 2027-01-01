@@ -33,8 +33,7 @@ def m(env, *lines):
 for i, e in enumerate(ENV):
     sh('-v', f'V{e}', '-b', '4', '-s', '20000', '-e', 'MGR', f'{D}/{e}')
     rc = subprocess.run([M, '-j', '20', '-i', str(i + 1), '-n', '3', '-u', 'tcp://127.0.0.1',
-                         '-p', str(PORT + 10 * i), f'{D}/{e}'],
-                        env=dict(os.environ, MV1_REMOTE_CACHE_MB='1'),
+                         '-p', str(PORT + 10 * i), '-c', '1', '-a', '16', f'{D}/{e}'],
                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
     assert rc == 0 and m(e, 'W "up"') == 'up', f'{e} did not start'
 try:
@@ -103,6 +102,59 @@ try:
               m('C', f'S {R}z=1 W {R}z S I=$ZINCREMENT({R}z) W ",",{R}z'), '1,2')
     check('own change in a transaction',
           m('C', f'W {R}a(2) TS  S {R}a(2)="tp" TC  W ",",{R}a(2)'), 'two,tp')
+    # backwards and $QUERY: with the cache as without it, outside and inside
+    # of a transaction. ^b has no top node
+    m('S', 'F I=1:1:1500 S ^b(I)=$J(I,I#70) S:I#5=0 ^b(I,"y",I)=I')
+    walks = []
+    for g in (R + 'a', R + 'b', R + 'e', R + 'none'):
+        walks += [f'S N="" F  S N=$O({g}(N),-1) Q:N=""  W N,";"',
+                  f'S N="" F  S N=$O({g}(N),-1,V) Q:N=""  W N,"=",$G(V),";"',
+                  f'S N="{g.replace(chr(34), chr(34) * 2)}" F  S N=$Q(@N) Q:N=""  '
+                  'S N="^[""MGR"",""REM""]"_$P(N,"]",2,99) W N,"=",@N,";"',
+                  f'S N=$Q({g}(""),-1) F  Q:N=""  S N="^[""MGR"",""REM""]"_$P(N,"]",2,99) W N,";" S N=$Q(@N,-1)']
+    points = [random.randint(-5, 3100) for _ in range(150)] + ['"s11"', '"zz"', 1, 3000]
+    for g in (R + 'a', R + 'b'):
+        walks += [f'W $O({g}({k}),-1),"|",$Q({g}({k})),"|",$Q({g}({k}),-1),"|",'
+                  f'$O({g}({k},""),-1),"|",$Q({g}({k},"x"),-1),"/"' for k in points]
+    lines = walks + ['H']
+    text = ''.join(x + '\n' for x in lines)
+    intx = 'TS\n' + ''.join(x + '\n' for x in walks) + 'TC\nH\n'
+    m('C', 'S ^$SYSTEM("remote_buffer_timeout")=0')
+    ref = sh(f'{D}/C', input=text)
+    refx = sh(f'{D}/C', input=intx)
+    m('C', 'S ^$SYSTEM("remote_buffer_timeout")=30000')
+    check('the reference has data and no errors',
+          (len(ref) > 100000, '$ECODE' in ref + refx), (True, False))
+    h0 = int(m('C', 'W ^$SYSTEM("remote_buffer_stats")').split(',')[0])
+    check('reverse $ORDER and $QUERY', sh(f'{D}/C', input=text), ref)
+    h1 = int(m('C', 'W ^$SYSTEM("remote_buffer_stats")').split(',')[0])
+    check('  served from the cache', h1 - h0 > 5000, True)
+    check('  in a transaction', sh(f'{D}/C', input=intx), refx)
+    for op, code, want in (('SET', f'S {R}b(1501)=1', '1501,1500'),
+                           ('KILL', f'K {R}b(1501)', '1500,1499')):
+        check(f'own {op} seen backwards',
+              m('C', f'S X=$O({R}b(""),-1)', code,
+                f'S Y=$O({R}b(""),-1) W Y,",",$O({R}b(Y),-1)'), want)
+
+    # blocks larger than the limit are not cached
+    sh('-v', 'VB', '-b', '16', '-s', '2000', '-e', 'MGR', f'{D}/B')
+    m('S', f'S ^$SYSTEM("VOL",2,"GLOBAL_BUFFER_SIZE")=4,^$SYSTEM("VOL",2,"FILE")="{D}/B"')
+    m('S', 'F I=1:1:2000 S ^["MGR","VB"]a(I)=$J(I,50)')
+    m('C', 'S ^$SYSTEM("VOL",3,"LOCAL_NAME")="BIG"')
+    m('C', f'S ^$SYSTEM("VOL",3,"FILE")="tcp://127.0.0.1:{PORT}/VB"')
+    mb = '^$SYSTEM("remote_buffer_max_block")'
+    check('default largest block', m('C', f'W {mb}'), '8')
+    for bad in (3, 32):
+        check(f'largest block {bad} is refused', 'M28' in m('C', f'S {mb}={bad}'), True)
+    big = 'S N="",S=0 F  S N=$O(^["MGR","BIG"]a(N),-1,V) Q:N=""  S S=S+$TR(V," ")'
+    for kb, cached in ((8, False), (16, True), (31, True)):
+        m('C', f'S {mb}={kb}')
+        h0 = int(m('C', 'W ^$SYSTEM("remote_buffer_stats")').split(',')[0])
+        got = m('C', big, 'W S')
+        h1 = int(m('C', 'W ^$SYSTEM("remote_buffer_stats")').split(',')[0])
+        check(f'16 KB blocks with a limit of {kb}', (got, h1 - h0 > 1000), ('2001000', cached))
+    m('C', f'S {mb}=8')
+
     # inside a transaction
     walk = ('S N="" F  S N=$O({g}(N),1,V) Q:N=""  W N,"=",V,"/",$D({g}(N)),";"')
     want = m('S', walk.format(g='^a'))

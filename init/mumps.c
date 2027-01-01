@@ -70,6 +70,7 @@ void help(void)                                 // give some help
   printf( "        -g globalmb -a addmb -l [-]jrnkb -i sysid\n");
   printf( "        -n #netdaemons -u srvurl -p srvport -t srvsndto database\n");
   printf( "  routinemb, globalmb, addmb, jrnkb, sysid,\n");
+  printf( "        -c remotecachemb (DGP: 0..1024, default 8, 0: none)\n");
   printf( "  #netdaemons, srvurl, srvport, srvsndto are optional\n\n");
   printf( "To attach to an environment:\n");
   printf( "> %s -x command -e environment(uci) database\n",MumpsPrg);
@@ -101,6 +102,7 @@ int main(int argc,char **argv)                  // main entry point
   int srvport = -1;				// base DGP server port
   int srvsndto = -1;                            // DGP server send timeout
   int sysid = 0;				// DGP system ID (random)
+  int rcmb = -1;                                // remote cache MB (default)
   int netdaemons = 0;				// no network daemons
 
   strcpy(srvurl, "");
@@ -113,13 +115,16 @@ int main(int argc,char **argv)                  // main entry point
     }
   }
   if (argc < 2) help();                         // they need help
-  while ((c = getopt(argc, argv, "a:b:e:g:hi:j:l:m:n:p:r:s:t:u:v:x:")) != EOF)
+  while ((c = getopt(argc, argv, "a:b:c:e:g:hi:j:l:m:n:p:r:s:t:u:v:x:")) != EOF)
   { switch(c)
     { case 'a':                                 // switch -a
         addmb = atoi(optarg);                   // additional buffer
         break;
       case 'b':                                 // switch -b
         bsize = atoi(optarg);                   // database block size  (creDB)
+        break;
+      case 'c':                                 // switch -c
+        rcmb = atoi(optarg);                    // remote block cache MB (init)
         break;
       case 'e':                                 // switch -e
         env = optarg;                           // environment name     (run)
@@ -196,7 +201,8 @@ int main(int argc,char **argv)                  // main entry point
 		      sysid,			// system ID
                       srvurl,			// server URL
 		      srvport,                  // server port
-                      srvsndto));    		// server send timeout
+                      srvsndto,                 // server send timeout
+                      rcmb));                   // remote cache MB
 
 runit:
   c = INIT_Run( *argv, env, cmd);               // run a job

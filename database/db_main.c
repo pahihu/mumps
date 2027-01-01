@@ -1070,6 +1070,8 @@ short DB_QueryEx(mvar *var, u_char *buf, int dir, int flags, cstring *dat)
       }
       flags += GLO_NOUCI;                               // no UCI specified
     }
+    s = RB_Query(volnum-1, &db_var, var, buf, dir, flags, dat);
+    if (s != RB_PASS) return s;
     db_var.volset = var->volset;                        // update db_var
     db_var.uci    = var->uci;
     db_var.name.var_xu = var->name.var_xu;
