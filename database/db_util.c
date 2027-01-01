@@ -1449,6 +1449,7 @@ short DB_WriteGuard(void)
 #define BKP_MAGIC_V2 ((u_int)~MUMPS_MAGIC ^ 1U)
 #define BKP_MAGIC_V3 ((u_int)~MUMPS_MAGIC ^ 2U)
 #define BKP_TAIL_BYTES (256 * 1024U)
+#define BKP_SYNC_BYTES (16 * 1024 * 1024U)      // unflushed bytes tolerated
 #define BKP_INVALID (-(ERRZ74 + ERRMLAST))
 typedef struct __attribute__((__packed__)) __BKPHDR__
 { u_int magic;
@@ -1590,6 +1591,7 @@ short DB_Backup(const char *path, u_int volmask, int typ)
   u_int block, rec = 0;
   size_t tail, mapsize;
   unsigned pass = 0;
+  size_t unsynced = 0;                          // bytes not yet flushed
   short s = BKP_INVALID;
 
   for (j = 0; j < MAX_VOL; j++) src[j] = -1;
@@ -1657,12 +1659,19 @@ short DB_Backup(const char *path, u_int volmask, int typ)
         SemOp(SEM_GLOBAL, -curr_lock);
         if (k < 0 || (k && bkp_record(fd, j, block, buf, l->block_size) < 0))
         { s = bkp_error(); goto done; }
+        if (k) unsynced += l->block_size;
       }
     }
     first = 0;
     // Flush the large body without holding database locks. Only a small
     // residual set is eligible for the atomic snapshot/publication below.
-    if (SyncFD(fd) < 0) { s = bkp_error(); goto done; }
+    // But not after every pass: writes made during a slow flush would leave
+    // more than the final tail each time, and it would never converge. At most
+    // BKP_SYNC_BYTES and the tail wait for the flush before publication.
+    if (pass == 1 || unsynced > BKP_SYNC_BYTES)
+    { if (SyncFD(fd) < 0) { s = bkp_error(); goto done; }
+      unsynced = 0;
+    }
     volnum = oldvol;
     syslocked = SemTryBackupLocks(vols, n);
     locked = syslocked ? n : 0;
