@@ -8,6 +8,7 @@
 #include "mumps.h"
 #include "proto.h"
 #include "dgp.h"
+#include "rbuf.h"
 #include "database.h"
 #include "dgp_database.h"
 
@@ -187,6 +188,7 @@ short DGP_Connect(int vol)
       SHM_SET(shm_vols[vol]->vollab_ref,
         (label_block *) ((void *) shm_vols[vol]->remote_vollab));
       bcopy(remote_vollab, SHM_GET(shm_vols[vol]->vollab_ref), SIZEOF_LABEL_BLOCK);
+      RB_Written(vol, NULL, 1);                 // forget an earlier mount
     }
     SemOp( SEM_SYS, systab->maxjob);
   }

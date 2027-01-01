@@ -20,7 +20,8 @@ uint64_t NToHLL(uint64_t netlonglong);
 // 2: version checked, batches
 // 3: request tags of the DGP link, LOCKs in batches
 // 4: transactions on remote volumes
-#define DGP_VERSION	 4
+// 5: leaf blocks for the remote cache
+#define DGP_VERSION	 5
 
 #define DGP_ERR	 	 0
 #define DGP_LOKV	 2	/* L ^GLB 	*/
@@ -51,6 +52,7 @@ uint64_t NToHLL(uint64_t netlonglong);
 /* Transactions, see db_tp.c. DGP_TXRD reads a node for a transaction.
    DGP_TXCM validates the reads of a transaction and applies its changes; it
    is longer than msglen can tell, so its length follows the header. */
+#define DGP_BLKV        48      /* leaf block, see db_rbuf.c */
 #define DGP_TXRD        44
 #define DGP_TXCM        46
 #define DGP_TXMAX       (768 * 1024)    /* DGP_TXCM, below NN_RCVMAXSIZE */
@@ -69,7 +71,8 @@ uint64_t NToHLL(uint64_t netlonglong);
 #define DGP_BATCHABLE(c) (DGP_ISLOCK(c) || (DGP_GETV == (c)) || \
                           (DGP_SETV == (c)) || (DGP_KILV == (c)) || \
                           (DGP_ORDV == (c)) || (DGP_QRYV == (c)) || \
-                          (DGP_DATV == (c)) || (DGP_ZINC == (c)))
+                          (DGP_DATV == (c)) || (DGP_ZINC == (c)) || \
+                          (DGP_BLKV == (c)))
 // requests which must not be applied a second time
 #define DGP_ONCE(c)     ((DGP_SETV == (c)) || (DGP_KILV == (c)) || \
                          (DGP_ZINC == (c)) || (DGP_ZALL == (c)) || \

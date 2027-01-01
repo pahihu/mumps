@@ -53,7 +53,8 @@
 #include <arpa/inet.h>					// for ntoh() stuff
 #include "mumps.h"					// standard includes
 #include "database.h"					// database protos
-#include "proto.h"					// standard prototypes
+#include "proto.h"
+#include "rbuf.h"					// standard prototypes
 #include "error.h"					// error strings
 #include "seqio.h"                                      // for setSignal()
 
@@ -1150,6 +1151,13 @@ Batched:
         s = LCK_Sub(lck_count, lck_list, remjob);
         if (s < 0) goto Error;
         DGP_MkStatus(&rep, s);
+        break;
+      case DGP_BLKV:
+        ptr1 = (cstring *) (&req.data.buf[req.data.len]);
+        ptr1->len = ntohs(ptr1->len);
+        s = RB_ServerLeaf(varptr, ptr1, &rep.data.buf[0]);
+        if (s < 0) goto Error;
+        DGP_MkValue(&rep, s, &rep.data.buf[0]);
         break;
       case DGP_GETV:
 	s = DB_Get(varptr, &rep.data.buf[0]);

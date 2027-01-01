@@ -50,7 +50,8 @@
 #include <sys/stat.h>                   // stat
 #include <sys/time.h>			// for gettimeofday()
 #include "mumps.h"                      // standard includes
-#include "proto.h"                      // standard includes
+#include "proto.h"
+#include "rbuf.h"                      // standard includes
 #include "database.h"                   // database includes
 #include "dgp.h"
 #include "dgp_sender.h"			// DGP stuff
@@ -94,6 +95,7 @@ int INIT_Start( char *file,                     // database
   int i;                                        // usefull int
   int n_gbd;                                    // number of gbd
   size_t addoff;                                // offset for add buff
+  size_t rbsize = 0, rboff = 0;                 // remote block cache
   int indx;                                     // loop control
   key_t shar_mem_key;                           // memory "key"
   int shar_mem_id;                              // memory id
@@ -288,6 +290,10 @@ int INIT_Start( char *file,                     // database
               + (rmb * MBYTE);                  // mb of routine buffers
   volset_size = (((volset_size - 1) / pagesize) + 1) * pagesize; // round up
   share_size = sjlt_size + volset_size;         // shared memory size
+  rbsize = RB_Size();                               // remote block cache
+  rbsize = (rbsize + pagesize - 1) / pagesize * pagesize;
+  rboff = share_size;
+  share_size = share_size + rbsize;
   addoff = share_size;                              // where add buff starts
   share_size = share_size + ( addmb * MBYTE );      // and the additional
   printf("Share total size %d MB.\n", (share_size + MBYTE - 1) / MBYTE);
@@ -370,6 +376,10 @@ int INIT_Start( char *file,                     // database
   for (i = 0; i < MAX_JOB; i++)			// clear DGP table
     systab->dgpSTART[i] = 0;
   systab->locbufTO = 0;				// disable local buffers
+  if (rbsize)
+  { systab->rbuf_off = rboff;
+    RB_Create((char *) systab + rboff, rbsize);
+  }
   systab->compidxloc = DEFAULT_IDXLOC;          // compile indexed locals
 
   SHM_SET(systab->lockstart_ref,				// locktab

@@ -8,6 +8,7 @@
 #include "dgp_database.h"
 #include <string.h>
 #include "dgp.h"
+#include "rbuf.h"
 
 
 short DGP_Kill(int vol, mvar *var, int what)
@@ -16,6 +17,7 @@ short DGP_Kill(int vol, mvar *var, int what)
   short s;
 
   DGP_MkRequest(&req, DGP_KILV, what, var, 0, NULL);
+  RB_Written(vol, var, 1);
   if (DGP_PipeOn())
     return DGP_PipeUpdate(vol, &req);                   // don't wait
   s = DGP_Dialog(vol, &req, &rep);
@@ -46,6 +48,7 @@ short DGP_Set(int vol, mvar *var, cstring *data)
   short s;
 
   DGP_MkRequest(&req, DGP_SETV, 0, var, data->len, &data->buf[0]);
+  RB_Written(vol, var, 0);
   if (DGP_PipeOn())
   { s = DGP_PipeUpdate(vol, &req);                      // don't wait
     return (s < 0) ? s : data->len;
@@ -62,6 +65,7 @@ short DGP_ZIncrement(int vol, cstring *ret, mvar *var, cstring *expr)
   short s;
 
   DGP_MkRequest(&req, DGP_ZINC, 0, var, expr->len, &expr->buf[0]);
+  RB_Written(vol, var, 0);
   s = DGP_Dialog(vol, &req, &rep);
   if (s < 0) return s;
   ret->len = rep.data.len;

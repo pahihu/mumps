@@ -51,7 +51,8 @@
 #include <sys/resource.h>			// ditto
 #include <fcntl.h>                              // for open()
 #include "mumps.h"                              // standard includes
-#include "proto.h"                              // standard prototypes
+#include "proto.h"
+#include "rbuf.h"                              // standard prototypes
 #include "error.h"				// standard errors
 #include "database.h"
 #include "dgp.h"
@@ -548,6 +549,17 @@ short SS_Get(mvar *var, u_char *buf)            // get ssvn data
       if ((nsubs == 1) &&
 	  (strncasecmp( (char *) subs[0]->buf, "local_buffer_timeout\0", 21) == 0))
       { return itocstring(buf, LB_Timeout());
+      }
+      if ((nsubs == 1) &&
+          (strncasecmp( (char *) subs[0]->buf, "remote_buffer_timeout\0", 22) == 0))
+      { return itocstring(buf, RB_Timeout());
+      }
+      if ((nsubs == 1) &&
+          (strncasecmp( (char *) subs[0]->buf, "remote_buffer_stats\0", 20) == 0))
+      { u_int64 hits, misses;
+        RB_Stats(&hits, &misses);
+        return sprintf((char *) buf, "%llu,%llu",
+                       (unsigned long long) hits, (unsigned long long) misses);
       }
       if (strncasecmp( (char *) subs[0]->buf, "vol\0", 4) == 0)
       { if (nsubs < 3) return -ERRM38;
@@ -1086,6 +1098,14 @@ short SS_Set(mvar *var, cstring *data)          // set ssvn data
 	if ((j < 0) || (j > 30000)) return -ERRM28;
         LB_SetTimeout(j);
 	return 0;				// and exit
+      }
+
+      if ((nsubs == 1) &&
+          (strncasecmp( (char *) subs[0]->buf, "remote_buffer_timeout\0", 22) == 0))
+      { j = cstringtoi(data);
+        if ((j < 0) || (j > 30000) || !systab->rbuf_off) return -ERRM28;
+        RB_SetTimeout(j);
+        return 0;
       }
 
       if (strncasecmp( (char *) subs[0]->buf, "trantab\0", 8) == 0)

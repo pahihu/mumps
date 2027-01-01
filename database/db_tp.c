@@ -48,6 +48,7 @@
 #include "error.h"
 #include "database.h"
 #include "tp.h"
+#include "rbuf.h"
 #ifdef MV1_DGP
 #include "dgp.h"
 #include <arpa/inet.h>
@@ -1232,6 +1233,7 @@ static short commit_remote(tp_sys *g, int validate_only)
   ((DGPHeader *) g->msg)->msgflag = validate_only ? DGP_F_VALIDATE : 0;
   for (;;)
   { s = DGP_TxDialog(g->vol, g->msg, g->len, &rep);
+    RB_Written(g->vol, NULL, 1);                // what we changed there
     if (s < 0) return s;
     if (s > 0)
       return validate_only || !g->writes ? -(ERRZ87 + ERRMLAST)

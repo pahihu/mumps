@@ -45,7 +45,8 @@
 #include <math.h>				// maths functions
 #include <time.h>                           	// for time()
 #include "mumps.h"                              // standard includes
-#include "proto.h"                              // standard prototypes
+#include "proto.h"
+#include "rbuf.h"                              // standard prototypes
 #include "error.h"				// standard errors
 #include "opcodes.h"				// the op codes
 #include "compile.h"				// for XECUTE
@@ -624,7 +625,7 @@ short run(long savasp, long savssp)		// run compiled code
 	break;
 
       case OPHANG:				// hang
-        LB_Clear();				// clear local buffers
+        LB_Clear(); RB_Floor();				// clear local buffers
 	partab.jobtab->commands++;		// count a command
 	d = cstringtod((cstring *)astk[--asp]); // get the arg
 	s = DGP_Barrier();			// don't sleep on updates
@@ -2980,14 +2981,14 @@ short run(long savasp, long savssp)		// run compiled code
 	break;
 
       case CMTSTART:				// TSTART
-	LB_Clear();				// clear local buffers
+	LB_Clear(); RB_Floor();				// clear local buffers
 	partab.jobtab->commands++;		// count a command
 	s = TP_Start(asp, ssp, savasp, savssp, infor, mumpspc);
 	if (s < 0) ERROR(s)
 	break;
 
       case CMTCOMMIT:				// TCOMMIT
-	LB_Clear();
+	LB_Clear(); RB_Floor();
 	partab.jobtab->commands++;
 	s = TP_Commit();
 	if (s < 0) ERROR(s)
@@ -2997,7 +2998,7 @@ short run(long savasp, long savssp)		// run compiled code
 
       case CMTROLLB:				// TROLLBACK
       case CMTROLLBA:				// TROLLBACK n
-	LB_Clear();
+	LB_Clear(); RB_Floor();
 	partab.jobtab->commands++;
 	i = 0;					// all of them
 	if (opc == CMTROLLBA)
@@ -3013,7 +3014,7 @@ short run(long savasp, long savssp)		// run compiled code
 	break;
 
       case CMTRESTART:				// TRESTART
-	LB_Clear();
+	LB_Clear(); RB_Floor();
 	partab.jobtab->commands++;
 	if (!tp_level) ERROR(-(ERRZ98+ERRMLAST))
 	j = 0;					// asked for
@@ -3036,7 +3037,7 @@ tp_restart:
 	break;
 
       case CMLCKU:				// un LOCK all
-        LB_Clear();
+        LB_Clear(); RB_Floor();
 	partab.jobtab->commands++;		// count a command
 	s = DGP_Barrier();			// updates before release
 	if (s < 0) ERROR(s)
@@ -3045,7 +3046,7 @@ tp_restart:
       case CMLCK:				// LOCK #args()
       case CMLCKP:				// LOCK + #args()
       case CMLCKM:				// LOCK - #args()
-        LB_Clear();				// clear local buffers
+        LB_Clear(); RB_Floor();				// clear local buffers
 	partab.jobtab->commands++;		// count a command
 	j = cstringtoi((cstring *) astk[--asp]); // get the timeout
 	args = *mumpspc++;			// get arg count

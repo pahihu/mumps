@@ -48,7 +48,8 @@
 #include "mumps.h"					// standard includes
 #include "database.h"
 #include "tp.h"				        // database protos
-#include "proto.h"					// standard prototypes
+#include "proto.h"
+#include "rbuf.h"					// standard prototypes
 #include "error.h"					// error strings
 #include "dgp_database.h"				// DGP database
 
@@ -243,7 +244,8 @@ short DB_GetEx(mvar *var, 				// get global data
   }
   ATOMIC_INCREMENT(shm_vols[volnum-1]->stats.dbget); // update stats
   if (shm_vols[volnum - 1]->local_name[0])		// remote VOL ?
-  { return DGP_Get(volnum - 1, &db_var, buf);
+  { s = wrlock ? RB_PASS : RB_Get(volnum - 1, &db_var, buf);
+    return s != RB_PASS ? s : DGP_Get(volnum - 1, &db_var, buf);
   }
 
   if (wrlock)
@@ -671,7 +673,8 @@ short DB_DataEx(mvar *var, u_char *buf, cstring *dat)   // get $DATA()
   }
   ATOMIC_INCREMENT(shm_vols[volnum-1]->stats.dbdat); // update stats
   if (shm_vols[volnum-1]->local_name[0])		// remote VOL ?
-  { return DGP_Data(volnum-1, &db_var, buf, dat);
+  { s = RB_Data(volnum-1, &db_var, buf, dat);
+    return s != RB_PASS ? s : DGP_Data(volnum-1, &db_var, buf, dat);
   }
   // fprintf(stderr,"--- S:Get_data\r\n"); fflush(stderr);
 restart:
@@ -915,7 +918,8 @@ short DB_OrderEx(mvar *var, u_char *buf, int dir,       // get next subscript
   }
   ATOMIC_INCREMENT(shm_vols[volnum-1]->stats.dbord); // update stats
   if (shm_vols[volnum-1]->local_name[0])		// remote VOL ?
-  { return DGP_Order(volnum-1, &db_var, buf, dir, dat);
+  { s = RB_Order(volnum-1, &db_var, buf, dir, dat);
+    return s != RB_PASS ? s : DGP_Order(volnum-1, &db_var, buf, dir, dat);
   }
   last_key = UTIL_Key_Last(&db_var);			// get start of last
   buf[0] = '\0';					// null terminate ret

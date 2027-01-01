@@ -46,6 +46,7 @@
 #include <sys/time.h>				// for gettimeofday()
 #include "mumps.h"                              // standard includes
 #include "proto.h"
+#include "rbuf.h"
 #include "tp.h"                              // standard prototypes
 #include "error.h"                              // standard errors
 #include "database.h"				// for gbd def
@@ -2484,6 +2485,7 @@ short Dzincrement2P(cstring *ret, mvar *var, cstring *expr, int reserve)
       if (held < 0) return held;
     }
 again:
+    RB_Floor();
     s = DB_GetEx(var, ret->buf, 1, trans);      // attempt to get the data
     // fprintf(stderr, "Dincrement: curr_lock=%d s=%d\r\n", curr_lock, s);
     if (s >= 0) goto gotit;			// if we got data, return it

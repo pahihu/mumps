@@ -1492,6 +1492,25 @@ and is followed by a line consisting simply of space QUIT.
 X "W X=1":X=1,"W X not 1":X-1
 ```
 
+## Remote block cache
+
+Systems can keep leaf blocks of remote volumes in a cache shared by all their
+jobs. `$GET`, `$DATA` and forward `$ORDER` are answered from it, outside of
+transactions only.
+
+- Size: `MV1_REMOTE_CACHE_MB` in the environment at start up (default 8, 0 for
+  none).
+- `S ^$SYSTEM("remote_buffer_timeout")=ms` enables it (at most 30000, default 0:
+  disabled).
+- `W ^$SYSTEM("remote_buffer_stats")` gives `hits,misses`.
+
+**Data may be stale**, up to the timeout, and values read at different times
+need not have existed together. A job does not use a block fetched before its
+last `LOCK`, `HANG`, `$ZINCREMENT`, `TSTART`, `TCOMMIT` or update of its own.
+A new job may use what others have fetched. The server keeps no record of the
+cached blocks. Both systems need DGP version 5 and should have the same byte
+order; otherwise nothing is cached.
+
 ## Functions
 
 ### `$A[SCII]`

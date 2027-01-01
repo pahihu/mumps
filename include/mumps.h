@@ -713,6 +713,7 @@ typedef struct __ALIGNED__ SYSTAB              // system tables
   // values: 0 - FULL, 1 - CUMULATIVE, 2 - SERIAL
   char rstfile[VOL_FILENAME_MAX];		// file to restore
   u_int locbufTO;				// timeout (low 15 bits), generation
+  size_t rbuf_off;                              // remote cache, 0 none
   int compidxloc;                               // compile indexed locals
   int dgpLINKID;                                // DGP link shm id, -1 none
   int dgpBATCH;                                 // DGP link max. batch size

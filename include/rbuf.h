@@ -1,0 +1,22 @@
+#ifndef _MUMPS_RBUF_H_
+#define _MUMPS_RBUF_H_
+// Shared cache of leaf blocks of remote (DGP) volumes, see db_rbuf.c
+
+#define RB_PASS         (-32000)        // not served: ask the server as usual
+#define RB_DEF_MB       8               // MV1_REMOTE_CACHE_MB at start up
+#define RB_MAX_MB       1024
+
+size_t RB_Size(void);                   // bytes of the shared area
+void   RB_Create(void *area, size_t size);
+void   RB_SetTimeout(u_int ms);         // 0 disables the cache
+u_int  RB_Timeout(void);
+void   RB_Stats(u_int64 *hits, u_int64 *misses);
+void   RB_Floor(void);                  // this job: ignore older entries
+void   RB_Written(int vol, const mvar *var, int kill); // var NULL: the volume
+short  RB_Get(int vol, mvar *var, u_char *buf);
+short  RB_Data(int vol, mvar *var, u_char *buf, cstring *dat);
+short  RB_Order(int vol, mvar *var, u_char *buf, int dir, cstring *dat);
+// server side: the leaf of var as the reply to DGP_BLKV, returns its length
+short  RB_ServerLeaf(mvar *var, const cstring *search, u_char *out);
+
+#endif

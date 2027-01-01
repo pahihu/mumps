@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Shared cache of remote leaf blocks: tests/dgp_rbuf.py ./mumps [port]"""
+import os, random, subprocess, sys, tempfile, time
+
+M = os.path.abspath(sys.argv[1])
+PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 9300
+D = tempfile.mkdtemp(prefix='dgprb')
+ENV = ['S', 'C']                        # server and client
+failed = []
+
+
+def check(what, got, want):
+    ok = got == want
+    print(('PASS  ' if ok else 'FAIL  ') + what)
+    if not ok:
+        failed.append(what)
+        print(f'      want {want!r}\n      got  {got!r}')
+
+
+def sh(*args, **kw):
+    return subprocess.run([M, *args], capture_output=True, text=True,
+                          timeout=120, **kw).stdout
+
+
+def m(env, *lines):
+    """Run lines in one job."""
+    if len(lines) == 1:
+        return sh('-x', lines[0], f'{D}/{env}').strip()
+    out = sh(f'{D}/{env}', input=''.join(x + '\n' for x in lines) + 'H\n')
+    return out.replace('M> ', '').strip()
+
+
+for i, e in enumerate(ENV):
+    sh('-v', f'V{e}', '-b', '4', '-s', '20000', '-e', 'MGR', f'{D}/{e}')
+    rc = subprocess.run([M, '-j', '20', '-i', str(i + 1), '-n', '3', '-u', 'tcp://127.0.0.1',
+                         '-p', str(PORT + 10 * i), f'{D}/{e}'],
+                        env=dict(os.environ, MV1_REMOTE_CACHE_MB='1'),
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+    assert rc == 0 and m(e, 'W "up"') == 'up', f'{e} did not start'
+try:
+    time.sleep(3)
+    m('C', 'S ^$SYSTEM("VOL",2,"LOCAL_NAME")="REM"')
+    m('C', f'S ^$SYSTEM("VOL",2,"FILE")="tcp://127.0.0.1:{PORT}/VS"')
+    assert m('C', 'W $D(^["MGR","REM"]nothing)') == '0', 'mount failed'
+    R = '^["MGR","REM"]'
+    # several levels of blocks, values of different sizes, nodes with and
+    # without data and descendants
+    m('S', 'S ^a="top",^e="" F I=1:1:3000 S:I#3 ^a(I)=$J(I,I#90) S:I#7=0 '
+           '^a(I,"x")=I S:I#11=0 ^a("s"_I,2)=""')
+    probe = ('S N="" F  S N=$O({g}(N),1,V) Q:N=""  W N,"=",$G(V),";",'
+             '$D({g}(N)),";"')
+    want = m('S', probe.format(g='^a'))
+    keys = [str(random.randint(-5, 3100)) for _ in range(300)]
+    keys += ['"s11"', '"s12"', '""""', '"zz"']
+    pts = lambda g: ''.join(
+        f'W $G({g}({k}),"-"),"|",$D({g}({k})),"|",$O({g}({k})),"|",$D({g}({k},"x")),"/"\n'
+        for k in keys if k != '""""')
+    script = lambda g: pts(g) + 'H\n'
+    plain = sh(f'{D}/S', input=script('^a'))
+    check('data is there', (m('S', 'W ^a(1)'), len(plain) > 1000, m('C', f'W {R}a(1)')), ('1', True, '1'))
+    nocache = sh(f'{D}/C', input=script(R + 'a'))
+    check('without the cache', nocache, plain)
+    m('C', 'S ^$SYSTEM("remote_buffer_timeout")=30000')
+    check('random $GET, $DATA, $ORDER', sh(f'{D}/C', input=script(R + 'a')), plain)
+    check('  again, from another job', sh(f'{D}/C', input=script(R + 'a')), plain)
+    check('$ORDER over all with values', m('C', probe.format(g=R + 'a')), want)
+    check('top node and empty value',
+          m('C', f'W $G({R}a),",",$D({R}a),",",$D({R}e),",",$D({R}none),",",$O({R}none(""))'),
+          'top,11,1,0,')
+    s0 = m('C', 'W ^$SYSTEM("remote_buffer_stats")').split(',')
+    m('C', f'S X={R}a(100)')
+    m('C', f'S X={R}a(100)')
+    s1 = m('C', 'W ^$SYSTEM("remote_buffer_stats")').split(',')
+    check('another job reads the same block without the server',
+          int(s1[0]) - int(s0[0]) >= 1 and int(s1[1]) - int(s0[1]) <= 1, True)
+
+    # staleness is allowed until a synchronisation point of the job
+    for name, sync in (('LOCK', 'L +^q L -^q'), ('HANG', 'H 0'),
+                       ('$ZINCREMENT', 'S I=$ZINCREMENT(^q)'),
+                       ('TSTART/TCOMMIT', 'TS  TC ')):
+        m('S', 'S ^a(1)="old"')
+        r = subprocess.Popen([M, '-x', f'H 0 W {R}a(1),! R x W {R}a(1),! {sync} W {R}a(1),!', f'{D}/C'],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, text=True)
+        a = r.stdout.readline().strip()
+        m('S', 'S ^a(1)="new"')
+        check(f'{name} makes the job read again',
+              a + ',' + ','.join(r.communicate('go\n', timeout=30)[0].split()),
+              'old,old,new')
+
+    for pipe in (0, 1):
+        m('C', f'S ^$SYSTEM("DGP_PIPELINE")={pipe}')
+        t = f'(pipeline {pipe}) '
+        check(t + 'own SET of a cached node and of a new one',
+              m('C', f'S X={R}a(2),Y=$D({R}a(3)) S {R}a(2)="two",{R}a(3)="three" W {R}a(2),",",{R}a(3)'),
+              'two,three')
+        check(t + '  seen by other jobs', m('C', f'W {R}a(2),",",{R}a(3)'), 'two,three')
+        check(t + 'own KILL over many blocks',
+              m('C', f'F I=1:1:500 S {R}k(I)=$J(I,50)',
+                     f'S N="" F  S N=$O({R}k(N)) Q:N=""',
+                     f'K {R}k W $D({R}k(1)),$D({R}k(400)),$O({R}k(""))'), '00')
+        check(t + 'own $ZINCREMENT',
+              m('C', f'S {R}z=1 W {R}z S I=$ZINCREMENT({R}z) W ",",{R}z'), '1,2')
+    check('own change in a transaction',
+          m('C', f'W {R}a(2) TS  S {R}a(2)="tp" TC  W ",",{R}a(2)'), 'two,tp')
+    m('C', 'S ^$SYSTEM("remote_buffer_timeout")=200')
+    m('C', f'S X={R}a(1)')
+    m('S', 'S ^a(1)="later"')
+    time.sleep(0.5)
+    check('entries expire', m('C', f'W {R}a(1)'), 'later')
+
+    # more leaves than slots (1 MB), several jobs at once
+    m('C', 'S ^$SYSTEM("remote_buffer_timeout")=30000')
+    m('S', 'F I=1:1:20000 S ^big(I)=$J(I,100)')
+    loop = (f'S E=0\nF J=1:1:3000 S K=$R(20000)+1 S:{R}big(K)\'=$J(K,100) E=E+1\n'
+            'W E\nH\n')
+    ps = []
+    for _ in range(6):
+        p = subprocess.Popen([M, f'{D}/C'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             text=True)
+        p.stdin.write(loop)
+        p.stdin.close()
+        p.stdin = None
+        ps.append(p)
+    check('replacement under load', [p.communicate(timeout=120)[0].replace('M> ', '').strip() for p in ps], ['0'] * 6)
+finally:
+    for e in reversed(ENV):                 # the client first
+        subprocess.run([M, f'{D}/{e}'], input='K ^$J\nH\n', capture_output=True,
+                       text=True, timeout=30)
+    print(f'environments left in {D}')
+print(f'{len(failed)} failed')
+sys.exit(1 if failed else 0)
