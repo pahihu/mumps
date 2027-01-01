@@ -19,7 +19,8 @@ uint64_t NToHLL(uint64_t netlonglong);
 // 1: stable branch (and development-on-stable before the check)
 // 2: version checked, batches
 // 3: request tags of the DGP link, LOCKs in batches
-#define DGP_VERSION	 3
+// 4: transactions on remote volumes
+#define DGP_VERSION	 4
 
 #define DGP_ERR	 	 0
 #define DGP_LOKV	 2	/* L ^GLB 	*/
@@ -46,6 +47,17 @@ uint64_t NToHLL(uint64_t netlonglong);
    header follow entries of [u_int id][u_int len][len bytes of a message]; the
    reply has the same form, with the ids of the requests. */
 #define DGP_BATCH       42
+
+/* Transactions, see db_tp.c. DGP_TXRD reads a node for a transaction.
+   DGP_TXCM validates the reads of a transaction and applies its changes; it
+   is longer than msglen can tell, so its length follows the header. */
+#define DGP_TXRD        44
+#define DGP_TXCM        46
+#define DGP_TXMAX       (768 * 1024)    /* DGP_TXCM, below NN_RCVMAXSIZE */
+#define DGP_F_VALIDATE  1               /* DGP_TXCM: do not apply */
+#define DGP_TX_OK       0               /* DGP_TXCM replies */
+#define DGP_TX_CHANGED  1               /* what was read is not there now */
+#define DGP_TX_BUSY     2               /* the commit gate is taken */
 #define DGP_LINK_DEF    1       /* link: server daemons used */
 #define DGP_WINDOW_DEF  2       /* link: data messages under way */
 #define DGP_WINDOW_MAX  16
@@ -183,6 +195,12 @@ short DGP_ReplStart(int i);
 short DGP_ReplEnd(int i);
 short DGP_ReplDisconnect(int i);
 short DGP_PipeUpdate(int vol, DGPRequest *req);
+// send a DGP_TXCM: 0 answered, 1 sent but no answer, <0 not sent
+short DGP_TxDialog(int vol, u_char *msg, int len, DGPReply *rep);
+void DGP_TxClose(int vol);
+// server side, in db_tp.c
+short TPG_ServerRead(DGPRequest *req, DGPReply *rep);
+void TPG_ServerCommit(u_char *msg, int len, DGPReply *rep);
 int DGP_LinkDialog(int vol, DGPRequest *req, DGPReply *rep, short *status);
 int DGP_LinkWorkers(void);
 short DGP_LinkSet(int n);

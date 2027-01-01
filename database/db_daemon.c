@@ -921,6 +921,22 @@ void do_netdaemon(void)
     { continue;
     }
 
+    if (!inbatch && (DGP_TXCM == netbuf[0]))            // commit of a TX
+    { DGPHeader *h = (DGPHeader *) netbuf;
+
+      partab.dgpREPL_SYSID = 0;                         // a client's updates
+      if (DGP_VERSION != h->version)
+        DGP_MkError(&rep, -(ERRZ82+ERRMLAST));
+      else if (systab->dgpRESTART)
+        DGP_MkError(&rep, -(ERRZ85+ERRMLAST));
+      else if (bytes > (int) sizeof(netbuf))
+        DGP_MkError(&rep, -(ERRZ81+ERRMLAST));
+      else
+        TPG_ServerCommit(netbuf, bytes, &rep);
+      SendReply(sock, &rep, ctrl);
+      continue;
+    }
+
 Batched:
     src = netbuf;
     if (inbatch)                                        // take the next one
@@ -1044,7 +1060,8 @@ Batched:
     }
 
     if ((req.header.code > DGP_ZDAL) && (DGP_MNTV != req.header.code) &&
-        (DGP_RPOS != req.header.code) && (DGP_RAPPLY != req.header.code))
+        (DGP_RPOS != req.header.code) && (DGP_RAPPLY != req.header.code) &&
+        (DGP_TXRD != req.header.code))
     { old = req.data.buf[req.data.len];			// patch GLB name
       req.data.buf[req.data.len] = '\0';
       // fprintf(stderr,"got GLB=[%s] (len=%d)\n", (char *) &req.data.buf[0], req.data.len);
@@ -1221,6 +1238,10 @@ Batched:
         { DGP_AppendValue(&rep, cstr.len, &cstr.buf[0]);
         }
 	break;
+      case DGP_TXRD:
+        s = TPG_ServerRead(&req, &rep);
+        if (s < 0) goto Error;
+        break;
       case DGP_PING:
         if (systab->dgp_repl_servers[client])
           systab->dgp_repl_lastsrvchk[client] = MTIME(0);

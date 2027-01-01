@@ -203,6 +203,7 @@ short DGP_Disconnect(int vol)
   ASSERT((0 <= vol) && (vol < MAX_VOL));
 
   DGP_PipeClose(vol);
+  DGP_TxClose(vol);
   if (-1 == partab.dgp_sock[vol])
     return -(ERRZ89+ERRMLAST);
   rv = nn_shutdown(partab.dgp_sock[vol], partab.dgp_sock_ep[vol]);
@@ -309,6 +310,7 @@ void DGP_CloseSockets(void)
   (void) DGP_Barrier();                         // JOB and $&%FORK did this already
   for (i = 0; i < MAX_VOL; i++)
   { DGP_PipeClose(i);
+    DGP_TxClose(i);
     if (partab.dgp_sock[i] >= 0)
       DGP_Disconnect(i);
   }
@@ -866,7 +868,10 @@ void DGP_MsgDump(const char *fn, int dosend, DGPHeader *header, short status, in
         "REND",
         "-36-",
         "RPOS",
-        "RAPL"
+        "RAPL",
+        "BTCH",
+        "TXRD",
+        "TXCM"
   };
 
   msg = header->code == DGP_MNTV ? "MNTV" : msgs[header->code / 2];

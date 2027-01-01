@@ -24,7 +24,16 @@
 // The kind says what is killed: the node (KILL_VAL), what is below it
 // (KILL_SUBS) or both (KILL_ALL). There is at most one tombstone per key, and
 // there are none below one which has KILL_SUBS.
-// Not supported inside a transaction: remote volumes, routine translations.
+// Remote (DGP) volumes: block versions do not travel, so a read is remembered
+// with a hash of its result, and the server does it again at TCOMMIT. The
+// reads and changes for one system go in one DGP_TXCM message, which the
+// server validates and applies while it holds its gate. It does not wait for
+// the gate (it answers "busy"), so systems committing to each other cannot
+// deadlock. The systems are committed one by one in SYSID order, the local one
+// among them. If there is more than one, all are validated first. Each system
+// is atomic, but all of them together are not: after one has committed, the
+// failure of another is reported (Z104) and nothing is taken back.
+// Not supported inside a transaction: routine translations.
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,6 +50,7 @@
 #include "tp.h"
 #ifdef MV1_DGP
 #include "dgp.h"
+#include <arpa/inet.h>
 #endif
 
 #define TP_MAXCHANGE    (64 << 20)              // bytes of changes
@@ -82,12 +92,130 @@ static int nul = 0, cul = 0;
 static int nsave = 0;                           // savepoints exist
 static size_t ubytes = 0;                       // memory held by the log
 
+#define is_remote(vol) (shm_vols[vol]->local_name[0] != 0)   // 0 based
+
+#define TP_GET          0                       // kinds of reads
+#define TP_NEXT         1
+#define TP_PREV         2
+
+typedef struct                                  // a read of a remote volume
+{ u_int64 hash;                                 // of the result
+  var_u name;
+  u_char op, vol, uci, slen;                    // vol is 0 based
+  u_char key[];
+} rr_ent;
+
+static rr_ent **rr = NULL;                      // in the order made
+static int nrr = 0, crr = 0;
+static int *rh = NULL;                          // hashing: index into rr + 1
+static int rhcap = 0;
+static size_t rrbytes = 0;
+static int rem_used = 0;                        // transaction used remote VOLs
+
+static void rr_free(void)
+{ while (nrr) free(rr[--nrr]);
+  free(rr);
+  free(rh);
+  rr = NULL;
+  rh = NULL;
+  crr = rhcap = 0;
+  rrbytes = 0;
+}
+
+#ifdef MV1_DGP
+static u_int64 hash_add(u_int64 h, const void *buf, int len)
+{ const u_char *p = buf;
+
+  while (len-- > 0) h = (h ^ *p++) * 1099511628211ULL;
+  return h;
+}
+
+static int rr_slot(int *h, int cap, int op, int vol, int uci,
+                   const var_u *name, const u_char *key, int slen)
+{ u_char id[4] = { op, vol, uci, slen };
+  u_int64 v = hash_add(1469598103934665603ULL, id, 4);
+  int k;
+
+  v = hash_add(hash_add(v, name, sizeof(var_u)), key, slen);
+  for (k = v & (cap - 1); h[k]; k = (k + 1) & (cap - 1))
+  { rr_ent *e = rr[h[k] - 1];
+    if (e->op == op && e->vol == vol && e->uci == uci && e->slen == slen &&
+        !memcmp(&e->name, name, sizeof(var_u)) && !memcmp(e->key, key, slen))
+      break;
+  }
+  return k;
+}
+
+// Remember a read and its result
+static short rr_add(const mvar *m, int op, u_int64 hash)
+{ rr_ent *e;
+  int k, i, vol = m->volset - 1;
+
+  if (!rs_on || rs_conflict) return 0;
+  if (2 * (nrr + 1) > rhcap)                    // grow
+  { int ncap = rhcap ? 2 * rhcap : 256;
+    int *nh = calloc(ncap, sizeof(int));
+    if (!nh) return -(ERRZ56 + ERRMLAST);
+    for (i = 0; i < nrr; i++)
+      nh[rr_slot(nh, ncap, rr[i]->op, rr[i]->vol, rr[i]->uci, &rr[i]->name,
+                 rr[i]->key, rr[i]->slen)] = i + 1;
+    free(rh);
+    rh = nh;
+    rhcap = ncap;
+  }
+  k = rr_slot(rh, rhcap, op, vol, m->uci, &m->name, m->key, m->slen);
+  if (rh[k])
+  { if (rr[rh[k] - 1]->hash != hash)            // read again and it differs
+    { rs_conflict = 1;
+      partab.jobtab->attention = 1;             // restart soon (see run())
+    }
+    return 0;
+  }
+  if (rrbytes > TP_MAXCHANGE) return -(ERRZ100 + ERRMLAST);
+  if (nrr == crr)
+  { int nc = crr ? 2 * crr : 256;
+    rr_ent **p = realloc(rr, nc * sizeof(*p));
+    if (!p) return -(ERRZ56 + ERRMLAST);
+    rr = p;
+    crr = nc;
+  }
+  e = malloc(sizeof(rr_ent) + m->slen);
+  if (!e) return -(ERRZ56 + ERRMLAST);
+  e->hash = hash;
+  e->name = m->name;
+  e->op = op;
+  e->vol = vol;
+  e->uci = m->uci;
+  e->slen = m->slen;
+  memcpy(e->key, m->key, m->slen);
+  rr[nrr++] = e;
+  rh[k] = nrr;
+  rrbytes += sizeof(rr_ent) + e->slen;
+  return 0;
+}
+
+// The hash of a result: is there one, its key (NEXT, PREV) and data
+static u_int64 hash_result(int found, const mvar *key, const u_char *val,
+                           int len)
+{ u_char c = found;
+  u_int64 h = hash_add(1469598103934665603ULL, &c, 1);
+
+  if (!found) return h;
+  if (key) h = hash_add(hash_add(h, &key->slen, 1), key->key, key->slen);
+  return hash_add(h, val, len);
+}
+
+static short remote_read(const mvar *m, int op, mvar *out, u_char *val,
+                         int *found);
+#endif
+
 //-----------------------------------------------------------------------------
 // Reads
 
 void TPG_Begin(void)
 { rs_on = 1;
   rs_conflict = 0;
+  rem_used = 0;
 }
 
 void TPG_ReadBlock(int vol, u_int block, u_int64 ver)
@@ -436,6 +564,7 @@ void TPG_Reset(void)
 { int i;
 
   TPG_Release();
+  rr_free();
   for (i = 0; i < ncs; i++) free(cs[i]);
   for (i = 0; i < ntb; i++) free(tb[i]);
   ncs = ntb = 0;
@@ -462,7 +591,15 @@ void TPG_Forget(void)                           // in a fork()ed child
 short TPG_Intercept(void)                       // call after Copy2local()
 { if (!tp_level || !rs_on || tp_bypass) return 0;
   if (db_var.name.var_cu[0] == '$') return 0;   // ^$GLOBAL and the like
-  if (shm_vols[volnum - 1]->local_name[0]) return -1; // remote
+  if (is_remote(volnum - 1))
+  {
+#ifdef MV1_DGP
+    rem_used = 1;
+    TPG_Serial(0);              // others may wait for our gate: give it up
+#else
+    return -1;
+#endif
+  }
   return 1;
 }
 
@@ -473,6 +610,14 @@ static void mv_copy(mvar *to, const mvar *from)
 static short db_get(mvar *key, u_char *buf)     // from the database
 { short s;
 
+#ifdef MV1_DGP
+  if (tp_level && key->volset && is_remote(key->volset - 1))
+  { int found;
+    s = remote_read(key, TP_GET, NULL, buf, &found);
+    if (s < 0) return s;
+    return found ? s : -ERRM7;
+  }
+#endif
   tp_bypass++;
   s = DB_GetEx(key, buf, 0, 0);
   tp_bypass--;
@@ -485,6 +630,14 @@ static short db_next(mvar *from, int dir, mvar *out, cstring *dat, int *found)
   u_char nb[4];
   short s;
 
+#ifdef MV1_DGP
+  if (tp_level && from->volset && is_remote(from->volset - 1))
+  { s = remote_read(from, dir < 0 ? TP_PREV : TP_NEXT, out, dat->buf, found);
+    if (s < 0) return s;
+    dat->len = s;
+    return 0;
+  }
+#endif
   mv_copy(&q, from);
   nb[0] = 1;                                    // cleared when there is none
   nb[1] = 0;
@@ -595,6 +748,11 @@ short TPG_Get(u_char *buf, int *handled)        // $GET() of db_var
     return w->vlen;
   }
   if (r == 0) return -ERRM7;
+  if (db_var.volset && is_remote(db_var.volset - 1))
+  { mvar m;
+    mv_copy(&m, &db_var);
+    return db_get(&m, buf);
+  }
   *handled = 0;                                 // the database has it
   return 0;
 }
@@ -741,6 +899,7 @@ static void gate_drop(void)
 
 short TPG_Serial(int on)                        // lock out other writers
 { short s;
+  if (on && rem_used) return 0;                 // see TPG_Intercept()
 
   if (!on)
   { if (gate_mine)
@@ -858,6 +1017,7 @@ static short apply(void)
   tp_bypass++;
   for (i = 0; i < ntb + ncs && s >= 0; i++)
   { tpw *w = i < ntb ? tb[i] : cs[i - ntb];
+    if (is_remote(w->vol - 1)) continue;        // see commit_systems()
     bzero(&m, sizeof(m));
     m.name = w->name;
     m.volset = w->vol;
@@ -877,12 +1037,12 @@ static short apply(void)
   return s < 0 ? s : 0;
 }
 
-short TPG_Commit(void)                          // 0 done, 1 changed, <0 error
-{ short s, r;
+// Validate the local reads and, if asked, apply the local changes.
+// 0 done, 1 changed, <0 error
+static short commit_local(int writes)
+{ short s;
   int serial = gate_mine;
-  int writes = ncs || ntb;
 
-  rs_on = 0;                                    // our own reads do not count
   if (!writes)                                  // nothing to write
   { int gate = !serial && !one_batch();
     if (gate)
@@ -892,7 +1052,6 @@ short TPG_Commit(void)                          // 0 done, 1 changed, <0 error
     }
     s = validate();
     if (gate) TPG_Serial(0);
-    if (s == 0) TPG_Reset();
     return s;
   }
   if (!serial)
@@ -909,8 +1068,470 @@ short TPG_Commit(void)                          // 0 done, 1 changed, <0 error
   s = validate();
   if (s == 0) s = apply();
   if (!serial) TPG_Serial(0);
+  return s;
+}
+
+#ifdef MV1_DGP
+//-----------------------------------------------------------------------------
+// Commit of a transaction which used remote volumes
+
+static void put32(u_char **p, u_int v)
+{ v = htonl(v);
+  memcpy(*p, &v, sizeof(v));
+  *p += sizeof(v);
+}
+
+static void put(u_char **p, const void *buf, int len)
+{ memcpy(*p, buf, len);
+  *p += len;
+}
+
+static int local_writes(void)
+{ int i;
+
+  for (i = 0; i < ntb; i++) if (!is_remote(tb[i]->vol - 1)) return 1;
+  for (i = 0; i < ncs; i++) if (!is_remote(cs[i]->vol - 1)) return 1;
+  return 0;
+}
+
+typedef struct                                  // a system taking part
+{ int sysid, local;
+  int vol;                                      // one of its VOLs
+  int writes;
+  u_char *msg;                                  // DGP_TXCM
+  int len;
+} tp_sys;
+
+// Read a node of a remote volume for the transaction
+static short remote_read(const mvar *m, int op, mvar *out, u_char *val,
+                         int *found)
+{ int vol = m->volset - 1;
+  u_char buf[2 + 2 * sizeof(var_u) + 1 + 256], *p = buf;
+  DGPRequest req;
+  DGPReply rep;
+  label_block *lab = SHM_GET(shm_vols[vol]->vollab_ref);
+  short s, len = 0;
+
+  *p++ = op;
+  *p++ = m->uci;
+  put(&p, &lab->volnam, sizeof(var_u));
+  put(&p, &m->name, sizeof(var_u));
+  *p++ = m->slen;
+  put(&p, m->key, m->slen);
+  DGP_MkRequest(&req, DGP_TXRD, 0, NULL, p - buf, buf);
+  s = DGP_Dialog(vol, &req, &rep);
+  if (s < 0) return s;
+  *found = rep.data.buf[0];
+  if (*found)
+  { if (op != TP_GET)
+    { mv_copy(out, (mvar *) m);
+      out->slen = rep.data.buf[1];
+      memcpy(out->key, &rep.data.buf[2], out->slen);
+      out->key[out->slen] = '\0';
+      UTIL_Key_Subs((char *) out->key, out->slen, &out->nsubs, out->subspos);
+    }
+    len = DGP_GetValue(&rep, val);
+    val[len] = '\0';
+  }
+  s = rr_add(m, op, hash_result(*found, op == TP_GET ? NULL : out, val, len));
+  return s < 0 ? s : len;
+}
+
+static int sys_of(int vol)                      // SYSID of a VOL
+{ return is_remote(vol) ? shm_vols[vol]->remote_sysid : systab->dgpID;
+}
+
+// does the entry of a VOL belong to the system?
+static int of_sys(const tp_sys *g, int vol)
+{ return is_remote(vol) && sys_of(vol) == g->sysid;
+}
+
+// Put the reads and changes for a remote system in one message
+static short build_msg(tp_sys *g)
+{ u_char names[MAX_VOL], *p;
+  int map[MAX_VOL];
+  int i, nvol = 0, nr = 0, nw = 0;
+  size_t size = sizeof(DGPHeader) + 3 * sizeof(u_int) + 1;
+
+  for (i = 0; i < MAX_VOL; i++) map[i] = -1;
+#define USE(v) if (map[v] < 0) { map[v] = nvol; names[nvol++] = v; \
+                                 size += sizeof(var_u); }
+  for (i = 0; i < nrr; i++)
+    if (of_sys(g, rr[i]->vol))
+    { USE(rr[i]->vol);
+      nr++;
+      size += 4 + sizeof(u_int64) + sizeof(var_u) + rr[i]->slen;
+    }
+  for (i = 0; i < ntb + ncs; i++)
+  { tpw *w = i < ntb ? tb[i] : cs[i - ntb];
+    if (!of_sys(g, w->vol - 1)) continue;
+    USE(w->vol - 1);
+    nw++;
+    size += 4 + sizeof(var_u) + w->slen + 2 + w->vlen;
+  }
+#undef USE
+  if (size > DGP_TXMAX) return -(ERRZ100 + ERRMLAST);
+  g->msg = p = malloc(size);
+  if (!p) return -(ERRZ56 + ERRMLAST);
+  g->len = size;
+  g->writes = nw;
+  { DGPHeader h;
+    bzero(&h, sizeof(h));
+    h.code = DGP_TXCM;
+    h.version = DGP_VERSION;
+    h.remjob = htonl(systab->dgpID * MAX_JOB + MV1_PID);
+    h.hdrlen = sizeof(DGPHeader);
+    put(&p, &h, sizeof(h));
+  }
+  put32(&p, size);
+  put32(&p, nr);
+  put32(&p, nw);
+  *p++ = nvol;
+  for (i = 0; i < nvol; i++)
+  { label_block *lab = SHM_GET(shm_vols[names[i]]->vollab_ref);
+    put(&p, &lab->volnam, sizeof(var_u));
+  }
+  for (i = 0; i < nrr; i++)
+  { rr_ent *e = rr[i];
+    u_int64 h;
+    if (!of_sys(g, e->vol)) continue;
+    h = htonll(e->hash);
+    *p++ = e->op;
+    *p++ = map[e->vol];
+    *p++ = e->uci;
+    *p++ = e->slen;
+    put(&p, &h, sizeof(h));
+    put(&p, &e->name, sizeof(var_u));
+    put(&p, e->key, e->slen);
+  }
+  for (i = 0; i < ntb + ncs; i++)               // the KILLs first, as apply()
+  { tpw *w = i < ntb ? tb[i] : cs[i - ntb];
+    u_short vlen;
+    if (!of_sys(g, w->vol - 1)) continue;
+    *p++ = i < ntb ? w->what : 0;               // 0: a SET
+    *p++ = map[w->vol - 1];
+    *p++ = w->uci;
+    *p++ = w->slen;
+    put(&p, &w->name, sizeof(var_u));
+    put(&p, w->data, w->slen);
+    vlen = htons(w->vlen);
+    put(&p, &vlen, sizeof(vlen));
+    put(&p, w->data + w->slen, w->vlen);
+  }
+  return 0;
+}
+
+// Commit (or only validate) on one system. 0 done, 1 changed, <0 error. Z105:
+// it is not known whether (all of) the changes were made.
+static short commit_remote(tp_sys *g, int validate_only)
+{ DGPReply rep;
+  time_t start = MTIME(0);
+  int limit = systab->dgpRCVTO > 0 ? systab->dgpRCVTO : DGP_DEF_RECVTO;
+  short s;
+
+  ((DGPHeader *) g->msg)->msgflag = validate_only ? DGP_F_VALIDATE : 0;
+  for (;;)
+  { s = DGP_TxDialog(g->vol, g->msg, g->len, &rep);
+    if (s < 0) return s;
+    if (s > 0)
+      return validate_only || !g->writes ? -(ERRZ87 + ERRMLAST)
+                                         : -(ERRZ105 + ERRMLAST);
+    if (rep.header.version != DGP_VERSION) return -(ERRZ97 + ERRMLAST);
+    if (rep.header.code == DGP_SER)             // nothing was done
+    { if (rep.data.len == -(ERRZ85 + ERRMLAST)) return 1; // restarting
+      return rep.data.len;
+    }
+    if (rep.data.len < 0) return -(ERRZ105 + ERRMLAST); // failed half way
+    if (rep.data.len != DGP_TX_BUSY) return rep.data.len;
+    if (MTIME(0) - start > limit) return 1;
+    usleep(TP_GATESLEEP);
+  }
+}
+
+static short commit_one(tp_sys *g, int validate_only)
+{ if (g->local) return commit_local(!validate_only && g->writes);
+  return commit_remote(g, validate_only);
+}
+
+static short commit_systems(void)
+{ tp_sys g[MAX_VOL + 1];
+  int ng = 0, i, j, vol, done = 0, writes = 0;
+  char list[256] = "";
+  short s = 0;
+
+  if (rs_conflict == 2) return -(ERRZ100 + ERRMLAST);
+  if (rs_conflict) return 1;
+  bzero(g, sizeof(g));
+  if (rs_n || local_writes())                   // the local system
+  { g[0].sysid = systab->dgpID;
+    g[0].local = 1;
+    g[0].writes = local_writes();
+    ng = 1;
+  }
+  for (vol = 0; vol < MAX_VOL; vol++)
+  { int used = 0;
+    if (!SHM_GET(shm_vols[vol]->vollab_ref) || !is_remote(vol)) continue;
+    for (i = 0; i < nrr && !used; i++) used = rr[i]->vol == vol;
+    for (i = 0; i < ntb && !used; i++) used = tb[i]->vol == vol + 1;
+    for (i = 0; i < ncs && !used; i++) used = cs[i]->vol == vol + 1;
+    if (!used) continue;
+    for (i = 0; i < ng; i++)                    // keep them in SYSID order
+      if (!g[i].local && g[i].sysid == sys_of(vol)) break;
+    if (i < ng) continue;
+    for (i = 0; i < ng && g[i].sysid <= sys_of(vol); i++);
+    memmove(&g[i + 1], &g[i], (ng - i) * sizeof(tp_sys));
+    bzero(&g[i], sizeof(tp_sys));
+    g[i].sysid = sys_of(vol);
+    g[i].vol = vol;
+    ng++;
+  }
+  for (i = 0; i < ng && s >= 0; i++)            // all messages before any is
+    if (!g[i].local) s = build_msg(&g[i]);      //   sent: they may be too big
+  for (i = 0; i < ng; i++) writes += g[i].writes != 0;
+  if (ng > 1)                                   // are all of them still good?
+    for (i = 0; i < ng && s == 0; i++) s = commit_one(&g[i], 1);
+  for (i = 0; i < ng && s == 0; i++)
+  { if (ng > 1 && !g[i].writes) continue;       // validated above
+    s = commit_one(&g[i], 0);
+    if (s == 0 && g[i].writes)
+    { done++;
+      j = strlen(list);
+      snprintf(list + j, sizeof(list) - j, " %d", g[i].sysid);
+    }
+    else if (s != 0 && done)                    // no way back
+    { fprintf(stderr, "TCOMMIT: system %d failed (%s), %d of %d committed,"
+              " SYSID:%s\r\n", g[i].sysid,
+              s > 0 ? "data changed" : s == -(ERRZ105 + ERRMLAST)
+                    ? "outcome unknown" : "error", done, writes, list);
+      s = -(ERRZ104 + ERRMLAST);
+    }
+  }
+  for (i = 0; i < ng; i++) free(g[i].msg);
+  return s;
+}
+
+//-----------------------------------------------------------------------------
+// Server side, in the network daemon
+
+static u_int get32(const u_char **p)
+{ u_int v;
+
+  memcpy(&v, *p, sizeof(v));
+  *p += sizeof(v);
+  return ntohl(v);
+}
+
+// VOL number (1 based) of a local volume given by name
+static int server_vol(const u_char *name)
+{ int i;
+
+  for (i = 0; i < MAX_VOL; i++)
+  { label_block *lab = SHM_GET(shm_vols[i]->vollab_ref);
+    if (lab && !is_remote(i) && !memcmp(&lab->volnam, name, sizeof(var_u)))
+      return i + 1;
+  }
+  return 0;
+}
+
+static void server_mvar(mvar *m, int vol, int uci, const u_char *name,
+                        const u_char *key, int slen)
+{ bzero(m, sizeof(mvar));
+  memcpy(&m->name, name, sizeof(var_u));
+  m->volset = vol;
+  m->uci = uci;
+  m->slen = slen;
+  memcpy(m->key, key, slen);
+  UTIL_Key_Subs((char *) m->key, m->slen, &m->nsubs, m->subspos);
+}
+
+// do a read: <0 error, else the length of val
+static short server_read(mvar *m, int op, mvar *out, cstring *val, int *found)
+{ short s;
+
+  if (op == TP_GET)
+  { s = db_get(m, val->buf);
+    if (s == -ERRM7) { *found = 0; return 0; }
+    if (s < 0) return s;
+    *found = 1;
+    val->len = s;
+    return s;
+  }
+  s = db_next(m, op == TP_PREV ? -1 : 1, out, val, found);
+  if (s < 0) return s;
+  return *found ? val->len : 0;
+}
+
+short TPG_ServerRead(DGPRequest *req, DGPReply *rep)
+{ const u_char *p = req->data.buf;
+  u_char hdr[2 + 256];
+  mvar m, out;
+  tpcs val;
+  int op, uci, vol, slen, found, n = 1;
+  short s;
+
+  op = *p++;
+  uci = *p++;
+  vol = server_vol(p);
+  p += sizeof(var_u);
+  slen = p[sizeof(var_u)];
+  if (!vol || uci < 1 || uci > UCIS || op > TP_PREV) return -ERRM26;
+  server_mvar(&m, vol, uci, p, p + sizeof(var_u) + 1, slen);
+  s = server_read(&m, op, &out, (cstring *) &val, &found);
+  if (s < 0) return s;
+  hdr[0] = found;
+  if (found && op != TP_GET)
+  { hdr[1] = out.slen;
+    memcpy(hdr + 2, out.key, out.slen);
+    n = 2 + out.slen;
+  }
+  DGP_MkValue(rep, n, hdr);
+  if (found) DGP_AppendValue(rep, val.len, val.buf);
+  return 0;
+}
+
+typedef struct { int kind, vol, uci, slen, vlen; const u_char *name, *key, *val;
+                 u_int64 hash; } tp_rec;
+
+// Take one read or write record apart. Returns 0 if the message is too short.
+static int next_rec(const u_char **p, const u_char *end, const int *vols,
+                    int nvol, int is_read, tp_rec *r)
+{ u_short vlen;
+
+  if (end - *p < 4) return 0;
+  r->kind = (*p)[0];
+  if ((*p)[1] >= nvol) return 0;
+  r->vol = vols[(*p)[1]];
+  r->uci = (*p)[2];
+  r->slen = (*p)[3];
+  *p += 4;
+  if (end - *p < (int) ((is_read ? sizeof(u_int64) : 0) + sizeof(var_u) +
+                        r->slen)) return 0;
+  if (is_read)
+  { memcpy(&r->hash, *p, sizeof(u_int64));
+    r->hash = ntohll(r->hash);
+    *p += sizeof(u_int64);
+  }
+  r->name = *p;
+  r->key = *p + sizeof(var_u);
+  *p = r->key + r->slen;
+  if (!is_read)
+  { if (end - *p < 2) return 0;
+    memcpy(&vlen, *p, sizeof(vlen));
+    r->vlen = ntohs(vlen);
+    r->val = *p + 2;
+    if (r->vlen > MAX_STR_LEN || end - r->val < r->vlen) return 0;
+    *p = r->val + r->vlen;
+  }
+  return r->uci >= 1 && r->uci <= UCIS;
+}
+
+// the commit gate, without waiting
+static int gate_try(void)
+{ u_int me = (u_int) getpid();
+  u_int owner = systab->tpgate;
+
+  if (owner && owner != me && kill(owner, 0) && errno == ESRCH)
+    (void) __sync_bool_compare_and_swap(&systab->tpgate, owner, 0);
+  if (!__sync_bool_compare_and_swap(&systab->tpgate, 0, me)) return 0;
+  gate_mine = 1;
+  return 1;
+}
+
+// returns DGP_TX_*, or <0 and *applied set if some changes may have been made
+static short server_commit(const u_char *msg, int len, int validate_only,
+                           int *applied)
+{ const u_char *p = msg + sizeof(DGPHeader), *end = msg + len, *writes;
+  int vols[MAX_VOL];
+  u_int nr, nw, i;
+  int nvol, found;
+  mvar m, out;
+  tpcs val;
+  tp_rec r;
+  short s = 0;
+
+  if (end - p < (int) (3 * sizeof(u_int) + 1) || get32(&p) != (u_int) len)
+    return -(ERRZ81 + ERRMLAST);
+  nr = get32(&p);
+  nw = get32(&p);
+  nvol = *p++;
+  if (nvol > MAX_VOL || end - p < nvol * (int) sizeof(var_u))
+    return -(ERRZ81 + ERRMLAST);
+  for (i = 0; i < (u_int) nvol; i++, p += sizeof(var_u))
+  { vols[i] = server_vol(p);
+    if (!vols[i]) return -ERRM26;
+  }
+  if (!gate_try()) return DGP_TX_BUSY;
+
+  for (i = 0; i < nr && s == 0; i++)
+  { if (!next_rec(&p, end, vols, nvol, 1, &r) || r.kind > TP_PREV)
+    { s = -(ERRZ81 + ERRMLAST);
+      break;
+    }
+    server_mvar(&m, r.vol, r.uci, r.name, r.key, r.slen);
+    s = server_read(&m, r.kind, &out, (cstring *) &val, &found);
+    if (s < 0) break;
+    s = hash_result(found, r.kind == TP_GET ? NULL : &out, val.buf,
+                    found ? val.len : 0) != r.hash ? DGP_TX_CHANGED : 0;
+  }
+
+  writes = p;                                   // check all before any change
+  for (i = 0; i < nw && s == 0; i++)
+  { if (!next_rec(&p, end, vols, nvol, 0, &r) || r.kind > KILL_ALL)
+      s = -(ERRZ81 + ERRMLAST);
+    else if (shm_vols[r.vol - 1]->flags & VOL_RDONLY)
+      s = -(ERRZ93 + ERRMLAST);
+  }
+
+  p = writes;
+  for (i = 0; i < nw && s == 0 && !validate_only; i++)
+  { (void) next_rec(&p, end, vols, nvol, 0, &r);
+    server_mvar(&m, r.vol, r.uci, r.name, r.key, r.slen);
+    *applied = 1;
+    if (r.kind)
+      s = DB_KillEx(&m, r.kind);
+    else
+    { val.len = r.vlen;
+      memcpy(val.buf, r.val, r.vlen);
+      val.buf[r.vlen] = '\0';
+      s = DB_SetEx(&m, (cstring *) &val, 0);
+    }
+    if (s > 0) s = 0;
+  }
+  TPG_Serial(0);                                // give up the gate
+  return s;
+}
+
+void TPG_ServerCommit(u_char *msg, int len, DGPReply *rep)
+{ int applied = 0;
+  short s = server_commit(msg, len,
+                          ((DGPHeader *) msg)->msgflag & DGP_F_VALIDATE,
+                          &applied);
+
+  if (s < 0 && !applied)
+  { TPG_Serial(0);
+    DGP_MkError(rep, s);                        // nothing was done
+  }
+  else
+    DGP_MkStatus(rep, s);
+}
+#endif                                          // MV1_DGP
+
+short TPG_Commit(void)                          // 0 done, 1 changed, <0 error
+{ short s;
+  int i, remote = nrr != 0;
+
+  for (i = 0; i < ntb && !remote; i++) remote = is_remote(tb[i]->vol - 1);
+  for (i = 0; i < ncs && !remote; i++) remote = is_remote(cs[i]->vol - 1);
+  rs_on = 0;                                    // our own reads do not count
+#ifdef MV1_DGP
+  if (remote)
+  { TPG_Serial(0);                              // never wait holding the gate
+    s = commit_systems();
+  }
+  else
+#endif
+    s = commit_local(ncs || ntb);
   if (s == 0) TPG_Reset();
   else if (s > 0) rs_on = 1;                    // will be restarted
-  r = s;
-  return r;
+  return s;
 }

@@ -217,6 +217,8 @@ static struct
   {ERRZ101+ERRMLAST,	"Not allowed inside a transaction"},
   {ERRZ102+ERRMLAST,	"Invalid TROLLBACK argument"},
   {ERRZ103+ERRMLAST,	"Transaction must restart"},
+  {ERRZ104+ERRMLAST,	"Transaction partially committed"},
+  {ERRZ105+ERRMLAST,	"Transaction commit outcome unknown"},
   {0,         NULL}
 };                                                      // merrtab[]
 

@@ -215,6 +215,8 @@
 #define ERRZ101		101	// Not allowed inside a transaction
 #define ERRZ102		102	// Invalid TROLLBACK argument
 #define ERRZ103		103	// Transaction must restart (internal)
+#define ERRZ104		104	// Transaction partially committed
+#define ERRZ105		105	// Transaction commit outcome unknown
 #define ERRZLAST	200	// Must equal last implementation error
 
 // Database dummy errors

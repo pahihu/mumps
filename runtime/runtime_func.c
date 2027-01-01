@@ -2469,7 +2469,7 @@ short Dzincrement2P(cstring *ret, mvar *var, cstring *expr, int reserve)
     { return -(ERRZ93 + ERRMLAST);		//   exit on error
     }
 
-    if (shm_vols[volnum-1]->local_name[0])  	// remote VOL ?
+    if (shm_vols[volnum-1]->local_name[0] && !tp_level) // remote VOL ?
     { if (s > 0)
         return -(ERRM38);
       return DGP_ZIncrement(volnum-1, ret, &db_var, expr);
