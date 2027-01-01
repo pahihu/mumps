@@ -1354,7 +1354,10 @@ system are committed together.
 This is not only caused by broken systems. Another job which changes data
 read on a later system, while earlier ones are being committed, causes Z104
 too. If jobs contend for data spread over several systems, serialise them
-with a `LOCK`.
+with a `LOCK` on one of the systems. Set `^$SYSTEM("DGP_LOCK_TIMEOUT")` on
+that system: a remote `LOCK` waits only that long, by default (0) not at all,
+whatever its own timeout says. Always check `$TEST`, and do not start the
+transaction without the lock.
 
 - Each system is atomic. If more than one takes part, all are validated first,
   so a conflict found then restarts the transaction and nothing is committed.
