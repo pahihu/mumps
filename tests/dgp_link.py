@@ -46,9 +46,10 @@ def linkpid():
     return file_user(D + '/dgplink.log')
 
 class Proxy:
-    """TCP relay which can lose what the client sends, or the connection."""
+    """TCP relay which can lose or delay what passes through it."""
     def __init__(self, port, target):
         self.swallow, self.mute, self.conns, self.target = False, False, [], target
+        self.delay = 0                                  # seconds, for replies
         self.srv = socket.socket()
         self.srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.srv.bind(('127.0.0.1', port))
@@ -73,6 +74,8 @@ class Proxy:
                 d = a.recv(65536)
                 if not d:
                     break
+                if not up and self.delay:
+                    time.sleep(self.delay)
                 if not (self.swallow if up else self.mute):
                     b.sendall(d)
         except OSError:
@@ -222,7 +225,9 @@ try:
         res = [out(w) for w in ws]
         check(f'batch size {size}: 30 jobs, all kinds', res == ['err:0'] * 30, res)
         nreq, nmsg = linklog()
-        ok = nreq >= 30000 and (nmsg < nreq * 3 // 4 if size > 1 else nmsg == nreq)
+        # how many share a message depends on the speed of the machine, so
+        # batching itself is checked behind a slow proxy below
+        ok = nreq >= 30000 and (nmsg <= nreq if size > 1 else nmsg == nreq)
         check(f'  {nreq} requests in {nmsg} messages', ok, (nreq, nmsg))
 
     # LOCKs in batches: many jobs contend, so some are parked
@@ -247,8 +252,7 @@ try:
     res = [out(w) for w in ws]
     check('30 jobs, own LOCKs', res == ['err:0'] * 30, res)
     nreq, nmsg = linklog()
-    check(f'  LOCKs were batched: {nreq} requests in {nmsg} messages', nmsg < nreq * 3 // 4,
-          (nreq, nmsg))
+    check(f'  {nreq} requests in {nmsg} messages', 12000 <= nreq and nmsg <= nreq, (nreq, nmsg))
 
     m('C', 'S ^$SYSTEM("DGP_LINK")=1', 'S ^$SYSTEM("DGP_LINK_BATCH")=24')
     big = (f'S X="" F I=1:1:3000 S X=X_"0123456789"',
@@ -272,8 +276,22 @@ try:
     proxy = Proxy(BASE + 150, BASE + 100)
     m('C', f'S ^$SYSTEM("VOL",3,"LOCAL_NAME")="VIA"',
       f'S ^$SYSTEM("VOL",3,"FILE")="tcp://127.0.0.1:{BASE + 150}/DBV"')
-    m('C', 'S ^$SYSTEM("DGP_LINK")=1', 'S ^$SYSTEM("DGP_RECV_TIMEOUT")=30')
+    # slow replies make requests queue on any machine: then they must share
     via = '^["MGR","VIA"]'
+    proxy.delay = 0.01
+    for name, loop in (('SETs and GETs', f'F I=1:1:20 S {via}s(J,I)=I S:{via}s(J,I)\'=I E=E+1'),
+                       ('LOCKs', f'F I=1:1:20 L +{via}own(J):30 S:\'$T E=E+1 L -{via}own(J)')):
+        m('C', 'S ^$SYSTEM("DGP_LINK")=0')
+        m('C', 'S ^$SYSTEM("DGP_LINK")=1')
+        ws = [job('C', f'S J={j},E=0', loop, 'W "err:",E') for j in range(30)]
+        res = [out(w) for w in ws]
+        check(f'slow server, {name}: 30 jobs', res == ['err:0'] * 30, res)
+        nreq, nmsg = linklog()
+        check(f'  {name} were batched: {nreq} requests in {nmsg} messages',
+              nreq >= 1200 and nmsg < nreq // 2, (nreq, nmsg))
+    proxy.delay = 0
+
+    m('C', 'S ^$SYSTEM("DGP_LINK")=1', 'S ^$SYSTEM("DGP_RECV_TIMEOUT")=30')
     r = m('C', f'W {via}a')
     check('through the proxy', r == 'x', r)
     for name, op, want in (('GET', f'W {via}a', 'x'), ('SET', f'S {via}r=7 W {via}r', '7')):
