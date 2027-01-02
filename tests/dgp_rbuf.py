@@ -88,18 +88,19 @@ try:
               'old,old,new')
 
     for pipe in (0, 1):
-        m('C', f'S ^$SYSTEM("DGP_PIPELINE")={pipe}')
+        on = f'S ^$JOB($J,"dgp_pipeline")={pipe}'      # per job
+        check(f'pipeline {pipe} is set', m('C', on, 'W ^$JOB($J,"dgp_pipeline")'), str(pipe))
         t = f'(pipeline {pipe}) '
         check(t + 'own SET of a cached node and of a new one',
-              m('C', f'S X={R}a(2),Y=$D({R}a(3)) S {R}a(2)="two",{R}a(3)="three" W {R}a(2),",",{R}a(3)'),
+              m('C', on, f'S X={R}a(2),Y=$D({R}a(3)) S {R}a(2)="two",{R}a(3)="three" W {R}a(2),",",{R}a(3)'),
               'two,three')
         check(t + '  seen by other jobs', m('C', f'W {R}a(2),",",{R}a(3)'), 'two,three')
         check(t + 'own KILL over many blocks',
-              m('C', f'F I=1:1:500 S {R}k(I)=$J(I,50)',
+              m('C', on, f'F I=1:1:500 S {R}k(I)=$J(I,50)',
                      f'S N="" F  S N=$O({R}k(N)) Q:N=""',
                      f'K {R}k W $D({R}k(1)),$D({R}k(400)),$O({R}k(""))'), '00')
         check(t + 'own $ZINCREMENT',
-              m('C', f'S {R}z=1 W {R}z S I=$ZINCREMENT({R}z) W ",",{R}z'), '1,2')
+              m('C', on, f'S {R}z=1 W {R}z S I=$ZINCREMENT({R}z) W ",",{R}z'), '1,2')
     check('own change in a transaction',
           m('C', f'W {R}a(2) TS  S {R}a(2)="tp" TC  W ",",{R}a(2)'), 'two,tp')
     # backwards and $QUERY: with the cache as without it, outside and inside

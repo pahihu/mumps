@@ -19,6 +19,7 @@ The MUMPS V1 manual is distributed under these terms:
 - [Introduction](#introduction)
 - [Features](#features)
 - [Managing a MUMPS installation](#managing-a-mumps-installation)
+- [DGP setup guide](#dgp-setup-guide)
 - [Commands](#commands)
 - [Functions](#functions)
 - [User defined commands and functions](#user-defined-commands-and-functions)
@@ -268,6 +269,9 @@ Note: the uniqueness of the volume names is not checked.
 
 ### Remote volume sets
 
+For setting it up, and for the limitations, see the
+[DGP setup guide](#dgp-setup-guide).
+
 DGP (Distributed Global Protocol) is not compatible with any MUMPS networking
 standards. It uses the [nanomsg library](http://nanomsg.org) and you should
 compile the sources with the following additions in the Makefile:
@@ -456,7 +460,7 @@ a batch are sent together, when its last request is done.
 a connection (1 to 16, default 2).
 Its log is `dgplink.log`.
 
-Both ends check the DGP protocol version (4). A system with another version,
+Both ends check the DGP protocol version (5). A system with another version,
 such as one built from the stable branch, is refused: mounting it or
 replicating to it gives `Z97` (NET: DGP version mismatch). A stable-branch
 client or primary gets `Z82` or `Z88`, as it has no `Z97` message. Upgrade
@@ -779,6 +783,220 @@ Obviously, leave out the journal line if journalling is not in use.
 
 A running database can also be backed up without write locking it, see
 [Online backup](#online-backup).
+
+## DGP setup guide
+
+DGP (Distributed Global Protocol) lets the jobs of one MUMPS environment (the
+*client*) use volume sets of another one (the *server*): globals, routines and
+LOCKs. An environment can be both. This chapter is the way to set it up;
+[Remote volume sets](#remote-volume-sets) describes the behaviour in detail.
+
+**DGP has no authentication and no encryption.** Whoever can reach the ports of
+the network daemons can read and change the data. Use it on a trusted network
+only, or through a VPN or tunnel, and filter the ports with a firewall.
+
+### 1. Build
+
+DGP needs the [nanomsg library](http://nanomsg.org) and is not built by
+default. With nanomsg under `/usr`, on Linux:
+
+    make clean
+    make mumps \
+      EXTRA="-O -fsigned-char -Wall -Iinclude -Imv1api -D_FILE_OFFSET_BITS=64 -DMV1_DGP=1" \
+      LIBS="-lnanomsg -lpthread -lm -lcrypt -lrt"
+
+For another prefix add `-Iprefix/include` to `EXTRA` and `-Lprefix/lib` to
+`LIBS`. Build all systems from the same version. `make test-all
+NANOMSG=prefix` runs the tests.
+
+### 2. Plan
+
+- Give every environment its own system ID, 1 to 254 (`-i`). Without `-i` it is
+  random, and remote LOCKs and transactions depend on it.
+- Give every volume a distinct name, and mount it on the clients under the same
+  name. The supplied utilities (`^%RD`, `^%GD`, ...) need this.
+- Choose the number of network daemons on the server (`-n`, at most 10). They
+  listen on the ports `-p` to `-p`+n-1. One is enough to start with; a client
+  which sets `DGP_LINK` to n needs n of them.
+
+The examples below use a server `192.168.1.10` (ID 1, volume `DATA`) and a
+client (ID 2, volume `APP`).
+
+### 3. Start the server
+
+Create the volume once, then start the environment:
+
+    mumps -v DATA -b 4 -s 20000 -e MGR /db/data.dat
+    mumps -j 100 -g 64 -i 1 -n 4 -u tcp://192.168.1.10 -p 2000 /db/data.dat
+
+This listens on ports 2000 to 2003. The defaults of `-u` and `-p` are
+`tcp://127.0.0.1` (reachable from the same host only) and 1966. An environment
+started for one job (`-j 1`) has no network daemons.
+
+A remote `LOCK` which has to wait does so only as long as the server allows:
+the default is not at all. Set it on the server (seconds, 0 to 60):
+
+    SET ^$SYSTEM("DGP_LOCK_TIMEOUT")=10
+
+### 4. Start the client and mount
+
+The client needs no network daemons unless it serves others too:
+
+    mumps -v APP -b 4 -s 20000 -e MGR /db/app.dat
+    mumps -j 100 -g 64 -c 16 -i 2 /db/app.dat
+
+Then, in a job of the client:
+
+    SET ^$SYSTEM("VOL",2,"LOCAL_NAME")="DATA"
+    SET ^$SYSTEM("VOL",2,"FILE")="tcp://192.168.1.10:2000/DATA"
+
+`LOCAL_NAME` is set first. The part after the last `/` is the name of the volume
+on the server, where it has to be a local volume. Volume numbers are used in
+order (2, 3, ...), 16 volumes at most. Check it:
+
+    WRITE ^$SYSTEM("VOL",2,"FILE"),!
+    SET ^["MGR","DATA"]TEST(1)="hello" WRITE ^["MGR","DATA"]TEST(1),!
+
+The UCIs of the remote volume are those of the server. An extended reference
+names the UCI and the volume; an entry in `^$SYSTEM("TRANTAB")`, see
+[Translation table](#translation-table), can keep them out of the programs.
+
+### 5. Tune the client (optional)
+
+    SET ^$SYSTEM("DGP_LINK")=4                 ; daemons used by the link
+    SET ^$SYSTEM("remote_buffer_timeout")=2000 ; remote block cache, ms
+    SET ^$JOB($JOB,"dgp_pipeline")=1           ; this job: do not wait for SET/KILL
+
+| Setting | Default | Range | Meaning |
+|---|---|---|---|
+| `DGP_RECV_TIMEOUT` | 60 | -1 (none) up | seconds to wait for a reply |
+| `DGP_LOCK_TIMEOUT` | 0 | 0 to 60 | set on the server: seconds a remote LOCK may wait |
+| `DGP_ROUTINE_AGE` | 60 | 0 to 60 | seconds before a remote routine is checked again |
+| `DGP_LINK` | 1 | 0 (off) to 64 | daemons used by the link |
+| `DGP_LINK_BATCH` | 24 | 1 to 24 | requests in one message |
+| `DGP_LINK_WINDOW` | 2 | 1 to 16 | messages under way on a connection |
+| `remote_buffer_timeout` | 0 (off) | 0 to 30000 | ms a cached block may be used |
+| `remote_buffer_max_block` | 8 | 4 to 31 | KB, largest block cached |
+| `TP_MAXRESTARTS` | 1000 | 0 to 1000 | `TRESTART`s of a transaction |
+
+The server send timeout is the start option `-t` (seconds, -1 none).
+
+### 6. Start up, shut down, troubleshooting
+
+Settings and mounts are lost when an environment stops: put them in the start
+script. A mounted volume cannot be dismounted on its own. Stop the clients
+before the server:
+
+    printf 'KILL ^$JOB\nHALT\n' | mumps /db/app.dat      # on the client
+    printf 'KILL ^$JOB\nHALT\n' | mumps /db/data.dat     # on the server
+
+The logs are next to the database file: `netdaemon_N.log` on the server,
+`dgplink.log` on the client.
+
+| Error | Meaning |
+|---|---|
+| `Z96` | a pipelined or repeated update may not have reached the server |
+| `Z97` | the systems have different DGP versions |
+| `Z99` | the transaction reached its restart limit |
+| `Z100` | the transaction is too large |
+| `Z104` | a commit over several systems was done in part only |
+| `Z105` | the outcome of a commit is unknown |
+
+### DGP messaging: limitations
+
+- All systems need the same DGP version (5). Others are refused with `Z97`.
+- Routines of a remote volume run only if both systems have the same word length
+  and byte order. Do not compile them on the client.
+- At most 254 systems, 10 network daemons, 1024 LOCKs waiting on a server.
+- Every request which the cache does not answer is a round trip.
+- The timeout of a remote `LOCK` is not used, `DGP_LOCK_TIMEOUT` of the server
+  is. A LOCK may stay after a killed job or a receive timeout.
+- A `SET` or `KILL` which ended in a receive timeout may still be applied.
+- With `dgp_pipeline` errors are reported late, and such updates do not use the
+  link.
+- The replies of a batch are sent together, when its last request is done: a
+  slow request delays the others in the batch.
+
+### Transactions over DGP: limitations
+
+A transaction can read and write remote volumes. Its changes are sent at
+`TCOMMIT`. The systems taking part, the local one included, are committed one
+after the other in the order of their system IDs. Volumes of the same system
+are committed together.
+
+> **A commit over several systems is not atomic.** If a system fails to commit
+> after an earlier one has committed, the error `Z104` is raised and a line on
+> stderr names the failing system and those which committed. **The committed
+> systems are not restored**, the transaction is not restarted, and the systems
+> after the failing one are not committed. The program has to repair the data.
+
+Broken systems are not the only cause: another job which changes data read on a
+later system, while earlier ones are being committed, causes `Z104` too.
+
+- Each system is atomic. If more than one takes part, all are validated first,
+  so a conflict found then restarts the transaction and nothing is committed.
+- **Systems are not isolated from each other.** Two transactions which each read
+  on one system what the other one writes on another can both commit.
+- A transaction using a remote volume never locks out other writers. After 3
+  conflicts it gets one more attempt, which can fail too: `Z99`.
+- `Z105`: the first system to be written did not answer, or failed while
+  writing. It may have applied all, part or nothing. The message is not sent
+  again. A later system in that state gives `Z104`.
+- A remote read is validated by reading it again and comparing. A value changed
+  and changed back is no conflict. Reads of a transaction which has not yet
+  committed may be inconsistent.
+- The reads and changes for one remote system must fit in one message of 768 KB
+  (else `Z100`, nothing is committed): roughly ten thousand nodes.
+
+Where jobs contend for remote data, serialise them with a `LOCK` on that
+system, with `DGP_LOCK_TIMEOUT` set there, and always check `$TEST`:
+
+```mumps
+TRANSFER(AMT) ;
+ LOCK +^["MGR","DATA"]ACC:10 ELSE  WRITE "busy",! QUIT
+ TSTART
+ SET ^["MGR","DATA"]ACC("A")=$GET(^["MGR","DATA"]ACC("A"))-AMT
+ SET ^["MGR","DATA"]ACC("B")=$GET(^["MGR","DATA"]ACC("B"))+AMT
+ TCOMMIT
+ LOCK -^["MGR","DATA"]ACC
+ QUIT
+```
+
+### Remote block cache
+
+The client can keep leaf blocks of remote volumes in a cache shared by all its
+jobs. `$GET`, `$DATA`, `$ORDER` and `$QUERY` are answered from it. Reading the
+same data again, and walking through neighbouring nodes, then need no round
+trip.
+
+- Size: `mumps -j jobs -c mb ...` when the environment starts (default 8, at
+  most 1024, 0 for none). The server needs none for this.
+- `SET ^$SYSTEM("remote_buffer_timeout")=ms` enables it.
+- `SET ^$SYSTEM("remote_buffer_max_block")=kb` is the largest database block
+  cached. Setting it empties the cache.
+- `WRITE ^$SYSTEM("remote_buffer_stats")` gives `hits,misses`.
+
+### Remote block cache: limitations
+
+- **Data may be stale**, up to the timeout, and values read at different times
+  need not have existed together. Do not enable it for programs which cannot
+  live with that.
+- A job does not use a block fetched before its last `LOCK`, `HANG`,
+  `$ZINCREMENT`, `TSTART`, `TCOMMIT` or update of its own. Nothing else makes
+  it read again: starting a job does not, nor does `READ`.
+- An update drops the affected blocks of this environment. Updates made by
+  other client systems, or on the server, are seen after the timeout or a
+  synchronisation point. While a pipelined update is on its way, other jobs may
+  cache the old block.
+- Inside a transaction only blocks fetched after `TSTART` are used. `TCOMMIT`
+  reads again on the server, so a stale read restarts the transaction, which
+  counts as a conflict. Code may have acted on the stale value before that.
+- Not cached: blocks larger than `remote_buffer_max_block` (never more than
+  31 KB), globals translated on the server, `^$GLOBAL`.
+- Reading from a global which does not exist, or which cannot be cached, takes
+  two round trips while the cache is enabled. Leave it off if most remote data
+  is of this kind.
+- Both systems should have the same byte order, otherwise nothing is cached.
 
 ## Commands
 
@@ -1344,46 +1562,9 @@ until the environment stops. `$TRESTART` counts restarts of both kinds.
 - `JOB` does not inherit a transaction.
 - Code in the transaction may run more than once: avoid I/O.
 
-**Remote (DGP) volumes:**
-
-A transaction can read and write remote volumes. Its changes are sent at
-`TCOMMIT`. The systems taking part, the local one included, are committed one
-after the other in the order of their system IDs (SYSID). Volumes of the same
-system are committed together.
-
-> **Restriction: a commit over several systems is not atomic.** If a system
-> fails to commit after an earlier one in the line has committed, the error
-> Z104 (transaction partially committed) is raised and a line on stderr names
-> the failing system and those which committed. **The committed systems are
-> not restored**, and the transaction is not restarted. The systems after the
-> failing one are not committed. The program has to repair the data itself.
-
-This is not only caused by broken systems. Another job which changes data
-read on a later system, while earlier ones are being committed, causes Z104
-too. If jobs contend for data spread over several systems, serialise them
-with a `LOCK` on one of the systems. Set `^$SYSTEM("DGP_LOCK_TIMEOUT")` on
-that system: a remote `LOCK` waits only that long, by default (0) not at all,
-whatever its own timeout says. Always check `$TEST`, and do not start the
-transaction without the lock.
-
-- Each system is atomic. If more than one takes part, all are validated first,
-  so a conflict found then restarts the transaction and nothing is committed.
-- **Systems are not isolated from each other.** No system is held while
-  another is committed, so two transactions which each read on one system what
-  the other one writes on another can both commit.
-- Z105 (commit outcome unknown): the first system to be written did not
-  answer, or failed while writing. It may have applied all, part or nothing of
-  the changes. The message is not sent again. A later system in that state
-  gives Z104.
-- A remote read is validated by doing it again and comparing the results. A
-  value which was changed and changed back is no conflict. Reads of a
-  transaction which has not yet committed may be inconsistent.
-- The reads and changes for one remote system must fit in one message of
-  768 KB (else Z100, nothing is committed): roughly ten thousand nodes.
-- A transaction using a remote volume never locks out other writers after
-  failed commits, so under heavy contention it can reach Z99.
-- `$ZINCREMENT` of a remote global inside a transaction is part of it.
-- All systems must have the same DGP version (4).
+**Remote (DGP) volumes** can be used, with restrictions: a commit over several
+systems is not atomic. See [Transactions over
+DGP](#transactions-over-dgp-limitations).
 
 **Example:**
 
@@ -1498,29 +1679,6 @@ and is followed by a line consisting simply of space QUIT.
 ```mumps
 X "W X=1":X=1,"W X not 1":X-1
 ```
-
-## Remote block cache
-
-Systems can keep leaf blocks of remote volumes in a cache shared by all their
-jobs. `$GET`, `$DATA`, `$ORDER` and `$QUERY` are answered from it, inside
-transactions too; `TCOMMIT` reads everything again on the server, so a
-transaction which has seen stale data restarts.
-
-- Size: `mumps -j jobs -c mb ...` when the environment starts (DGP builds,
-  default 8, at most 1024, 0 for none).
-- `S ^$SYSTEM("remote_buffer_max_block")=kb` is the largest database block
-  which is cached (4 to 31, default 8; a reply cannot carry more). Setting it
-  empties the cache. Volumes with larger blocks are read as usual.
-- `S ^$SYSTEM("remote_buffer_timeout")=ms` enables it (at most 30000, default 0:
-  disabled).
-- `W ^$SYSTEM("remote_buffer_stats")` gives `hits,misses`.
-
-**Data may be stale**, up to the timeout, and values read at different times
-need not have existed together. A job does not use a block fetched before its
-last `LOCK`, `HANG`, `$ZINCREMENT`, `TSTART`, `TCOMMIT` or update of its own.
-A new job may use what others have fetched. The server keeps no record of the
-cached blocks. Both systems need DGP version 5 and should have the same byte
-order; otherwise nothing is cached.
 
 ## Functions
 
