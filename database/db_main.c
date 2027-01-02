@@ -1026,6 +1026,29 @@ restart:
 //	     Direction, 1 = fwd, -1 = bck
 //           Convert to string, 1 - yes
 // Return:   String length -> Ok, negative MUMPS error
+// A reference to a remote volume is made with the name in its label, which is
+// the server's: give it the name the volume has here. For $QUERY, $NAME and
+// $REFERENCE; requests to the server must keep its name.
+// buf holds the reference, len its length (or an error), vol its volume set
+short UTIL_LocalVolName(u_char *buf, short len, int vol)
+{ char *from, *to, name[MAX_NAME_BYTES + 1];
+  int n;
+
+  if (len < 2 || buf[0] != '^' || buf[1] != '[' ||  // not a ^["uci",... one
+      vol < 1 || vol > MAX_VOL || !shm_vols[vol - 1] ||
+      !shm_vols[vol - 1]->local_name[0])
+    return len;
+  from = strstr((char *) buf, "\",\"");             // end of the UCI name
+  to = from ? strchr(from + 3, '"') : NULL;         // end of the volume name
+  if (!to || to > strchr((char *) buf, ']'))
+    return len;
+  from += 3;
+  n = UTIL_Cat_VarU((u_char *) name, (var_u *) shm_vols[vol - 1]->local_name);
+  memmove(from + n, to, (char *) buf + len - to + 1);
+  memcpy(from, name, n);
+  return len + n - (to - from);
+}
+
 //
 
 short DB_Query(mvar *var, u_char *buf, int dir, int flags) // get next key
@@ -1050,7 +1073,10 @@ short DB_QueryEx(mvar *var, u_char *buf, int dir, int flags, cstring *dat)
   if (tp_level)						// in a transaction
   { s = TPG_Intercept();
     if (s < 0) return -(ERRZ101 + ERRMLAST);		// remote volume
-    if (s > 0) return TPG_Query(var, buf, dir, flags, dat);
+    if (s > 0)
+    { s = TPG_Query(var, buf, dir, flags, dat);
+      return (flags & GLO_DOCVT) ? UTIL_LocalVolName(buf, s, var->volset) : s;
+    }
   }
   ATOMIC_INCREMENT(shm_vols[volnum-1]->stats.dbqry); // update stats
   if (shm_vols[volnum-1]->local_name[0])		// remote VOL ?
@@ -1071,12 +1097,14 @@ short DB_QueryEx(mvar *var, u_char *buf, int dir, int flags, cstring *dat)
       flags += GLO_NOUCI;                               // no UCI specified
     }
     s = RB_Query(volnum-1, &db_var, var, buf, dir, flags, dat);
-    if (s != RB_PASS) return s;
-    db_var.volset = var->volset;                        // update db_var
-    db_var.uci    = var->uci;
-    db_var.name.var_xu = var->name.var_xu;
-    if (dir < 0) flags += GLO_PREV;
-    return DGP_Query(volnum-1, var, buf, flags, dat);
+    if (s == RB_PASS)
+    { db_var.volset = var->volset;                      // update db_var
+      db_var.uci    = var->uci;
+      db_var.name.var_xu = var->name.var_xu;
+      if (dir < 0) flags += GLO_PREV;
+      s = DGP_Query(volnum-1, var, buf, flags, dat);
+    }
+    return UTIL_LocalVolName(buf, s, var->volset);
   }
 restart:
   if (dir < 0)				                // if it's backward

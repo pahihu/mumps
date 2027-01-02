@@ -409,6 +409,7 @@ short UTIL_Key_Extract( const u_char *key,
 	u_char *str, int *cnt); 		// extract subscript
 short UTIL_String_Key( u_char *key,
 	u_char *str, int max_subs); 		// extr all keys
+short UTIL_LocalVolName(u_char *buf, short len, int vol); // db_main.c
 short UTIL_String_Mvar( mvar *var,
 	u_char *str, int max_subs); 		// mvar -> string
 int UTIL_Key_Last( mvar *var);			// point at last subs in mvar

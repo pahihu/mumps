@@ -261,7 +261,8 @@ short SS_Get(mvar *var, u_char *buf)            // get ssvn data
 	  vp = (mvar *) tmp;			// point at tmp
 	  if (vp->uci == 0) vp->uci = shm_jobs[i].uci;
 	  if (vp->volset == 0) vp->volset = shm_jobs[i].vol;
-	  return UTIL_String_Mvar(vp, buf, 32767); // ^$J(n,"$reference")
+	  s = UTIL_String_Mvar(vp, buf, 32767); // ^$J(n,"$reference")
+	  return UTIL_LocalVolName(buf, s, vp->volset);
         }
         if (strncasecmp( (char *) subs[1]->buf, "$stack\0", 7) == 0)
 	  return itocstring(buf, shm_jobs[i].cur_do);

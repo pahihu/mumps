@@ -129,7 +129,9 @@ short Vreference(u_char *ret_buffer)            // $REFERENCE
   var = &partab.jobtab->last_ref;		// point at $R
   ret_buffer[0] = '\0';				// null JIC
   if (var->name.var_cu[0] == '\0') return 0;	// return null string if null
-  return UTIL_String_Mvar(var, ret_buffer, 32767); // do it elsewhere
+  { short s = UTIL_String_Mvar(var, ret_buffer, 32767); // do it elsewhere
+    return UTIL_LocalVolName(ret_buffer, s, var->volset);
+  }
 }
 
 //***********************************************************************

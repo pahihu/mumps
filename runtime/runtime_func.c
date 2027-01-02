@@ -999,7 +999,9 @@ short Dname1(u_char *ret_buffer, mvar *var)
 
 short Dname2(u_char *ret_buffer, mvar *var, int sub)
 { if (sub < 0) return -(ERRM39);		// Invalid $NAME argument
-  return UTIL_String_Mvar(var, ret_buffer, sub); // do it elsewhere
+  { short s = UTIL_String_Mvar(var, ret_buffer, sub); // do it elsewhere
+    return UTIL_LocalVolName(ret_buffer, s, var->volset);
+  }
 }
 
 //***********************************************************************

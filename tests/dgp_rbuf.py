@@ -110,8 +110,8 @@ try:
         walks += [f'S N="" F  S N=$O({g}(N),-1) Q:N=""  W N,";"',
                   f'S N="" F  S N=$O({g}(N),-1,V) Q:N=""  W N,"=",$G(V),";"',
                   f'S N="{g.replace(chr(34), chr(34) * 2)}" F  S N=$Q(@N) Q:N=""  '
-                  'S N="^[""MGR"",""REM""]"_$P(N,"]",2,99) W N,"=",@N,";"',
-                  f'S N=$Q({g}(""),-1) F  Q:N=""  S N="^[""MGR"",""REM""]"_$P(N,"]",2,99) W N,";" S N=$Q(@N,-1)']
+                  'W N,"=",@N,";"',
+                  f'S N=$Q({g}(""),-1) F  Q:N=""  W N,";" S N=$Q(@N,-1)']
     points = [random.randint(-5, 3100) for _ in range(150)] + ['"s11"', '"zz"', 1, 3000]
     for g in (R + 'a', R + 'b'):
         walks += [f'W $O({g}({k}),-1),"|",$Q({g}({k})),"|",$Q({g}({k}),-1),"|",'
@@ -154,6 +154,27 @@ try:
         h1 = int(m('C', 'W ^$SYSTEM("remote_buffer_stats")').split(',')[0])
         check(f'16 KB blocks with a limit of {kb}', (got, h1 - h0 > 1000), ('2001000', cached))
     m('C', f'S {mb}=8')
+
+    # $QUERY names the volume as it is called here, by every way of reading
+    m('S', 'S ^q(1)="one",^q(2)="two"')
+    code = (f'W $Q({R}q),"|",$Q({R}q(1)),"|",$Q({R}q(2),-1),"|",@$Q({R}q)', )
+    want = '^["MGR","REM"]q(1)|^["MGR","REM"]q(2)|^["MGR","REM"]q(1)|one'
+    for ms in (0, 30000):
+        m('C', f'S ^$SYSTEM("remote_buffer_timeout")={ms}')
+        c = 'on' if ms else 'off'
+        check(f'$QUERY names the local volume, cache {c}', m('C', *code), want)
+        check(f'  in a transaction, cache {c}', m('C', 'TS', *code, 'TC'), want)
+
+    # so do $NAME, $REFERENCE and ^$JOB(n,"$reference")
+    one, two = '^["MGR","REM"]q(1)', '^["MGR","REM"]q(2)'
+    check('$NAME names the local volume',
+          m('C', f'W $NA({one}),"|",$NA({one},0),"|",@$NA({one})'),
+          f'{one}|^["MGR","REM"]q|one')
+    check('$REFERENCE names the local volume',
+          m('C', f'S X={two} S R=$R W R,"|",@R,"|",^$J($J,"$reference")'), f'{two}|two|{two}')
+    check('  local names are left alone',
+          m('C', 'S a(1)=2 W $NA(a(1)),"|",$NA(^x(1)),"|",$NA(^["MGR"]x)'),
+          'a(1)|^x(1)|^["MGR"]x')
 
     # inside a transaction
     walk = ('S N="" F  S N=$O({g}(N),1,V) Q:N=""  W N,"=",V,"/",$D({g}(N)),";"')
